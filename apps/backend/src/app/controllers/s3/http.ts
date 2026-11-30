@@ -238,7 +238,10 @@ const rejectIfTargetCannotExist = (
   }
 
   const { uploadId } = req.query
-  if (typeof uploadId === 'string' && uploadId.includes('\0')) {
+  if (
+    uploadId !== undefined &&
+    (typeof uploadId !== 'string' || uploadId.includes('\0'))
+  ) {
     sendXML(res.status(404), 'Error', {
       Code: 'NoSuchUpload',
       Message: 'The specified multipart upload does not exist.',
