@@ -3153,6 +3153,14 @@ describe('AWS S3 - SDK', () => {
         code: 'NoSuchUpload',
       },
       {
+        op: 'UploadPart with such an upload id sent twice',
+        method: 'PUT',
+        path: '/default/part-nul.bin?uploadId=%00&uploadId=%00&partNumber=1',
+        body: 'x',
+        status: 404,
+        code: 'NoSuchUpload',
+      },
+      {
         op: 'CompleteMultipartUpload with such an upload id',
         method: 'POST',
         path: '/default/part-nul.bin?uploadId=%00',
@@ -3191,6 +3199,17 @@ describe('AWS S3 - SDK', () => {
       })
       expect(res.status).toBe(400)
     })
+  })
+
+  it('UploadPart with a repeated uploadId answers 404 NoSuchUpload, echoing neither', async () => {
+    const res = await fetch(
+      `${BASE_PATH}/s3/default/part-twice.bin?uploadId=a&uploadId=b&partNumber=1`,
+      { method: 'PUT', headers: { Authorization: PROBE_AUTH }, body: 'x' },
+    )
+    expect(res.status).toBe(404)
+    const body = await res.text()
+    expect(body).toContain('<Code>NoSuchUpload</Code>')
+    expect(body).not.toContain('<UploadId>')
   })
 
   // These remain unimplemented and must return 501, never reach a write handler.

@@ -245,7 +245,7 @@ const rejectIfTargetCannotExist = (
     sendXML(res.status(404), 'Error', {
       Code: 'NoSuchUpload',
       Message: 'The specified multipart upload does not exist.',
-      UploadId: uploadId,
+      ...(typeof uploadId === 'string' && { UploadId: uploadId }),
     })
     return true
   }
