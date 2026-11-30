@@ -15,8 +15,13 @@ export type Account = {
   // Free upload bytes issued to a partner account each UTC month. 0 = none.
   monthlyFreeUploadBytes: number;
   // The most any one of a partner's end users may upload in total, set by its
-  // organisation admins. 0 until they set it, so end users can't upload.
+  // organisation admins. 0 until they set it, so end users can't upload. No
+  // API key can give anyone more.
   maxEndUserQuotaBytes: number;
+  // The quota of a partner's end users who have none of their own, set by its
+  // organisation admins. Null until they set it: those end users follow the
+  // maximum. Never applied above the maximum.
+  defaultEndUserQuotaBytes: number | null;
   // The most the account may upload in a rolling 24 hours, set by a partner's
   // organisation admins. Null until they set it: its end users can't upload
   // until then, and everyone else uploads as before.

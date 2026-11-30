@@ -64,6 +64,9 @@ describe('End users', () => {
   let setMaxInRepository: jest.SpiedFunction<
     typeof accountsRepository.setMaxEndUserQuota
   >
+  let setDefaultInRepository: jest.SpiedFunction<
+    typeof accountsRepository.setDefaultEndUserQuota
+  >
   let setDailyInRepository: jest.SpiedFunction<
     typeof accountsRepository.setDailyUploadLimit
   >
@@ -166,6 +169,12 @@ describe('End users', () => {
       .mockImplementation(
         async (id, maxEndUserQuotaBytes) =>
           ({ id, maxEndUserQuotaBytes }) as Account,
+      )
+    setDefaultInRepository = jest
+      .spyOn(accountsRepository, 'setDefaultEndUserQuota')
+      .mockImplementation(
+        async (id, defaultEndUserQuotaBytes) =>
+          ({ id, defaultEndUserQuotaBytes }) as Account,
       )
     setDailyInRepository = jest
       .spyOn(accountsRepository, 'setDailyUploadLimit')
@@ -476,6 +485,12 @@ describe('End users', () => {
         headers,
         body: JSON.stringify(body),
       })
+    const setDefault = (body: unknown, organization = organizationId) =>
+      fetch(`${baseUrl}/organizations/${organization}/default-end-user-quota`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify(body),
+      })
     const setDaily = (body: unknown, organization = organizationId) =>
       fetch(`${baseUrl}/organizations/${organization}/daily-upload-limit`, {
         method: 'PUT',
@@ -514,23 +529,33 @@ describe('End users', () => {
       ],
       ['an Auto Drive admin, signed in', autoDriveAdmin, [403, 403]],
     ])(
-      'answers a quota change, the maximum and the daily limit from %s',
+      'answers a quota change, the maximum, the default and the daily limit from %s',
       async (_, as, [quotaStatus, settingStatus]) => {
         caller = as()
-        // The daily upload limit has the same callers as the maximum.
-        const statuses = [quotaStatus, settingStatus, settingStatus]
+        // The default and the daily upload limit have the same callers as the
+        // maximum.
+        const statuses = [
+          quotaStatus,
+          settingStatus,
+          settingStatus,
+          settingStatus,
+        ]
 
         const responses = [
           await setQuota(newAddress().input, { uploadQuotaBytes: 100 }),
           await setMax({ maxEndUserQuotaBytes: 5000 }),
+          await setDefault({ defaultEndUserQuotaBytes: 500 }),
           await setDaily({ dailyUploadLimitBytes: 5000 }),
         ]
 
         expect(responses.map((r) => r.status)).toEqual(statuses)
         expect(
-          [setQuotaInAuth, setMaxInRepository, setDailyInRepository].map(
-            (mock) => mock.mock.calls.length,
-          ),
+          [
+            setQuotaInAuth,
+            setMaxInRepository,
+            setDefaultInRepository,
+            setDailyInRepository,
+          ].map((mock) => mock.mock.calls.length),
         ).toEqual(statuses.map((status) => (status === 403 ? 0 : 1)))
       },
     )
@@ -627,6 +652,44 @@ describe('End users', () => {
       organizationId = `personal-${v4()}`
       caller = orgAdmin()
       expect((await setMax({ maxEndUserQuotaBytes: 1 })).status).toBe(404)
+    })
+
+    it('lets an organization admin set the default, up to the maximum', async () => {
+      caller = orgAdmin()
+
+      const response = await setDefault({ defaultEndUserQuotaBytes: MAX_QUOTA })
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({
+        defaultEndUserQuotaBytes: MAX_QUOTA,
+      })
+      expect(
+        (await setDefault({ defaultEndUserQuotaBytes: null })).status,
+      ).toBe(200)
+      expect(setDefaultInRepository.mock.calls).toEqual([
+        [`account-${organizationId}`, MAX_QUOTA, 'org-admin'],
+        [`account-${organizationId}`, null, 'org-admin'],
+      ])
+
+      const above = await setDefault({
+        defaultEndUserQuotaBytes: MAX_QUOTA + 1,
+      })
+      expect(above.status).toBe(400)
+      expect((await above.json()).error).toContain(String(MAX_QUOTA))
+      for (const body of [
+        {},
+        { defaultEndUserQuotaBytes: -1 },
+        { defaultEndUserQuotaBytes: 1.5 },
+        { defaultEndUserQuotaBytes: '1' },
+      ]) {
+        expect([body, (await setDefault(body)).status]).toEqual([body, 400])
+      }
+      expect(setDefaultInRepository).toHaveBeenCalledTimes(2)
+
+      organizationId = `personal-${v4()}`
+      caller = orgAdmin()
+      expect((await setDefault({ defaultEndUserQuotaBytes: 1 })).status).toBe(
+        404,
+      )
     })
 
     it('lets an organization admin set the daily upload limit, and switch it off only with the acknowledgement', async () => {

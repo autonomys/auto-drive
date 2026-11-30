@@ -34,7 +34,7 @@ const endUserSchema = {
       type: 'integer',
       nullable: true,
       description:
-        'Null to follow the per-person maximum of the organization. The quota that applies is never more than that maximum.',
+        'Null to follow the per-person default of the organization, or its per-person maximum if no default is set. The quota that applies is never more than that maximum.',
     },
     createdAt: {
       type: 'string',
@@ -133,7 +133,7 @@ export const organizations = {
                           minimum: 1,
                           nullable: true,
                           description:
-                            'The upload quota of the end user, at most the per-person maximum of the organization. Omitted to follow that maximum.',
+                            'The upload quota of the end user, at most the per-person maximum of the organization. Omitted to follow its per-person default.',
                         },
                       },
                     },
@@ -219,7 +219,7 @@ export const organizations = {
     '/organizations/{organizationId}/end-users/{address}': {
       patch: {
         summary: 'Organizations - Change the quota of an end user',
-        description: `${endUsersAccess('`end_user_enrollment`')} Sets the upload quota of an end user who is not removed, at most the organization's per-person maximum, or with null makes it follow that maximum. The quota is a total: it counts every byte the end user has uploaded, removed files included, and never resets. A quota below what they have used refuses their further uploads and removes nothing. Setting the quota they have changes nothing, so a request can be retried.`,
+        description: `${endUsersAccess('`end_user_enrollment`')} Sets the upload quota of an end user who is not removed, at most the organization's per-person maximum, or with null makes it follow the per-person default. The quota is a total: it counts every byte the end user has uploaded, removed files included, and never resets. A quota below what they have used refuses their further uploads and removes nothing. Setting the quota they have changes nothing, so a request can be retried.`,
         tags: ['Auto Drive API'],
         servers: autoDriveServers,
         parameters: [organizationIdParameter, addressParameter],
@@ -285,7 +285,7 @@ export const organizations = {
       put: {
         summary: 'Organizations - Set the per-person maximum',
         description:
-          'For the admins of the organization, signed in; every API key is refused. The most any one end user may upload in total, and the quota of every end user enrolled without one. 0, the initial value, lets no end user upload. Lowering it applies at once to every end user. Recorded in the terms history of the account.',
+          'For the admins of the organization, signed in; every API key is refused. The most any one end user may upload in total: no API key can give anyone more. While no per-person default is set, it is also the quota of every end user without one of their own. 0, the initial value, lets no end user upload. Lowering it applies at once to every end user. Recorded in the terms history of the account.',
         tags: ['Auto Drive API'],
         servers: autoDriveServers,
         parameters: [organizationIdParameter],
@@ -315,6 +315,60 @@ export const organizations = {
             },
           },
           '400': { description: 'Not a non-negative integer' },
+          '401': { description: 'Unauthorized' },
+          '403': {
+            description: 'Not an organization admin, or an API key',
+          },
+          '404': { description: 'Not a partner organization' },
+        },
+      },
+    },
+    '/organizations/{organizationId}/default-end-user-quota': {
+      put: {
+        summary: 'Organizations - Set the per-person default',
+        description:
+          'For the admins of the organization, signed in; every API key is refused. The quota of every end user without one of their own, at most the per-person maximum, or null to give them the maximum. A default below the maximum leaves room to raise one person\'s quota with the organization API key. The maximum stays the ceiling: lowering it below the default lowers their quota too. Recorded in the terms history of the account.',
+        tags: ['Auto Drive API'],
+        servers: autoDriveServers,
+        parameters: [organizationIdParameter],
+        requestBody: {
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['defaultEndUserQuotaBytes'],
+                properties: {
+                  defaultEndUserQuotaBytes: {
+                    type: 'integer',
+                    minimum: 0,
+                    nullable: true,
+                  },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '200': {
+            description: 'The per-person default',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    defaultEndUserQuotaBytes: {
+                      type: 'integer',
+                      nullable: true,
+                    },
+                  },
+                },
+              },
+            },
+          },
+          '400': {
+            description:
+              'Not a non-negative integer or null, or above the per-person maximum',
+          },
           '401': { description: 'Unauthorized' },
           '403': {
             description: 'Not an organization admin, or an API key',

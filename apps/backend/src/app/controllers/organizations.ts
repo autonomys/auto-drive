@@ -678,6 +678,48 @@ organizationsController.put(
   }),
 )
 
+// The quota of end users who have none of their own, at most the maximum.
+// Organization admins only, signed in: every API key is refused.
+organizationsController.put(
+  '/:organizationId/default-end-user-quota',
+  asyncSafeHandler(async (req: Request, res: Response) => {
+    const user = await handleAuth(req, res)
+    if (!user) {
+      return
+    }
+
+    const bytes = z
+      .number()
+      .int()
+      .min(0)
+      .max(Number.MAX_SAFE_INTEGER)
+      .nullable()
+      .safeParse(req.body?.defaultEndUserQuotaBytes)
+    if (!bytes.success) {
+      res.status(400).json({
+        error:
+          'defaultEndUserQuotaBytes must be a non-negative integer or null',
+      })
+      return
+    }
+
+    const result = await handleInternalErrorResult(
+      EndUsersUseCases.setDefaultEndUserQuota(
+        user,
+        req.params.organizationId,
+        bytes.data,
+      ),
+      'Failed to set the per-person default',
+    )
+    if (result.isErr()) {
+      handleError(result.error, res)
+      return
+    }
+
+    res.json(result.value)
+  }),
+)
+
 // The most the account may upload in a rolling 24 hours. Organization admins
 // only, signed in: every API key is refused. Switching it off takes an
 // explicit acknowledgement.

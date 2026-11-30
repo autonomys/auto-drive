@@ -20,6 +20,7 @@ type DBAccount = {
   credit_expiry_days: number | null
   monthly_free_upload_bytes: string
   max_end_user_quota_bytes: string
+  default_end_user_quota_bytes: string | null
   daily_upload_limit_bytes: string | null
   daily_upload_limit_off: boolean
 }
@@ -63,6 +64,10 @@ const mapRows = (rows: DBAccount[]): Account[] => {
     creditExpiryDays: row.credit_expiry_days,
     monthlyFreeUploadBytes: Number(row.monthly_free_upload_bytes),
     maxEndUserQuotaBytes: Number(row.max_end_user_quota_bytes),
+    defaultEndUserQuotaBytes:
+      row.default_end_user_quota_bytes === null
+        ? null
+        : Number(row.default_end_user_quota_bytes),
     dailyUploadLimitBytes:
       row.daily_upload_limit_bytes === null
         ? null
@@ -86,6 +91,10 @@ const mapRowsWithSize = (
     creditExpiryDays: row.credit_expiry_days,
     monthlyFreeUploadBytes: Number(row.monthly_free_upload_bytes),
     maxEndUserQuotaBytes: Number(row.max_end_user_quota_bytes),
+    defaultEndUserQuotaBytes:
+      row.default_end_user_quota_bytes === null
+        ? null
+        : Number(row.default_end_user_quota_bytes),
     dailyUploadLimitBytes:
       row.daily_upload_limit_bytes === null
         ? null
@@ -293,6 +302,7 @@ const updateAccount = async (
 
 type PartnerSetting =
   | 'max_end_user_quota_bytes'
+  | 'default_end_user_quota_bytes'
   | 'daily_upload_limit_bytes'
   | 'daily_upload_limit_off'
 
@@ -359,6 +369,19 @@ const setMaxEndUserQuota = (
   setPartnerSettings(
     id,
     { max_end_user_quota_bytes: maxEndUserQuotaBytes },
+    changedBy,
+  )
+
+// The quota of the account's partner end users who have none of their own,
+// or null to have them follow the maximum.
+const setDefaultEndUserQuota = (
+  id: string,
+  defaultEndUserQuotaBytes: number | null,
+  changedBy: string,
+): Promise<Account> =>
+  setPartnerSettings(
+    id,
+    { default_end_user_quota_bytes: defaultEndUserQuotaBytes },
     changedBy,
   )
 
@@ -452,6 +475,7 @@ export const accountsRepository = {
   createAccount,
   updateAccount,
   setMaxEndUserQuota,
+  setDefaultEndUserQuota,
   setDailyUploadLimit,
   getAll,
   getById,

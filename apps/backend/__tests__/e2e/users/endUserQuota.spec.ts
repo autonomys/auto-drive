@@ -193,7 +193,7 @@ describe('Partner end user quotas', () => {
     })
   })
 
-  it('applies the lower of their own quota and the current maximum', async () => {
+  it('applies their own quota or the default, never above the current maximum', async () => {
     const { member, account } = await createPartner(1000)
 
     const lower = endUserOf(member, 'lower', 300)
@@ -211,6 +211,43 @@ describe('Partner end user quotas', () => {
     )
     await expect(upload(endUserOf(member, 'new'), 501)).rejects.toThrow(
       'quota of 500 bytes',
+    )
+  })
+
+  it('gives the default to people without their own quota, leaving room under the maximum', async () => {
+    const { member, account } = await createPartner(1000)
+    await accountsRepository.setDefaultEndUserQuota(
+      account.id,
+      400,
+      'org-admin',
+    )
+
+    const onDefault = endUserOf(member, 'default')
+    await expect(upload(onDefault, 401)).rejects.toThrow('quota of 400 bytes')
+    // A key can give one person more than the default, up to the maximum.
+    await upload(endUserOf(member, 'raised', 1000), 1000)
+
+    // Lowering the maximum below the default caps it too.
+    await accountsRepository.setMaxEndUserQuota(account.id, 300, 'org-admin')
+    await expect(upload(onDefault, 301)).rejects.toThrow('quota of 300 bytes')
+
+    // Without a default, they follow the maximum.
+    await accountsRepository.setMaxEndUserQuota(account.id, 1000, 'org-admin')
+    await accountsRepository.setDefaultEndUserQuota(
+      account.id,
+      null,
+      'org-admin',
+    )
+    await upload(onDefault, 1000)
+    expect(
+      (await accountsRepository.getTermsChanges(account.id))
+        .filter(({ field }) => field === 'default_end_user_quota_bytes')
+        .map(({ oldValue, newValue }) => [oldValue, newValue]),
+    ).toEqual(
+      expect.arrayContaining([
+        [null, '400'],
+        ['400', null],
+      ]),
     )
   })
 
@@ -244,14 +281,22 @@ describe('Partner end user quotas', () => {
     expect(await OwnershipUseCases.getOwners(cid)).toHaveLength(1)
   })
 
-  it('lets no end user upload before the maximum is set', async () => {
+  it('lets no end user upload before the maximum is set, naming what is missing', async () => {
     const { member } = await createPartner(0)
     const endUser = endUserOf(member, 'person-1', 100)
+    const missing =
+      'The organization\'s end users can\'t upload until its admins set ' +
+      'the per-person maximum (now 0 bytes)'
 
-    await expect(upload(endUser, 1)).rejects.toThrow('quota of 0 bytes')
+    await expect(upload(endUser, 1)).rejects.toThrow(missing)
     await expect(
       UploadsUseCases.createFileUpload(endUser, 'a.txt', null, null),
-    ).rejects.toThrow(PaymentRequiredError)
+    ).rejects.toThrow(missing)
+
+    const { member: unset } = await createPartner(0, null)
+    await expect(upload(endUserOf(unset, 'person-1'), 1)).rejects.toThrow(
+      `${missing} and the daily upload limit, or switch it off`,
+    )
   })
 
   it('refuses a new upload once nothing is left of the quota', async () => {
@@ -334,7 +379,7 @@ describe('Partner end user quotas', () => {
       const endUser = endUserOf(member, 'person-1')
 
       await expect(upload(endUser, 1)).rejects.toThrow(
-        'haven\'t set its daily upload limit',
+        'until its admins set the daily upload limit, or switch it off',
       )
       await expect(
         UploadsUseCases.createFileUpload(endUser, 'a.txt', null, null),

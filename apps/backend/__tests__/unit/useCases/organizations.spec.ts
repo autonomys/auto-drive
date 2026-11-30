@@ -46,6 +46,7 @@ const accountFor = (organizationId: string, isPartner: boolean): Account => ({
   creditExpiryDays: null,
   monthlyFreeUploadBytes: 0,
   maxEndUserQuotaBytes: 0,
+  defaultEndUserQuotaBytes: null,
   dailyUploadLimitBytes: null,
   dailyUploadLimitOff: false,
 })

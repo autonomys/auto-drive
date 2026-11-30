@@ -45,10 +45,7 @@ import {
 } from './errors.js'
 import { stampCustomerReference } from './customerReference.js'
 import { AccountsUseCases } from '../users/accounts.js'
-import {
-  checkDailyUploadLimit,
-  checkEndUserQuota,
-} from '../users/endUserQuota.js'
+import { checkUploadLimits } from '../users/endUserQuota.js'
 
 const logger = createLogger('useCases:uploads:uploads')
 
@@ -102,8 +99,7 @@ const assertFolderTreeNamesFit = (tree: FolderTree): void => {
 const refuseEndUserWithoutQuota = async (user: UserWithOrganization) => {
   if (!isPartnerEndUser(user)) return
   const account = await AccountsUseCases.getOrCreateAccount(user)
-  await checkEndUserQuota(user, account, null)
-  await checkDailyUploadLimit(user, account, null)
+  await checkUploadLimits(user, account, null)
 }
 
 const initFileProcessing = async (upload: UploadEntry): Promise<void> => {

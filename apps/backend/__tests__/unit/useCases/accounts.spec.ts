@@ -75,6 +75,7 @@ describe('AccountsUseCases', () => {
         creditExpiryDays: null,
         monthlyFreeUploadBytes: 0,
         maxEndUserQuotaBytes: 0,
+        defaultEndUserQuotaBytes: null,
         dailyUploadLimitBytes: null,
         dailyUploadLimitOff: false,
         uploadLimit: 1000,
@@ -127,6 +128,7 @@ describe('AccountsUseCases', () => {
         creditExpiryDays: 30,
         monthlyFreeUploadBytes: 0,
         maxEndUserQuotaBytes: 0,
+        defaultEndUserQuotaBytes: null,
         dailyUploadLimitBytes: null,
         dailyUploadLimitOff: false,
       }
@@ -183,6 +185,7 @@ describe('AccountsUseCases', () => {
         creditExpiryDays: null,
         monthlyFreeUploadBytes: 0,
         maxEndUserQuotaBytes: 0,
+        defaultEndUserQuotaBytes: null,
         dailyUploadLimitBytes: null,
         dailyUploadLimitOff: false,
         uploadLimit: 0,
@@ -232,6 +235,7 @@ describe('AccountsUseCases', () => {
         creditExpiryDays: null,
         monthlyFreeUploadBytes: 0,
         maxEndUserQuotaBytes: 0,
+        defaultEndUserQuotaBytes: null,
         dailyUploadLimitBytes: null,
         dailyUploadLimitOff: false,
       }
@@ -265,6 +269,7 @@ describe('AccountsUseCases', () => {
         creditExpiryDays: null,
         monthlyFreeUploadBytes: 0,
         maxEndUserQuotaBytes: 0,
+        defaultEndUserQuotaBytes: null,
         dailyUploadLimitBytes: null,
         dailyUploadLimitOff: false,
       }
@@ -299,6 +304,7 @@ describe('AccountsUseCases', () => {
         creditExpiryDays: null,
         monthlyFreeUploadBytes: 0,
         maxEndUserQuotaBytes: 0,
+        defaultEndUserQuotaBytes: null,
         dailyUploadLimitBytes: null,
         dailyUploadLimitOff: false,
       }
@@ -324,6 +330,7 @@ describe('AccountsUseCases', () => {
       creditExpiryDays: null,
       monthlyFreeUploadBytes: 0,
       maxEndUserQuotaBytes: 0,
+      defaultEndUserQuotaBytes: null,
       dailyUploadLimitBytes: null,
       dailyUploadLimitOff: false,
       uploadLimit: 1000,
@@ -518,6 +525,7 @@ describe('AccountsUseCases', () => {
         creditExpiryDays: null,
         monthlyFreeUploadBytes: 0,
         maxEndUserQuotaBytes: 0,
+        defaultEndUserQuotaBytes: null,
         dailyUploadLimitBytes: null,
         dailyUploadLimitOff: false,
       }
@@ -565,6 +573,7 @@ describe('AccountsUseCases', () => {
         creditExpiryDays: null,
         monthlyFreeUploadBytes: 0,
         maxEndUserQuotaBytes: 0,
+        defaultEndUserQuotaBytes: null,
         dailyUploadLimitBytes: null,
         dailyUploadLimitOff: false,
       }
@@ -627,6 +636,7 @@ describe('AccountsUseCases', () => {
       creditExpiryDays: null,
       monthlyFreeUploadBytes: 0,
       maxEndUserQuotaBytes: 0,
+      defaultEndUserQuotaBytes: null,
       dailyUploadLimitBytes: null,
       dailyUploadLimitOff: false,
     }
@@ -724,6 +734,7 @@ describe('AccountsUseCases', () => {
       creditExpiryDays: null,
       monthlyFreeUploadBytes: 0,
       maxEndUserQuotaBytes: 0,
+      defaultEndUserQuotaBytes: null,
       dailyUploadLimitBytes: null,
       dailyUploadLimitOff: false,
     }
@@ -822,6 +833,7 @@ describe('AccountsUseCases', () => {
                 creditExpiryDays: null,
                 monthlyFreeUploadBytes: 0,
                 maxEndUserQuotaBytes: 0,
+                defaultEndUserQuotaBytes: null,
                 dailyUploadLimitBytes: null,
                 dailyUploadLimitOff: false,
               }
@@ -874,6 +886,7 @@ describe('AccountsUseCases', () => {
         creditExpiryDays: null,
         monthlyFreeUploadBytes: 0,
         maxEndUserQuotaBytes: 0,
+        defaultEndUserQuotaBytes: null,
         dailyUploadLimitBytes: null,
         dailyUploadLimitOff: false,
       })
@@ -904,6 +917,7 @@ describe('AccountsUseCases', () => {
           creditExpiryDays: null,
           monthlyFreeUploadBytes: 0,
           maxEndUserQuotaBytes: 0,
+          defaultEndUserQuotaBytes: null,
           dailyUploadLimitBytes: null,
           dailyUploadLimitOff: false,
           pendingUploadCredits: 100,
@@ -925,6 +939,7 @@ describe('AccountsUseCases', () => {
         creditExpiryDays: null,
         monthlyFreeUploadBytes: 0,
         maxEndUserQuotaBytes: 0,
+        defaultEndUserQuotaBytes: null,
         dailyUploadLimitBytes: null,
         dailyUploadLimitOff: false,
       }
@@ -978,6 +993,7 @@ describe('AccountsUseCases', () => {
           creditExpiryDays: null,
           monthlyFreeUploadBytes: 0,
           maxEndUserQuotaBytes: 0,
+          defaultEndUserQuotaBytes: null,
           dailyUploadLimitBytes: null,
           dailyUploadLimitOff: false,
         }))

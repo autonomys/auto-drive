@@ -95,15 +95,16 @@ const isOrganizationAdmin = async (
   )
 }
 
-// A quota may be at most the account's per-person maximum.
+// A quota, or the default, may be at most the account's per-person maximum.
 const checkQuota = (
   account: Account,
   uploadQuotaBytes: number | null,
+  field = 'uploadQuotaBytes',
 ): Result<void, BadRequestError> =>
   uploadQuotaBytes !== null && uploadQuotaBytes > account.maxEndUserQuotaBytes
     ? err(
         new BadRequestError(
-          `uploadQuotaBytes ${uploadQuotaBytes} is above the organization's ` +
+          `${field} ${uploadQuotaBytes} is above the organization's ` +
             `per-person maximum of ${account.maxEndUserQuotaBytes} bytes, ` +
             'which its admins set',
         ),
@@ -174,7 +175,7 @@ const enrollEndUsers = async (
 
 /**
  * Sets an active end user's upload quota, at most the account's per-person
- * maximum, or with null makes them follow the maximum. Auth records the
+ * maximum, or with null makes them follow the account's default. Auth records the
  * change; setting the quota they have changes nothing, so a retry is safe.
  */
 const setEndUserQuota = async (
@@ -212,9 +213,9 @@ const setEndUserQuota = async (
 }
 
 /**
- * The partner settings that bound what its end users and keys can spend are
- * set by its admins only, signed in: no API key can, so a leaked one can't
- * raise them. Returns the partner's account.
+ * The partner's account-wide settings for what its end users and keys can
+ * spend are set by its admins only, signed in: no API key can, so a leaked
+ * one can't raise them. Returns the partner's account.
  */
 const authorizeSpendSetting = async (
   executor: UserWithOrganization,
@@ -265,6 +266,45 @@ const setMaxEndUserQuota = async (
     by: executor.publicId,
   })
   return ok({ maxEndUserQuotaBytes: account.maxEndUserQuotaBytes })
+}
+
+/**
+ * Sets the quota of the organisation's end users who have none of their own,
+ * at most the per-person maximum, or with null makes them follow the maximum.
+ * The maximum stays the ceiling: lowering it below the default lowers their
+ * quota too.
+ */
+const setDefaultEndUserQuota = async (
+  executor: UserWithOrganization,
+  organizationId: string,
+  defaultEndUserQuotaBytes: number | null,
+): Promise<
+  Result<{ defaultEndUserQuotaBytes: number | null }, EndUsersError>
+> => {
+  const allowed = await authorizeSpendSetting(
+    executor,
+    organizationId,
+    'per-person default',
+  )
+  if (allowed.isErr()) return err(allowed.error)
+  const quota = checkQuota(
+    allowed.value,
+    defaultEndUserQuotaBytes,
+    'defaultEndUserQuotaBytes',
+  )
+  if (quota.isErr()) return err(quota.error)
+
+  const account = await accountsRepository.setDefaultEndUserQuota(
+    allowed.value.id,
+    defaultEndUserQuotaBytes,
+    executor.publicId,
+  )
+  logger.info('Per-person default set', {
+    organizationId,
+    defaultEndUserQuotaBytes,
+    by: executor.publicId,
+  })
+  return ok({ defaultEndUserQuotaBytes: account.defaultEndUserQuotaBytes })
 }
 
 /**
@@ -356,6 +396,7 @@ export const EndUsersUseCases = {
   enrollEndUsers,
   setEndUserQuota,
   setMaxEndUserQuota,
+  setDefaultEndUserQuota,
   setDailyUploadLimit,
   removeEndUser,
   listEndUsers,

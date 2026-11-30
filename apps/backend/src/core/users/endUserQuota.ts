@@ -39,34 +39,71 @@ export const sendEndUserMetric = (
 
 /**
  * A partner end user's upload quota: their own if the partner set one,
- * otherwise the account's per-person maximum, and never more than that
- * maximum, so lowering it applies to everyone already enrolled.
+ * otherwise the account's default, otherwise its per-person maximum, and
+ * never more than that maximum, so lowering it applies to everyone already
+ * enrolled.
  */
 export const effectiveQuotaBytes = (
   user: Pick<UserWithOrganization, 'uploadQuotaBytes'>,
-  account: Pick<Account, 'maxEndUserQuotaBytes'>,
+  account: Pick<Account, 'maxEndUserQuotaBytes' | 'defaultEndUserQuotaBytes'>,
 ): bigint => {
   const max = BigInt(account.maxEndUserQuotaBytes)
-  const own = user.uploadQuotaBytes
+  const own = user.uploadQuotaBytes ?? account.defaultEndUserQuotaBytes
   return own != null && BigInt(own) < max ? BigInt(own) : max
 }
 
 /**
  * Refuses, with a 402, an upload of `bytes` that would take a partner end
- * user past their quota, or with `bytes` null (the size is not known yet) one
- * from an end user who has none left. The quota is a total: every byte they
- * ever uploaded counts, removed files included. Does nothing for anyone else.
+ * user past their quota or the account past its daily upload limit, or with
+ * `bytes` null (the size is not known yet) one that has none of either left.
  * Pass the transaction that charges the upload, which must hold
  * accountsRepository.lockForUploads, to check it race-free.
  */
-export const checkEndUserQuota = async (
+export const checkUploadLimits = async (
   user: UserWithOrganization,
   account: Account,
   bytes: bigint | null,
   executor?: Executor,
 ): Promise<void> => {
-  if (!isPartnerEndUser(user)) return
+  if (isPartnerEndUser(user)) {
+    checkEndUserSetUp(account)
+    await checkEndUserQuota(user, account, bytes, executor)
+  }
+  await checkDailyUploadLimit(account, bytes, executor)
+}
 
+/**
+ * Refuses, with a 402 that names what is missing, an end user's upload before
+ * the partner's admins have set a per-person maximum above 0 and set the daily
+ * upload limit or switched it off.
+ */
+const checkEndUserSetUp = (account: Account): void => {
+  const missing = [
+    ...(account.maxEndUserQuotaBytes === 0
+      ? ['the per-person maximum (now 0 bytes)']
+      : []),
+    ...(account.dailyUploadLimitBytes === null && !account.dailyUploadLimitOff
+      ? ['the daily upload limit, or switch it off']
+      : []),
+  ]
+  if (missing.length > 0) {
+    throw new PaymentRequiredError(
+      'The organization\'s end users can\'t upload until its admins set ' +
+        missing.join(' and '),
+    )
+  }
+}
+
+/**
+ * The quota is a total: every byte the end user ever uploaded counts, removed
+ * files included.
+ */
+const checkEndUserQuota = async (
+  user: UserWithOrganization,
+  account: Account,
+  bytes: bigint | null,
+  executor?: Executor,
+): Promise<void> => {
   const quota = effectiveQuotaBytes(user, account)
   const used = await interactionsRepository.getUploadedBytesByCustomerReference(
     account.id,
@@ -83,29 +120,17 @@ export const checkEndUserQuota = async (
 }
 
 /**
- * Refuses, with a 402, an upload of `bytes` that would take the account past
- * its daily upload limit in the last 24 hours, or with `bytes` null (the size
- * is not known yet) one to an account with none of it left. The limit counts
- * every upload charged to the account. Until a partner's admins set it or
- * switch it off, the account's end users can't upload at all, and everyone
- * else uploads as before. Pass the transaction that charges the upload, which
- * must hold accountsRepository.lockForUploads, to check it race-free.
+ * The daily upload limit counts every upload charged to the account in the
+ * last 24 hours. Until a partner's admins set it, it limits nobody: their end
+ * users are refused before this.
  */
-export const checkDailyUploadLimit = async (
-  user: UserWithOrganization,
+const checkDailyUploadLimit = async (
   account: Account,
   bytes: bigint | null,
   executor?: Executor,
 ): Promise<void> => {
-  if (account.dailyUploadLimitOff) return
-  if (account.dailyUploadLimitBytes === null) {
-    if (!isPartnerEndUser(user)) return
-    sendEndUserMetric(account.organizationId, 'daily_limit_refused', {
-      count: 1,
-    })
-    throw new PaymentRequiredError(
-      'The organization\'s admins haven\'t set its daily upload limit yet',
-    )
+  if (account.dailyUploadLimitOff || account.dailyUploadLimitBytes === null) {
+    return
   }
 
   const limit = BigInt(account.dailyUploadLimitBytes)

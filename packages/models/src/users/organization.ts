@@ -64,7 +64,7 @@ export type OrganizationApiKeys = {
  * A partner's customer, identified by the address of their wallet key.
  * `customerReference` is the partner's own reference for them, and
  * `uploadQuotaBytes` their upload quota (null to follow the account's
- * per-person maximum). `removedAt` is set while the partner has removed them:
+ * default). `removedAt` is set while the partner has removed them:
  * they stay in the organisation, read-only, until it enrols them again.
  * `closedAt` is set too once they have closed their account.
  */
@@ -113,7 +113,7 @@ export type OrganizationMembershipChange = {
   // closure, like a removal, has no destination.
   endUserChange: EndUserChange | null;
   // An end user's quota after their enrolment or quota change, null to follow
-  // the per-person maximum. Null for every other change.
+  // the account's default. Null for every other change.
   uploadQuotaBytes: number | null;
   createdAt: string;
 };
@@ -192,6 +192,8 @@ export type OrganizationOverview = {
   };
   // The most any one of the organisation's end users may upload in total.
   maxEndUserQuotaBytes: string;
+  // The quota of end users with none of their own; null to follow the maximum.
+  defaultEndUserQuotaBytes: string | null;
   // The most the account may upload in a rolling 24 hours; null until set.
   dailyUploadLimitBytes: string | null;
   dailyUploadLimitOff: boolean;

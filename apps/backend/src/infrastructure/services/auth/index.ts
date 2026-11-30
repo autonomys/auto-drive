@@ -474,7 +474,7 @@ const removeOrganizationEndUser = (
     { method: 'DELETE', body: { actor, actorApiKeyId } },
   )
 
-// Sets an active end user's quota, null to follow the per-person maximum.
+// Sets an active end user's quota, null to follow the account's default.
 const setOrganizationEndUserQuota = (
   organizationId: string,
   address: string,

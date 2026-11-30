@@ -44,13 +44,16 @@ const FIELD_LABEL = new Map([
   ['model', 'Model'],
   ['is_partner', 'Partner'],
   ['max_end_user_quota_bytes', 'Per-person maximum'],
+  ['default_end_user_quota_bytes', 'Per-person default'],
   ['daily_upload_limit_bytes', 'Daily upload limit'],
   ['daily_upload_limit_off', 'Daily upload limit off'],
 ]);
 
 const formatValue = (field: string, value: string | null): string => {
   if (value === null) {
-    return field === 'daily_upload_limit_bytes' ? 'not set' : 'default';
+    if (field === 'daily_upload_limit_bytes') return 'not set';
+    if (field === 'default_end_user_quota_bytes') return 'the maximum';
+    return 'default';
   }
   if (field.endsWith('_bytes') || field.endsWith('_limit')) {
     return formatStorageSize(Number(value));

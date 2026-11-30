@@ -34,11 +34,7 @@ import {
 } from '../../errors/index.js'
 import { createLogger } from '../../infrastructure/drivers/logger.js'
 import { stampCustomerReference } from '../uploads/customerReference.js'
-import {
-  checkDailyUploadLimit,
-  checkEndUserQuota,
-  sendEndUserMetric,
-} from './endUserQuota.js'
+import { checkUploadLimits, sendEndUserMetric } from './endUserQuota.js'
 
 const logger = createLogger('AccountsUseCases')
 
@@ -414,8 +410,7 @@ const registerInteraction = async (
         account.isPartner || isPartnerEndUser(user)
           ? await accountsRepository.lockForUploads(account.id, client)
           : account
-      await checkEndUserQuota(user, current, size, client)
-      await checkDailyUploadLimit(user, current, size, client)
+      await checkUploadLimits(user, current, size, client)
       await ensureMonthlyFreeCredits(account, client)
     }
     const consumed =

@@ -739,6 +739,8 @@ const getOverview = async (
       creditExpiryDays: terms.expiryDays,
     },
     maxEndUserQuotaBytes: account.maxEndUserQuotaBytes.toString(),
+    defaultEndUserQuotaBytes:
+      account.defaultEndUserQuotaBytes?.toString() ?? null,
     dailyUploadLimitBytes: account.dailyUploadLimitBytes?.toString() ?? null,
     dailyUploadLimitOff: account.dailyUploadLimitOff,
   })
