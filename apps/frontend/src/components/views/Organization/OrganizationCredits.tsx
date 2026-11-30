@@ -45,7 +45,9 @@ export const OrganizationCredits = ({
   overview: OrganizationOverview;
 }) => {
   const { network } = useNetwork();
-  const canSeeHistory = useUserStore((state) => !!state.features.buyCredits);
+  const canSeeHistory = useUserStore(
+    (state) => !!state.features.buyCredits || !!state.account?.isPartner,
+  );
   const { credits } = overview;
   const monthly = Number(credits.monthlyFreeUploadBytes);
   const grantCount = credits.oneTimeFreeGrantCount;

@@ -92,7 +92,8 @@ export const createFrontendApp = () => {
     })
   })
   app.use('/intents', featureFlagMiddleware('buyCredits'), intentsController)
-  app.use('/credits', featureFlagMiddleware('buyCredits'), creditsController)
+  // Gated per route: partner members read their credits without the flag.
+  app.use('/credits', creditsController)
   app.use('/banners', bannersController)
   // Deliberately NOT behind featureFlagMiddleware('buyCredits'): these are the
   // admin controls for the USDC path, and hiding them behind the flag that gates

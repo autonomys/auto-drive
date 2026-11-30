@@ -1,4 +1,5 @@
 import { NextFunction, Request, Response } from 'express'
+import { UserWithOrganization } from '@auto-drive/models'
 import {
   handleAuth,
   tryAuthenticate,
@@ -24,8 +25,13 @@ export type FeatureFlagKey = keyof typeof config.featureFlags.flags
 // availability gates (admin kill switch, treasury cap, oracle) are enforced in
 // `createIntent` and reported by /features — do not gate a USDC route on this
 // alone and assume the path is open.
+//
+// `alsoAllow` lets in a signed-in user the flag leaves out.
 export const featureFlagMiddleware =
-  (key: FeatureFlagKey) =>
+  (
+    key: FeatureFlagKey,
+    alsoAllow?: (user: UserWithOrganization) => Promise<boolean>,
+  ) =>
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       // Authenticate the user if credentials are present.
@@ -41,7 +47,7 @@ export const featureFlagMiddleware =
 
       const featureFlags = FeatureFlagsUseCases.get(user)
 
-      if (featureFlags[key]) {
+      if (featureFlags[key] || (user && (await alsoAllow?.(user)))) {
         next()
       } else {
         if (user) {

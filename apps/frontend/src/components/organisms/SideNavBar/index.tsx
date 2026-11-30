@@ -96,8 +96,8 @@ export const SideNavbar = ({ networkId }: SideNavbarProps) => {
   const hasBuyCreditsFeature = features.buyCredits && isLoggedIn;
 
   // Separates free from purchased bytes even when the buy-credits UI is
-  // hidden. Without the flag there is no credit summary, and only a partner's
-  // purchased bytes can be told apart.
+  // hidden. Without the flag only a partner's members get a credit summary,
+  // and only a partner's purchased bytes can be told apart without one.
   const purchasedBytesRemaining = useMemo(
     () => purchasedUploadBytesLeft(creditSummary, account),
     [creditSummary, account],
@@ -134,7 +134,7 @@ export const SideNavbar = ({ networkId }: SideNavbarProps) => {
     return new Date(creditSummary.nextExpiryDate);
   }, [showPurchasedCredits, creditSummary]);
 
-  const creditHistoryHref = hasBuyCreditsFeature
+  const creditHistoryHref = showPurchasedCredits
     ? ROUTES.credits(networkId)
     : undefined;
 

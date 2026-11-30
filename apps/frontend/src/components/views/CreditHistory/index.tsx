@@ -143,13 +143,15 @@ export const CreditHistoryView = () => {
   // store persists `features` to localStorage and `clearUser` may not have
   // run yet).
   const hasBuyCreditsFeature = !!features.buyCredits && account !== null;
+  // A partner's members see its credits whether or not they can buy more.
+  const canSeeHistory = hasBuyCreditsFeature || !!account?.isPartner;
 
   const purchaseHref = `/${network.id}/drive/purchase`;
 
   const { data: batches = [], isLoading } = useQuery({
     queryKey: ['creditBatches'],
     queryFn: () => api.getCreditBatches(),
-    enabled: hasBuyCreditsFeature,
+    enabled: canSeeHistory,
     staleTime: 30_000,
   });
 
@@ -174,7 +176,7 @@ export const CreditHistoryView = () => {
     return activeBatches.length === 0;
   }, [batches, hasBuyCreditsFeature, isLoading]);
 
-  if (!hasBuyCreditsFeature) {
+  if (!canSeeHistory) {
     return (
       <div className='flex flex-col gap-4'>
         <h1 className='text-2xl font-semibold text-foreground'>

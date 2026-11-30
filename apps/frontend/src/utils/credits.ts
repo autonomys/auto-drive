@@ -97,9 +97,9 @@ export const daysUntilExpiry = (expiresAt: Date | null): number | null => {
 };
 
 /**
- * Purchased upload bytes left. The credits summary is behind the buyCredits
- * flag, so a user without it has none. A partner has no free storage (its
- * upload limit is 0), so its balance less its free credits is what it bought.
+ * Purchased upload bytes left. Without the buyCredits flag only a partner's
+ * members get a credit summary. A partner has no free storage (its upload
+ * limit is 0), so its balance less its free credits is what it bought.
  */
 export const purchasedUploadBytesLeft = (
   summary: { uploadBytesRemaining: string } | null,
