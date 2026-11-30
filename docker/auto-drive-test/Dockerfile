@@ -32,7 +32,7 @@ RUN apt-get update \
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=build /usr/src/app /usr/src/app
 
-COPY nginx/nginx.conf nginx/backend.mainnet.public.conf /tmp/nginx-prod/
+COPY nginx/nginx.conf nginx/backend.mainnet.public.conf nginx/snippets/security-headers.conf /tmp/nginx-prod/
 COPY docker/auto-drive-test/nginx-config.sh docker/auto-drive-test/gateway-stub.conf /tmp/nginx-prod/
 RUN /tmp/nginx-prod/nginx-config.sh /tmp/nginx-prod && nginx -t && rm -rf /tmp/nginx-prod
 
