@@ -15,6 +15,8 @@ export type UploadEntry = {
   oauth_user_id: string
   upload_options: FileUploadOptions | null
   customer_reference: string | null
+  // Set by markUploadCharged, in the transaction that charges the upload.
+  charged_at: Date | null
   // Always selected (every read is SELECT *) but previously untyped. Every status
   // transition that anything waits on sets it explicitly — updateUploadEntry,
   // claimUploadForCompletion, releaseUploadCompletionClaim,
@@ -197,6 +199,25 @@ export const releaseUploadCompletionClaim = async (
   )
 }
 
+/**
+ * Marks the upload charged, in `client`'s transaction, which must be the one
+ * that charges it. False if it was charged already: a completion retried after
+ * its charge committed, or a second completion under a stale claim. The row
+ * lock makes a concurrent call wait for the first to commit or roll back.
+ */
+export const markUploadCharged = async (
+  id: string,
+  client: Executor,
+): Promise<boolean> => {
+  const result = await client.query(
+    `UPDATE uploads.uploads SET charged_at = NOW()
+     WHERE id = $1 AND charged_at IS NULL
+     RETURNING id`,
+    [id],
+  )
+  return result.rowCount === 1
+}
+
 export const updateUploadStatusByRootUploadId = async (
   root_upload_id: string,
   status: UploadStatus,
@@ -339,6 +360,7 @@ export const uploadsRepository = {
   getStatusByCID,
   claimUploadForCompletion,
   releaseUploadCompletionClaim,
+  markUploadCharged,
   getUploadAgeMs,
   updateUploadStatusByRootUploadId,
   deleteEntriesByRootUploadId,
