@@ -41,11 +41,19 @@ const freeBatch: ExpiringCreditBatch = {
   updatedAt: '2026-11-01T00:00:00Z',
 };
 
-// A member who can't buy credits: signed in without Google.
+const purchasedBatch: ExpiringCreditBatch = {
+  ...freeBatch,
+  id: 'batch-2',
+  intentId: 'intent-1',
+  kind: 'purchase',
+};
+
+// Someone who can't buy credits: signed in without Google, or buying is off.
 const renderHistory = (isPartner: boolean) => {
   useUserStore.setState({
     account: { id: 'acc', isPartner } as AccountInfo,
     features: { buyCredits: false },
+    creditSummary: null,
   });
   render(
     <QueryClientProvider
@@ -73,12 +81,22 @@ describe('credit history without the buyCredits flag', () => {
     expect(screen.queryByText('Buy credits')).toBeNull();
   });
 
-  it('tells anyone else it is not available', () => {
+  it('shows credits bought before buying was switched off', async () => {
+    getCreditBatches.mockResolvedValue([purchasedBatch]);
+    renderHistory(false);
+
+    expect(await screen.findByText('Purchased credits')).toBeTruthy();
+    expect(screen.queryByText('Buy credits')).toBeNull();
+  });
+
+  it('tells anyone without credits it is not available', async () => {
+    getCreditBatches.mockResolvedValue([]);
     renderHistory(false);
 
     expect(
-      screen.getByText('Purchased credit history is not currently available.'),
+      await screen.findByText(
+        'Purchased credit history is not currently available.',
+      ),
     ).toBeTruthy();
-    expect(getCreditBatches).not.toHaveBeenCalled();
   });
 });

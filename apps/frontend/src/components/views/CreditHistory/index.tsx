@@ -9,6 +9,7 @@ import {
   daysUntilExpiry,
   describeBatchKind,
   getBatchStatus,
+  showsCredits,
   STATUS_CLASSES,
   STATUS_LABEL,
 } from '../../../utils/credits';
@@ -137,23 +138,26 @@ const BuyMoreCta = ({ purchaseHref }: { purchaseHref: string }) => (
 
 export const CreditHistoryView = () => {
   const { api, network } = useNetwork();
-  const { account, features } = useUserStore();
+  const { account, features, creditSummary } = useUserStore();
 
   // Guard on `account` so we never fire API calls for logged-out users (the
   // store persists `features` to localStorage and `clearUser` may not have
   // run yet).
   const hasBuyCreditsFeature = !!features.buyCredits && account !== null;
-  // A partner's members see its credits whether or not they can buy more.
-  const canSeeHistory = hasBuyCreditsFeature || !!account?.isPartner;
 
   const purchaseHref = `/${network.id}/drive/purchase`;
 
   const { data: batches = [], isLoading } = useQuery({
     queryKey: ['creditBatches'],
     queryFn: () => api.getCreditBatches(),
-    enabled: canSeeHistory,
+    enabled: account !== null,
     staleTime: 30_000,
   });
+
+  // Anyone signed in can read their credits, so show whatever the account has.
+  const canSeeHistory =
+    showsCredits(hasBuyCreditsFeature, account, creditSummary) ||
+    batches.length > 0;
 
   const purchasedBatches = batches.filter(
     (b: ExpiringCreditBatch) => b.kind === 'purchase',
@@ -176,7 +180,7 @@ export const CreditHistoryView = () => {
     return activeBatches.length === 0;
   }, [batches, hasBuyCreditsFeature, isLoading]);
 
-  if (!canSeeHistory) {
+  if (!canSeeHistory && !isLoading) {
     return (
       <div className='flex flex-col gap-4'>
         <h1 className='text-2xl font-semibold text-foreground'>

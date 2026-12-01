@@ -7,23 +7,10 @@ import {
   handleInternalErrorResult,
 } from '../../shared/utils/neverthrow.js'
 import { handleError } from '../../errors/index.js'
-import { PurchasedCredit, UserWithOrganization } from '@auto-drive/models'
+import { PurchasedCredit } from '@auto-drive/models'
 import type { AdminUserCreditBatchRow } from '../../infrastructure/repositories/users/purchasedCredits.js'
-import { featureFlagMiddleware } from '../../core/featureFlags/express.js'
-import { AccountsUseCases } from '../../core/users/accounts.js'
 
 export const creditsController = Router()
-
-// Every route needs the buyCredits flag, except that members of a partner
-// account read their own credits without it: a partner's free credits are
-// batches too, and its members may sign in with any provider.
-const buyCredits = featureFlagMiddleware('buyCredits')
-const ownCredits = featureFlagMiddleware(
-  'buyCredits',
-  async (user: UserWithOrganization) =>
-    !!user.organizationId &&
-    (await AccountsUseCases.getOrCreateAccount(user)).isPartner,
-)
 
 // ---------------------------------------------------------------------------
 // Serialisation helpers
@@ -62,7 +49,6 @@ export const serializeCredit = <T extends PurchasedCredit>(credit: T) => ({
 
 creditsController.get(
   '/summary',
-  ownCredits,
   asyncSafeHandler(async (req, res) => {
     const user = await handleAuth(req, res)
     if (!user) {
@@ -103,7 +89,6 @@ creditsController.get(
 
 creditsController.get(
   '/batches',
-  ownCredits,
   asyncSafeHandler(async (req, res) => {
     const user = await handleAuth(req, res)
     if (!user) {
@@ -131,7 +116,6 @@ creditsController.get(
 
 creditsController.get(
   '/batches/expiring',
-  ownCredits,
   asyncSafeHandler(async (req, res) => {
     const user = await handleAuth(req, res)
     if (!user) {
@@ -165,7 +149,6 @@ creditsController.get(
 
 creditsController.get(
   '/batches/all',
-  buyCredits,
   asyncSafeHandler(async (req, res) => {
     const user = await handleAuth(req, res)
     if (!user) {
@@ -202,7 +185,6 @@ creditsController.get(
 
 creditsController.get(
   '/batches/user/:userPublicId',
-  buyCredits,
   asyncSafeHandler(async (req, res) => {
     const user = await handleAuth(req, res)
     if (!user) {
@@ -233,7 +215,6 @@ creditsController.get(
 
 creditsController.get(
   '/batches/account/:accountId',
-  buyCredits,
   asyncSafeHandler(async (req, res) => {
     const user = await handleAuth(req, res)
     if (!user) {
@@ -271,7 +252,6 @@ creditsController.get(
 
 creditsController.post(
   '/batches/refund',
-  buyCredits,
   asyncSafeHandler(async (req, res) => {
     const user = await handleAuth(req, res)
     if (!user) {
@@ -309,7 +289,6 @@ creditsController.post(
 
 creditsController.post(
   '/batches/:id/refund',
-  buyCredits,
   asyncSafeHandler(async (req, res) => {
     const user = await handleAuth(req, res)
     if (!user) {
@@ -340,7 +319,6 @@ creditsController.post(
 
 creditsController.get(
   '/economics',
-  buyCredits,
   asyncSafeHandler(async (req, res) => {
     const user = await handleAuth(req, res)
     if (!user) {

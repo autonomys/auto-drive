@@ -9,6 +9,7 @@ import { OrganizationOverview } from '@auto-drive/models';
 import { useNetwork } from '@/contexts/network';
 import { useUserStore } from '@/globalStates/user';
 import { formatStorageSize } from '@/utils/number';
+import { showsCredits } from '@/utils/credits';
 
 dayjs.extend(utc);
 
@@ -45,8 +46,12 @@ export const OrganizationCredits = ({
   overview: OrganizationOverview;
 }) => {
   const { network } = useNetwork();
-  const canSeeHistory = useUserStore(
-    (state) => !!state.features.buyCredits || !!state.account?.isPartner,
+  const canSeeHistory = useUserStore((state) =>
+    showsCredits(
+      !!state.features.buyCredits,
+      state.account,
+      state.creditSummary,
+    ),
   );
   const { credits } = overview;
   const monthly = Number(credits.monthlyFreeUploadBytes);

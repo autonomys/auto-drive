@@ -11,9 +11,13 @@ import {
 import express from 'express'
 import { AddressInfo } from 'net'
 import { Server } from 'http'
-import { Account, UserRole } from '@auto-drive/models'
+import { ok } from 'neverthrow'
+import {
+  OrganizationRole,
+  UserRole,
+  UserWithOrganization,
+} from '@auto-drive/models'
 import { creditsController } from '../../../src/app/controllers/credits.js'
-import { AccountsUseCases } from '../../../src/core/users/accounts.js'
 import {
   CreditSummary,
   CreditsUseCases,
@@ -22,8 +26,9 @@ import { AuthManager } from '../../../src/infrastructure/services/auth/index.js'
 import { config } from '../../../src/config.js'
 import { createMockUser } from '../../utils/mocks.js'
 
-// Who may reach the credits routes. Buying needs Google sign-in, but a
-// partner's members read their account's credits whatever they signed in with.
+// The credits routes are not behind the buyCredits flag, which gates buying.
+// Anyone signed in reads their own credits, and the admin routes check the
+// admin role.
 describe('Credits route access', () => {
   let server: Server
   let baseUrl: string
@@ -56,26 +61,18 @@ describe('Credits route access', () => {
     expiryDays: 365,
   }
 
-  // Signs in a member who used GitHub, of a partner account or not.
-  const signIn = (isPartner: boolean, role = UserRole.User) => {
+  const signIn = (user: Partial<UserWithOrganization> = {}) =>
     jest
       .spyOn(AuthManager, 'getUserFromAccessToken')
-      .mockResolvedValue({ ...createMockUser(), oauthProvider: 'github', role })
-    jest
-      .spyOn(AccountsUseCases, 'getOrCreateAccount')
-      .mockResolvedValue({ id: 'acc', isPartner } as Account)
-  }
+      .mockResolvedValue({ ...createMockUser(), ...user })
 
   beforeEach(() => {
-    // Live for everyone who signed in with Google.
-    flag.active = true
+    // Buying switched off for everyone.
+    flag.active = false
     flag.staffOnly = false
     jest.spyOn(CreditsUseCases, 'getSummary').mockResolvedValue(summary)
     jest.spyOn(CreditsUseCases, 'getBatches').mockResolvedValue([])
     jest.spyOn(CreditsUseCases, 'getExpiringBatches').mockResolvedValue([])
-    jest.spyOn(CreditsUseCases, 'getEconomics').mockResolvedValue(
-      {} as Awaited<ReturnType<typeof CreditsUseCases.getEconomics>>,
-    )
   })
 
   afterEach(() => {
@@ -94,52 +91,60 @@ describe('Credits route access', () => {
   const ownCredits = ['/summary', '/batches', '/batches/expiring']
 
   it.each(ownCredits)(
-    'lets a partner member who signed in without Google read %s',
+    'lets a user who signed in without Google read %s',
     async (path) => {
-      signIn(true)
-
-      const response = await get(path)
-
-      expect(response.status).toBe(200)
-    },
-  )
-
-  it.each(ownCredits)(
-    'lets a partner member read %s with buying switched off',
-    async (path) => {
-      flag.active = false
-      signIn(true)
+      signIn({ oauthProvider: 'github' })
 
       expect((await get(path)).status).toBe(200)
     },
   )
 
   it.each(ownCredits)(
-    'hides %s from other members who signed in without Google',
+    'lets a Google user read %s with buying switched off',
     async (path) => {
-      signIn(false)
+      signIn()
 
-      expect((await get(path)).status).toBe(404)
+      expect((await get(path)).status).toBe(200)
     },
   )
 
-  it('lets a Google user read their credits as before', async () => {
-    jest
-      .spyOn(AuthManager, 'getUserFromAccessToken')
-      .mockResolvedValue(createMockUser())
+  it('lets an admin who signed in without Google use the admin routes', async () => {
+    signIn({ oauthProvider: 'github', role: UserRole.Admin })
+    jest.spyOn(CreditsUseCases, 'getEconomics').mockResolvedValue(
+      ok({
+        totalExpiringWithin30Days: 0,
+        totalExpiringUploadBytes: 0n,
+        totalExpiringDownloadBytes: 0n,
+      }),
+    )
 
-    expect((await get('/summary')).status).toBe(200)
+    expect((await get('/economics')).status).toBe(200)
   })
 
-  it('still needs the flag for the admin routes', async () => {
-    signIn(true, UserRole.Admin)
+  it('refuses the admin routes to other users', async () => {
+    signIn()
 
-    expect((await get('/economics')).status).toBe(404)
+    expect((await get('/economics')).status).toBe(403)
   })
 
-  it('hides own credits from a request without credentials', async () => {
+  it.each([
+    [
+      'partner end users',
+      { organizationRole: OrganizationRole.PartnerEndUser },
+    ],
+    ['keys limited to scopes', { apiKeyScopes: ['files'] }],
+  ] as [string, Partial<UserWithOrganization>][])(
+    'refuses %s',
+    async (_, user) => {
+      signIn(user)
+
+      expect((await get('/summary')).status).toBe(403)
+    },
+  )
+
+  it('refuses a request without credentials', async () => {
     const response = await fetch(`${baseUrl}/credits/summary`)
 
-    expect(response.status).toBe(404)
+    expect(response.status).toBe(401)
   })
 })

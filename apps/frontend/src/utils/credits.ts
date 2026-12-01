@@ -13,6 +13,7 @@ import {
 } from '@auto-drive/models';
 import { shannonsToAi3 } from '@autonomys/auto-utils';
 import { formatUsdcAmount, formatUsdPerAi3 } from './usdc';
+import type { CreditSummaryResponse } from '../services/api';
 
 /**
  * Whole MiB to bytes.  The single conversion used both to decide locally
@@ -97,9 +98,9 @@ export const daysUntilExpiry = (expiresAt: Date | null): number | null => {
 };
 
 /**
- * Purchased upload bytes left. Without the buyCredits flag only a partner's
- * members get a credit summary. A partner has no free storage (its upload
- * limit is 0), so its balance less its free credits is what it bought.
+ * Purchased upload bytes left. Before the credit summary loads, a partner's
+ * balance less its free credits is what it bought: a partner has no free
+ * storage (its upload limit is 0).
  */
 export const purchasedUploadBytesLeft = (
   summary: { uploadBytesRemaining: string } | null,
@@ -112,6 +113,18 @@ export const purchasedUploadBytesLeft = (
   if (!account?.isPartner) return 0;
   return Math.max(0, account.pendingUploadCredits - account.freeUploadCredits);
 };
+
+/**
+ * Whether to show the user's credits and credit history. Anyone signed in can
+ * read them; they are worth showing to anyone who can buy credits, to a partner
+ * (credits are its only storage) and to anyone holding purchased credits, for
+ * example bought before buying was switched off.
+ */
+export const showsCredits = (
+  canBuy: boolean,
+  account: Pick<AccountInfo, 'isPartner'> | null,
+  summary: Pick<CreditSummaryResponse, 'batchCount'> | null,
+): boolean => canBuy || !!account?.isPartner || (summary?.batchCount ?? 0) > 0;
 
 /**
  * Sums the `uploadBytesRemaining` across a list of wire-format credit batch
