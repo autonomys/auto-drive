@@ -13,6 +13,7 @@ import {
 } from '@auto-drive/models'
 import { closeDatabase, getDatabase } from '../src/drivers/pg.js'
 import { OrganizationsUseCases, UsersUseCases } from '../src/useCases/index.js'
+import { DeletionUseCases } from '../src/useCases/deletion.js'
 import { jwtTokenRegistry, usersRepository } from '../src/repositories/index.js'
 import { AuthManager } from '../src/services/authManager/index.js'
 import { CustomJWTAuth } from '../src/services/authManager/providers/custom.js'
@@ -69,6 +70,7 @@ const SERVICE = [
   'POST /organizations/:organizationId/end-users',
   'GET /organizations/:organizationId/end-users',
   'DELETE /organizations/:organizationId/end-users/:address',
+  'PATCH /organizations/:organizationId/end-users/:address',
   'GET /organizations/:organizationId/partner-origins',
   'POST /organizations/:organizationId/partner-origins',
   'DELETE /organizations/:organizationId/partner-origins',
@@ -331,6 +333,19 @@ describe('Partner end user access', () => {
       ).resolves.toMatchObject({ id: endUser.oauthUserId })
     }
     expect(register).not.toHaveBeenCalled()
+  })
+
+  it('ends their access tokens when they close their account, not when they are removed', async () => {
+    const { accessToken } = await CustomJWTAuth.createSessionTokens(endUser)
+    const resolve = () => CustomJWTAuth.getUserFromAccessToken(accessToken)
+
+    await removeEndUser()
+    await expect(resolve()).resolves.toMatchObject({ id: endUser.oauthUserId })
+
+    const request = await DeletionUseCases.requestDeletion(endUser)
+    await DeletionUseCases.markAsProcessing(request.id)
+    await DeletionUseCases.anonymiseUser(request.id)
+    await expect(resolve()).rejects.toThrow('Invalid access token')
   })
 
   it('refuses, removed or not, to exchange their session token for another', async () => {
