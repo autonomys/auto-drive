@@ -41,7 +41,7 @@ An organization API key can be limited to scopes when it is created (\`POST /org
 | --- | --- |
 | \`files\` | \`/uploads\`, \`/objects\`, \`/downloads\` and \`/s3\`: everything the Auto Drive SDK needs to upload, download and list files |
 | \`usage\` | \`GET /accounts/@me\` (the account's ID and figures), \`GET /accounts/{accountId}/usage-report\` and \`GET /accounts/{accountId}/usage-report/interactions\` |
-| \`end_user_enrollment\` | \`POST\` and \`GET /organizations/{organizationId}/end-users\`: enroll and list the organization's end users |
+| \`end_user_enrollment\` | \`POST\` and \`GET /organizations/{organizationId}/end-users\` and \`PATCH /organizations/{organizationId}/end-users/{address}\`: enroll and list the organization's end users and change their quotas |
 | \`end_user_removal\` | \`GET /organizations/{organizationId}/end-users\` and \`DELETE /organizations/{organizationId}/end-users/{address}\`: list and remove them. Keep it off the key your backend uses day to day, so a leak of that key can't remove anyone. |
 
 ## Partner end users
@@ -55,6 +55,19 @@ A partner end user's session can be used only on the routes below. Every other r
 | \`GET /downloads/{cid}\` and the async downloads under \`/downloads/async\` | Yes |
 
 Each acts only on what the end user owns: an upload they created, or an object they have an ownership row for (their own, shared with them or in their trash), directly or through a root object that contains it. Anything else answers 403, except \`GET /objects/{cid}\` and its summary, which answer as for an anonymous caller.
+
+Every upload an end user makes is recorded under the customer reference they were enrolled with, whatever \`X-Customer-Reference\` says, so the usage report shows one row per person. Each end user has a total upload quota with no time frame, counting every upload recorded under their customer reference: your key's and your members' uploads with that \`X-Customer-Reference\` too, and any made before they were enrolled. Their quota is their own if you set one, otherwise the organization's per-person default, otherwise its per-person maximum, and never more than that maximum. Your key can raise or lower one person's quota up to the maximum (\`PATCH /organizations/{organizationId}/end-users/{address}\`), so set the default below the maximum to leave room for people who need more. Removing a file doesn't give quota back. An upload that would pass the quota answers 402 with the quota in the message: a new upload once nothing is left, and completing one that is too large.
+
+Your organization's admins also set a daily upload limit, signed in (\`PUT /organizations/{organizationId}/daily-upload-limit\`): the most your account may upload in a rolling 24 hours, counting every upload charged to it. An upload that would pass it answers 402: a new upload once nothing is left, and completing one that is too large. A limit of 0 pauses every upload until it is raised. No end user can upload until it is set or switched off, and switching it off takes an explicit acknowledgement.
+
+### Before your end users can upload
+
+Your organization's admins make these settings, signed in. No API key can make them, so a leaked key can't raise them. Until the first and third are done, every end-user upload answers 402 with a message that names what is still missing.
+
+1. The per-person maximum (\`PUT /organizations/{organizationId}/max-end-user-quota\`): the most any one end user may upload in total. It is 0 until set.
+2. Optionally, the per-person default (\`PUT /organizations/{organizationId}/default-end-user-quota\`): the quota of everyone you enroll without one, at most the maximum. Without it, they get the maximum. Set it before raising the maximum, or everyone without a quota of their own gets the new maximum.
+3. The daily upload limit (\`PUT /organizations/{organizationId}/daily-upload-limit\`), at several times your usual daily volume, or switch it off with the acknowledgement.
+4. An organization API key for your backend with the \`end_user_enrollment\` scope, to enroll end users and change their quotas.
 
 ## Purchasing Storage Credits (Pay with AI3)
 
