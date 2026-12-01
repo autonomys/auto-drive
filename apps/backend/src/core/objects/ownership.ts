@@ -108,7 +108,12 @@ const authorizePartnerEndUser = async (
   )
 }
 
+// Whether the user uploaded the object, or a folder that contains it.
+const isUploader = (user: User, cid: string): Promise<boolean> =>
+  ownershipRepository.isOwner(cid, user.oauthProvider, user.oauthUserId, true)
+
 export const OwnershipUseCases = {
+  isUploader,
   setUserAsOwner,
   setUserAsAdmin,
   setObjectAsDeleted,

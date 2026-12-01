@@ -27,7 +27,7 @@ const inRange = (from: string, to: string) => `i.type IN ('upload', 'download')
 
 export type InteractionGroup = {
   type: 'upload' | 'download'
-  source: 'free_tier' | 'purchased' | 'free_credits'
+  source: 'free_tier' | 'purchased' | 'free_credits' | 'end_user_free'
   apiKeyId: string | null
   customerReference: string | null
   afterAttributionStart: boolean
@@ -46,7 +46,7 @@ const getInteractionGroups = async (
   const db = await getDatabase()
   const result = await db.query<{
     type: 'upload' | 'download'
-    source: 'free_tier' | 'purchased' | 'free_credits'
+    source: 'free_tier' | 'purchased' | 'free_credits' | 'end_user_free'
     api_key_id: string | null
     customer_reference: string | null
     after_attribution_start: boolean
@@ -247,7 +247,7 @@ export type InteractionRow = {
   cursor: string
   created_at: Date
   type: 'upload' | 'download'
-  source: 'free_tier' | 'purchased' | 'free_credits'
+  source: 'free_tier' | 'purchased' | 'free_credits' | 'end_user_free'
   size: string
   cid: string | null
   api_key_id: string | null

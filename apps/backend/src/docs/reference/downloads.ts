@@ -92,6 +92,10 @@ export const downloads = {
           '404': {
             description: 'Metadata not found',
           },
+          '429': {
+            description:
+              'A partner end user\'s download that would pass their download ceiling in 24 hours',
+          },
           '500': {
             description: 'Failed to retrieve data',
           },

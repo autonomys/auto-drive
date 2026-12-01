@@ -5,11 +5,17 @@ import {
   FileDownload,
   InteractionType,
   UserWithOrganization,
+  isPartnerEndUser,
 } from '@auto-drive/models'
 import { OffchainMetadata } from '@autonomys/auto-dag-data'
 import { createLogger } from '../../infrastructure/drivers/logger.js'
 import { ObjectUseCases } from '../objects/object.js'
 import { AccountsUseCases } from '../users/accounts.js'
+import {
+  checkEndUserDownloadCeiling,
+  registerEndUserDownload,
+} from '../users/endUserQuota.js'
+import { OwnershipUseCases } from '../objects/ownership.js'
 import { config } from '../../config.js'
 import { err, ok, Result } from 'neverthrow'
 import {
@@ -80,20 +86,32 @@ const downloadObjectByUser = async (
         cid,
         reader.oauthUserId,
       )
-      // registerInteraction enforces the free-tier download limit. Check before
-      // allocating a stream, but charge only after initial resolution succeeds
-      // so retries of an unavailable object do not consume the reader's quota.
-      // Zero-byte downloads do not spend credits, even on an overdrawn account.
+      // A partner end user's downloads of files they uploaded are free, up to
+      // their download ceiling (registerEndUserDownload). Everything else is
+      // charged, and registerInteraction enforces the free-tier download
+      // limit. Check before allocating a stream, but charge only after initial
+      // resolution succeeds so retries of an unavailable object do not consume
+      // the reader's quota. Zero-byte downloads do not spend credits, even on
+      // an overdrawn account.
+      const account =
+        isPartnerEndUser(reader) &&
+        (await OwnershipUseCases.isUploader(reader, cid))
+          ? await AccountsUseCases.getOrCreateAccount(reader)
+          : null
       if (totalSize > 0n) {
-        const availableCredits =
-          await AccountsUseCases.getPendingCreditsByUserAndType(
-            reader,
-            InteractionType.Download,
-          )
-        if (BigInt(availableCredits) < totalSize) {
-          throw new PaymentRequiredError(
-            'Insufficient credits to process download',
-          )
+        if (account) {
+          await checkEndUserDownloadCeiling(reader, account, totalSize)
+        } else {
+          const availableCredits =
+            await AccountsUseCases.getPendingCreditsByUserAndType(
+              reader,
+              InteractionType.Download,
+            )
+          if (BigInt(availableCredits) < totalSize) {
+            throw new PaymentRequiredError(
+              'Insufficient credits to process download',
+            )
+          }
         }
       }
 
@@ -104,12 +122,16 @@ const downloadObjectByUser = async (
       // drain it rather than leaking it — this is the narrow race, not the
       // common path.
       try {
-        await AccountsUseCases.registerInteraction(
-          reader,
-          InteractionType.Download,
-          totalSize,
-          cid,
-        )
+        if (account) {
+          await registerEndUserDownload(reader, account, totalSize, cid)
+        } else {
+          await AccountsUseCases.registerInteraction(
+            reader,
+            InteractionType.Download,
+            totalSize,
+            cid,
+          )
+        }
       } catch (error) {
         download.on('error', () => {})
         download.resume()

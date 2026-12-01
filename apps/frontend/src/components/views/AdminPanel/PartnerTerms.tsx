@@ -47,6 +47,7 @@ const FIELD_LABEL = new Map([
   ['default_end_user_quota_bytes', 'Per-person default'],
   ['daily_upload_limit_bytes', 'Daily upload limit'],
   ['daily_upload_limit_off', 'Daily upload limit off'],
+  ['end_user_download_multiple', 'End-user download multiple'],
 ]);
 
 const formatValue = (field: string, value: string | null): string => {
@@ -59,6 +60,7 @@ const formatValue = (field: string, value: string | null): string => {
     return formatStorageSize(Number(value));
   }
   if (field === 'credit_expiry_days') return `${value} days`;
+  if (field === 'end_user_download_multiple') return `${value}×`;
   if (field === 'is_partner' || field === 'daily_upload_limit_off') {
     return value === 'true' ? 'yes' : 'no';
   }
@@ -147,6 +149,10 @@ const TermsModal = ({
   const [monthlyFree, setMonthlyFree] = useState(() =>
     bytesToAmount(account.monthlyFreeUploadBytes),
   );
+  const [downloadMultiple, setDownloadMultiple] = useState(
+    // Until the backend reports it, the default.
+    String(account.endUserDownloadMultiple ?? 3),
+  );
   const [grantAmount, setGrantAmount] = useState({
     amount: '',
     unit: 'GB' as ByteUnit,
@@ -163,6 +169,7 @@ const TermsModal = ({
   const maxBytes = optionalBytes(max);
   const days = Number(expiryDays);
   const monthlyFreeBytes = amountToBytes(monthlyFree.amount, monthlyFree.unit);
+  const multiple = Number(downloadMultiple);
   // One-off accounts get one-time free credits, granted on save.
   const grantBytes = monthly ? null : optionalBytes(grantAmount);
   const grantExpiryDays = Number(grantDays);
@@ -176,6 +183,10 @@ const TermsModal = ({
     (maxBytes === null || maxBytes > 0) &&
     (expiryDays.trim() === '' || (Number.isInteger(days) && days > 0)) &&
     (!monthly || monthlyFreeBytes !== null) &&
+    downloadMultiple.trim() !== '' &&
+    Number.isInteger(multiple) &&
+    multiple >= 0 &&
+    multiple <= 1000 &&
     // An amount that rounds to 0 bytes is not a grant: refuse it rather
     // than save without granting.
     grantBytes !== undefined &&
@@ -194,6 +205,7 @@ const TermsModal = ({
         maxPurchasedBytes: maxBytes ?? null,
         creditExpiryDays: expiryDays.trim() === '' ? null : days,
         monthlyFreeUploadBytes: monthly ? monthlyFreeBytes! : 0,
+        endUserDownloadMultiple: multiple,
         reason: reason.trim() || undefined,
       });
       if (!granting) return { granted: false, grantError: null };
@@ -331,6 +343,21 @@ const TermsModal = ({
           />
         </label>
         <label className='block text-sm text-foreground'>
+          End-user download multiple
+          <input
+            type='text'
+            inputMode='numeric'
+            className={inputClass}
+            value={downloadMultiple}
+            onChange={(e) => setDownloadMultiple(e.target.value)}
+          />
+          <span className={noteClass}>
+            Each end user may download the files they uploaded for free, up to
+            this many times what they have uploaded in 24 hours. Files shared
+            with them are charged. 0 stops their free downloads.
+          </span>
+        </label>
+        <label className='block text-sm text-foreground'>
           {granting ? 'Reason (required for a grant)' : 'Reason (optional)'}
           <input
             type='text'
@@ -446,6 +473,12 @@ export const PartnerTerms = ({
       account.creditExpiryDays === null
         ? `Default (${defaultCreditTerms.creditExpiryDays} days)`
         : `${account.creditExpiryDays} days`,
+    ],
+    [
+      'End-user downloads',
+      account.endUserDownloadMultiple === 0
+        ? 'Stopped'
+        : `Free, up to ${account.endUserDownloadMultiple ?? 3}× uploads per 24 hours`,
     ],
   ];
 

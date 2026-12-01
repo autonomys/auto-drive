@@ -23,6 +23,7 @@ type DBAccount = {
   default_end_user_quota_bytes: string | null
   daily_upload_limit_bytes: string | null
   daily_upload_limit_off: boolean
+  end_user_download_multiple: number
 }
 
 type DBAccountTermsChange = {
@@ -45,6 +46,7 @@ export type AccountTerms = {
   maxPurchasedBytes: number | null
   creditExpiryDays: number | null
   monthlyFreeUploadBytes: number
+  endUserDownloadMultiple: number
 }
 
 type DBAccountWithTotalSize = DBAccount & {
@@ -73,6 +75,7 @@ const mapRows = (rows: DBAccount[]): Account[] => {
         ? null
         : Number(row.daily_upload_limit_bytes),
     dailyUploadLimitOff: row.daily_upload_limit_off,
+    endUserDownloadMultiple: row.end_user_download_multiple,
   }))
 }
 
@@ -100,6 +103,7 @@ const mapRowsWithSize = (
         ? null
         : Number(row.daily_upload_limit_bytes),
     dailyUploadLimitOff: row.daily_upload_limit_off,
+    endUserDownloadMultiple: row.end_user_download_multiple,
     totalSize: Number(row.total_size),
   }))
 }
@@ -247,7 +251,7 @@ const updateAccount = async (
 
     const after = (
       await client.query<DBAccount>(
-        'UPDATE accounts SET "model" = $1, "upload_limit" = $2, "download_limit" = $3, max_purchased_bytes = $4, credit_expiry_days = $5, monthly_free_upload_bytes = $6 WHERE id = $7 RETURNING *',
+        'UPDATE accounts SET "model" = $1, "upload_limit" = $2, "download_limit" = $3, max_purchased_bytes = $4, credit_expiry_days = $5, monthly_free_upload_bytes = $6, end_user_download_multiple = $7 WHERE id = $8 RETURNING *',
         [
           terms.model,
           terms.uploadLimit,
@@ -255,6 +259,7 @@ const updateAccount = async (
           terms.maxPurchasedBytes,
           terms.creditExpiryDays,
           terms.monthlyFreeUploadBytes,
+          terms.endUserDownloadMultiple,
           id,
         ],
       )
@@ -275,6 +280,7 @@ const updateAccount = async (
       'monthly_free_upload_bytes',
       'upload_limit',
       'download_limit',
+      'end_user_download_multiple',
       'model',
     ] as const) {
       if (String(before[field]) !== String(after[field])) {

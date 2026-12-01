@@ -138,6 +138,14 @@ export class PaymentRequiredError extends HttpError {
   }
 }
 
+export class TooManyRequestsError extends HttpError {
+  static readonly statusCode = 429
+  constructor(message: string) {
+    super(TooManyRequestsError.statusCode, message)
+    this.name = 'TooManyRequestsError'
+  }
+}
+
 export class ForbiddenError extends HttpError {
   static readonly statusCode = 403
   // `errorCode` forwarded, not swallowed: the coded 403s below are subclasses of

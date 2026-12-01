@@ -43,7 +43,10 @@ export type UsageReport = {
   };
   /** Sums to `uploads` and `downloads`. */
   apiKeys: UsageByApiKey[];
-  /** Sums to `uploads`. Downloads carry no customer reference. */
+  /**
+   * Sums to `uploads` and `downloads`. Only partner end users' downloads carry
+   * a customer reference.
+   */
   customerReferences: UsageByCustomerReference[];
   /** Credit batches purchased in the range, oldest first. */
   purchases: UsagePurchase[];
@@ -92,15 +95,17 @@ export type UsageByApiKey = {
   downloadBytes: string;
 };
 
-/** Uploads tagged with one customer reference, or with none. */
+/** Uploads and downloads tagged with one customer reference, or with none. */
 export type UsageByCustomerReference = {
-  /** Null for uploads made without a reference. */
+  /** Null for those made without a reference. */
   customerReference: string | null;
   uploadCount: number;
   uploadBytes: string;
   purchasedBytes: string;
   freeCreditBytes: string;
   ai3Value: string;
+  downloadCount: number;
+  downloadBytes: string;
 };
 
 export type UsagePurchase = {
@@ -199,7 +204,7 @@ export type UsageInteraction = {
   id: string;
   createdAt: string;
   type: "upload" | "download";
-  source: "free_tier" | "purchased" | "free_credits";
+  source: "free_tier" | "purchased" | "free_credits" | "end_user_free";
   bytes: string;
   cid: string | null;
   apiKeyId: string | null;

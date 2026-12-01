@@ -900,6 +900,7 @@ export const createApiService = ({
       maxPurchasedBytes?: number | null;
       creditExpiryDays?: number | null;
       monthlyFreeUploadBytes?: number;
+      endUserDownloadMultiple?: number;
       reason?: string;
     } = {},
   ): Promise<void> => {
