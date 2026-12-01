@@ -416,9 +416,7 @@ describe('Web3Auth', () => {
       await expectRefused(token, 'origin_not_allowed')
     })
 
-    it('refuses an end user who closed their account at the explorer', async () => {
-      const wallet = Wallet.createRandom()
-      await enroll(wallet)
+    const closeAccount = async (wallet: HDNodeWallet) => {
       const user = await UsersUseCases.getUserByOAuthUser({
         provider: 'web3-wallet',
         id: wallet.address,
@@ -426,9 +424,41 @@ describe('Web3Auth', () => {
       const request = await DeletionUseCases.requestDeletion(user as User)
       await DeletionUseCases.markAsProcessing(request.id)
       await DeletionUseCases.anonymiseUser(request.id)
+    }
+
+    it('refuses an end user who closed their account at the explorer', async () => {
+      const wallet = Wallet.createRandom()
+      await enroll(wallet)
+      await closeAccount(wallet)
       const token = await signProof(wallet)
 
       await expectRefused(token, 'origin_not_allowed')
+    })
+
+    it('refuses an end user who closed their account until they are enrolled again', async () => {
+      const wallet = Wallet.createRandom()
+      await enroll(wallet)
+      await closeAccount(wallet)
+
+      await expectRefused(
+        await signProof(wallet, forOrigin(PARTNER_ORIGIN)),
+        'account_closed',
+      )
+      const response = await signIn(
+        await signProof(wallet, forOrigin(PARTNER_ORIGIN)),
+      )
+      expect(response.status).toBe(401)
+      expect(await response.json()).toEqual({
+        error: 'Failed to authenticate user',
+        reason: 'account_closed',
+      })
+
+      await enroll(wallet)
+      await expect(
+        Web3Auth.getUserFromAccessToken(
+          await signProof(wallet, forOrigin(PARTNER_ORIGIN)),
+        ),
+      ).resolves.toMatchObject({ id: wallet.address })
     })
 
     it('refuses an end user for another partner origin', async () => {

@@ -381,7 +381,7 @@ export const organizations = {
       put: {
         summary: 'Organizations - Set the daily upload limit',
         description:
-          'For the admins of the organization, signed in; every API key is refused. The most the organization\'s account may upload in a rolling 24 hours, counting every upload charged to it: end users\', members\' and API keys\'. An upload that would pass it answers 402. Until it is set or switched off, no end user can upload, and members and keys upload as before. Switching it off removes a protection against runaway spend, so it takes `dailyUploadLimitBytes: null` with `acknowledgeNoDailyLimit: true`. Every change is recorded in the terms history of the account.',
+          'For the admins of the organization, signed in; every API key is refused. The most the organization\'s account may upload in a rolling 24 hours, counting every upload charged to it: end users\', members\' and API keys\'. An upload that would pass it answers 402: a new upload once nothing is left, and completing one that is too large. A limit of 0 pauses every upload until it is raised. Until it is set or switched off, no end user can upload, and members and keys upload as before. Switching it off removes a protection against runaway spend, so it takes `dailyUploadLimitBytes: null` with `acknowledgeNoDailyLimit: true`. Every change is recorded in the terms history of the account.',
         tags: ['Auto Drive API'],
         servers: autoDriveServers,
         parameters: [organizationIdParameter],

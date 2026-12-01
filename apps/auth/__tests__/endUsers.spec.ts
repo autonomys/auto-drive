@@ -967,6 +967,28 @@ describe('End users', () => {
       })
     })
 
+    it('closes an account only once, keeping its row', async () => {
+      const address = newAddress()
+      await enroll([endUser(address, 'customer-1')])
+      const user = (await UsersUseCases.getUserByOAuthUser({
+        provider: WALLET,
+        id: address,
+      })) as User
+      const request = await DeletionUseCases.requestDeletion(user)
+      await DeletionUseCases.markAsProcessing(request.id)
+      await DeletionUseCases.anonymiseUser(request.id)
+      const closed = await membershipOf(address)
+
+      await DeletionUseCases.anonymiseUser(request.id)
+
+      expect(await membershipOf(address)).toEqual(closed)
+      expect(
+        (await changes()).filter(
+          (change) => change.endUserChange === EndUserChange.AccountClosed,
+        ),
+      ).toHaveLength(1)
+    })
+
     it('still removes a member who closes their account from the organization', async () => {
       const user = await onboard()
       const request = await DeletionUseCases.requestDeletion(user)

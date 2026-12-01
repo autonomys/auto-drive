@@ -370,6 +370,42 @@ describe('Partner end user quotas', () => {
     expect(saved.rows.map((r) => r.root_cid)).toEqual(charged)
   })
 
+  it.each([
+    [
+      'giving them the file',
+      () => jest.spyOn(OwnershipUseCases, 'setUserAsAdmin'),
+    ],
+    ['saving its metadata', () => jest.spyOn(ObjectUseCases, 'saveMetadata')],
+  ])(
+    'charges a completion once when %s fails after the charge',
+    async (_, spy) => {
+      // 600 bytes twice would pass the quota, so a second charge would 402.
+      const { member, account } = await createPartner(1000)
+      const endUser = endUserOf(member, 'person-1')
+      const file = await UploadsUseCases.createFileUpload(
+        endUser,
+        `${uuidv4()}.bin`,
+        'application/octet-stream',
+        null,
+      )
+      await UploadsUseCases.uploadChunk(endUser, file.id, 0, randomBytes(600))
+      spy().mockRejectedValueOnce(new Error('write failed'))
+
+      await expect(
+        UploadsUseCases.completeUpload(endUser, file.id),
+      ).rejects.toThrow('write failed')
+      const cid = await UploadsUseCases.completeUpload(endUser, file.id)
+
+      expect(await uploaded(account.id)).toEqual({ 'person-1': 600 })
+      const db = await getDatabase()
+      const owned = await db.query<{ cid: string }>(
+        'SELECT cid FROM object_ownership WHERE oauth_provider = $1 AND oauth_user_id = $2',
+        [endUser.oauthProvider, endUser.oauthUserId],
+      )
+      expect(owned.rows.map((r) => r.cid)).toEqual([cid])
+    },
+  )
+
   describe('daily upload limit', () => {
     const setDaily = (accountId: string, bytes: number | null) =>
       accountsRepository.setDailyUploadLimit(accountId, bytes, 'org-admin')
@@ -424,6 +460,28 @@ describe('Partner end user quotas', () => {
         'person-2': 1000,
         staff: 300,
       })
+    })
+
+    it('refuses anyone\'s new upload once nothing is left, and every upload at 0', async () => {
+      const { member, account } = await createPartner(1000, 1000)
+      await upload(member, 1000, 'staff')
+
+      await expect(
+        UploadsUseCases.createFileUpload(member, 'a.txt', null, null),
+      ).rejects.toThrow(PaymentRequiredError)
+
+      // A day later, with the limit at 0.
+      const db = await getDatabase()
+      await db.query(
+        `UPDATE interactions SET created_at = LOCALTIMESTAMP - interval '25 hours'
+         WHERE account_id = $1`,
+        [account.id],
+      )
+      await UploadsUseCases.createFileUpload(member, 'b.txt', null, null)
+      await setDaily(account.id, 0)
+      await expect(
+        UploadsUseCases.createFileUpload(member, 'c.txt', null, null),
+      ).rejects.toThrow(PaymentRequiredError)
     })
 
     it('lets only one of two concurrent uploads by different people past it', async () => {

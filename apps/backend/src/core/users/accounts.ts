@@ -20,6 +20,7 @@ import pg from 'pg'
 import { accountsRepository } from '../../infrastructure/repositories/users/accounts.js'
 import { interactionsRepository } from '../../infrastructure/repositories/objects/interactions.js'
 import { purchasedCreditsRepository } from '../../infrastructure/repositories/users/purchasedCredits.js'
+import { uploadsRepository } from '../../infrastructure/repositories/uploads/uploads.js'
 import { InteractionsUseCases } from '../objects/interactions.js'
 import { AuthManager } from '../../infrastructure/services/auth/index.js'
 import { getDatabase } from '../../infrastructure/drivers/pg.js'
@@ -372,6 +373,8 @@ const registerInteraction = async (
   size: bigint,
   cid?: string,
   customerReference: string | null = null,
+  // The upload this charges, which is then charged at most once.
+  uploadId: string | null = null,
 ): Promise<void> => {
   const account = await getOrCreateAccount(user)
   const creditType = type === InteractionType.Upload ? 'upload' : 'download'
@@ -392,6 +395,19 @@ const registerInteraction = async (
   const client = await db.connect()
   try {
     await client.query('BEGIN')
+
+    if (
+      uploadId !== null &&
+      !(await uploadsRepository.markUploadCharged(uploadId, client))
+    ) {
+      logger.warn(
+        'Upload already charged, not charging it again (accountId=%s, uploadId=%s)',
+        account.id,
+        uploadId,
+      )
+      await client.query('ROLLBACK')
+      return
+    }
 
     // consumeUpTo locks the account's credit batches (purchased, and a
     // partner's free credits) until commit, which serialises concurrent

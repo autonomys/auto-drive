@@ -369,26 +369,34 @@ const handleFileUploadFinalization = async (
     uploadId,
     user.oauthUserId,
   )
-  const pendingCredits = await AccountsUseCases.getPendingCreditsByUserAndType(
-    user,
-    InteractionType.Upload,
-  )
   const { metadata } =
     await UploadArtifactsUseCase.generateFileArtifacts(uploadId)
   const upload = await uploadsRepository.getUploadEntryById(uploadId)
-  if (pendingCredits < metadata.totalSize) {
-    throw new PaymentRequiredError('Not enough upload credits')
+  // A retry after the charge committed is not charged again, so it isn't
+  // checked against the credits the first attempt used.
+  if (!upload?.charged_at) {
+    const pendingCredits =
+      await AccountsUseCases.getPendingCreditsByUserAndType(
+        user,
+        InteractionType.Upload,
+      )
+    if (pendingCredits < metadata.totalSize) {
+      throw new PaymentRequiredError('Not enough upload credits')
+    }
   }
 
   // Charged before the file is theirs: the checks above don't hold a lock, so
   // concurrent uploads can all pass them, and an upload the charge refuses
-  // (credits or an end user's quota) must not have been given to them.
+  // (credits or an end user's quota) must not have been given to them. The
+  // charge happens once per upload, so if a write below fails, the retry
+  // gives the file to them without charging again.
   await AccountsUseCases.registerInteraction(
     user,
     InteractionType.Upload,
     metadata.totalSize.valueOf(),
     metadata.dataCid,
     upload?.customer_reference ?? null,
+    uploadId,
   )
 
   await OwnershipUseCases.setUserAsAdmin(user, metadata.dataCid)

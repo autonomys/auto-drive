@@ -24,6 +24,7 @@ export type Web3SignInRefusalReason =
   | 'chain_not_allowed'
   | 'origin_not_allowed'
   | 'not_enrolled'
+  | 'account_closed'
 
 /**
  * A sign-in refused after its signature verified. The caller holds the key,
@@ -166,6 +167,15 @@ export const getUserFromAccessToken = async (
           'origin_not_allowed',
           `Origin not allowed for this end user: ${origin}`,
         )
+  }
+
+  // Closing their account ends their sign-ins until the partner enrols them
+  // again; it keeps the membership only so the reference stays theirs.
+  if (membership?.end_user_closed_at) {
+    throw new Web3SignInRefused(
+      'account_closed',
+      'This end user closed their account',
+    )
   }
 
   // Last, so a refused sign-in doesn't use up its nonce.

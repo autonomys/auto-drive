@@ -149,12 +149,13 @@ const anonymiseUser = async (requestId: string): Promise<void> => {
   // so their customer reference is never given to anyone else and the partner
   // can enrol them again.
   await withTransaction(async (db) => {
-    const closed = await organizationMembersRepository.closeEndUserMembership(
-      request.oauth_provider,
-      request.oauth_user_id,
-      db,
-    )
-    if (!closed) {
+    const membership =
+      await organizationMembersRepository.getOrganizationMembershipByUser(
+        request.oauth_provider,
+        request.oauth_user_id,
+        db,
+      )
+    if (membership?.role !== OrganizationRole.PartnerEndUser) {
       await organizationMembersRepository.removeUserMemberships(
         request.oauth_provider,
         request.oauth_user_id,
@@ -162,6 +163,13 @@ const anonymiseUser = async (requestId: string): Promise<void> => {
       )
       return
     }
+    const closed = await organizationMembersRepository.closeEndUserMembership(
+      request.oauth_provider,
+      request.oauth_user_id,
+      db,
+    )
+    // Closed already: nothing changes, and the row is never deleted.
+    if (!closed) return
     await organizationMembershipChangesRepository.recordChange(
       {
         oauthProvider: request.oauth_provider,

@@ -51,9 +51,10 @@ const getOrganizationMemberships = async (
 const getOrganizationMembershipByUser = async (
   oauthProvider: string,
   oauthUserId: string,
+  db?: pg.Client,
 ): Promise<DBOrganizationMember | null> => {
-  const db = await getDatabase()
-  return db
+  const client = db ?? (await getDatabase())
+  return client
     .query<DBOrganizationMember>(
       'SELECT * FROM users.users_organizations WHERE oauth_provider = $1 AND oauth_user_id = $2',
       [oauthProvider, oauthUserId],
@@ -304,8 +305,8 @@ const setEndUserQuota = async (
   return result.rows[0]
 }
 
-// Marks the user's end-user membership, if they have one, as closed and
-// removed, keeping the row.
+// Marks the user's end-user membership, if they have one that is not closed
+// yet, as closed and removed, keeping the row.
 const closeEndUserMembership = async (
   oauthProvider: string,
   oauthUserId: string,
@@ -316,6 +317,7 @@ const closeEndUserMembership = async (
      SET end_user_removed_at = COALESCE(end_user_removed_at, NOW()),
          end_user_closed_at = NOW()
      WHERE oauth_provider = $1 AND oauth_user_id = $2 AND role = $3
+       AND end_user_closed_at IS NULL
      RETURNING *`,
     [oauthProvider, oauthUserId, OrganizationRole.PartnerEndUser],
   )
