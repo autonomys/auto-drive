@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ButtonHTMLAttributes } from 'react';
-import type { AccountInfo } from '@auto-drive/models';
+import type { AccountInfo, User } from '@auto-drive/models';
 import { CreditHistoryView } from '../../../src/components/views/CreditHistory';
 import { useUserStore } from '../../../src/globalStates/user';
 import type { ExpiringCreditBatch } from '../../../src/services/api';
@@ -48,21 +48,23 @@ const purchasedBatch: ExpiringCreditBatch = {
   kind: 'purchase',
 };
 
+const newClient = (gcTime = 0) =>
+  new QueryClient({ defaultOptions: { queries: { retry: false, gcTime } } });
+
 // Someone who can't buy credits: signed in without Google, or buying is off.
-const renderHistory = (isPartner: boolean) => {
+const renderHistory = (
+  isPartner: boolean,
+  publicId = 'user-a',
+  client = newClient(),
+) => {
   useUserStore.setState({
-    account: { id: 'acc', isPartner } as AccountInfo,
+    user: { publicId } as User,
+    account: { id: `acc-${publicId}`, isPartner } as AccountInfo,
     features: { buyCredits: false },
     creditSummary: null,
   });
-  render(
-    <QueryClientProvider
-      client={
-        new QueryClient({
-          defaultOptions: { queries: { retry: false, gcTime: 0 } },
-        })
-      }
-    >
+  return render(
+    <QueryClientProvider client={client}>
       <CreditHistoryView />
     </QueryClientProvider>,
   );
@@ -98,5 +100,20 @@ describe('credit history without the buyCredits flag', () => {
         'Purchased credit history is not currently available.',
       ),
     ).toBeTruthy();
+  });
+
+  it('hides batches cached for the previous user from the next one', async () => {
+    // Kept after unmounting, as the app's cache is.
+    const client = newClient(5 * 60_000);
+    getCreditBatches.mockResolvedValue([purchasedBatch]);
+    const last = renderHistory(false, 'user-a', client);
+    expect(await screen.findByText('Purchased credits')).toBeTruthy();
+    last.unmount();
+
+    // The next user's own batches haven't arrived yet.
+    getCreditBatches.mockReturnValue(new Promise(() => {}));
+    renderHistory(false, 'user-b', client);
+
+    expect(screen.queryByText('Purchased credits')).toBeNull();
   });
 });
