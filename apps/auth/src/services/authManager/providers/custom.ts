@@ -10,6 +10,7 @@ import {
 } from '@auto-drive/models'
 import { v4 } from 'uuid'
 import { jwtTokenRegistry } from '../../../repositories/jwt.js'
+import { organizationMembersRepository } from '../../../repositories/organizationMembers.js'
 import {
   OrganizationsUseCases,
   UsersUseCases,
@@ -43,9 +44,19 @@ const getUserFromAccessToken = async (
     throw new Error('Invalid access token')
   }
 
-  // A partner end user's access token has no refresh token to check, and
-  // lasts until it expires.
-  if (decoded.refreshTokenId !== null) {
+  // A partner end user's access token has no refresh token to check. It lasts
+  // until it expires, unless they close their account first: removal keeps
+  // their read-only access, closing ends it.
+  if (decoded.refreshTokenId === null) {
+    const membership =
+      await organizationMembersRepository.getOrganizationMembershipByUser(
+        decoded.oauthProvider,
+        decoded.oauthUserId,
+      )
+    if (membership?.end_user_closed_at) {
+      throw new Error('Invalid access token')
+    }
+  } else {
     const isPresent = await jwtTokenRegistry.isPresentOnRegistry(
       decoded.refreshTokenId,
     )
