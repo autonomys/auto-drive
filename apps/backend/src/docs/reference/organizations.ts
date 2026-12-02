@@ -174,7 +174,7 @@ export const organizations = {
           },
           '400': {
             description:
-              'An invalid body or address, an address or customer reference given twice, or a quota above the per-person maximum of the organization. Or an entry whose enrolment proof is refused, answered as `{ error, reason, index }`: `index` is the entry, the first refused in request order, and `reason` is `enrollment_proof_missing`, `enrollment_proof_invalid` (the statement, chain ID, address or signature), `enrollment_proof_expired` (the message or its nonce expired, or the nonce was used) or `enrollment_proof_origin_mismatch` (not one of the partner origins of the organization). Proofs are checked before anything else about the entries, and a refused request uses up none of them: fix or drop the entry and send the request again.',
+              'An invalid body or address, an address or customer reference given twice, or a quota above the per-person maximum of the organization. Or an entry whose enrolment proof is refused, answered as `{ error, reason, index }`: `index` is the entry, the first refused in request order, and `reason` is `enrollment_proof_missing`, `enrollment_proof_invalid` (the statement, chain ID, address or signature), `enrollment_proof_expired` (the message or its nonce expired, or the nonce was used) or `enrollment_proof_origin_mismatch` (not one of the partner origins of the organization). Proofs are checked after the body, addresses and quotas, and before any 409, and a refused request uses up none of them: fix or drop the entry and send the request again.',
             content: {
               'application/json': {
                 schema: {
