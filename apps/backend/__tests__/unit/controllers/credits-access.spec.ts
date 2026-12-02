@@ -80,8 +80,9 @@ describe('Credits route access', () => {
     jest.restoreAllMocks()
   })
 
-  const get = (path: string) =>
+  const get = (path: string, method = 'GET') =>
     fetch(`${baseUrl}/credits${path}`, {
+      method,
       headers: {
         authorization: 'Bearer token',
         'x-auth-provider': 'custom-jwt',
@@ -121,10 +122,17 @@ describe('Credits route access', () => {
     expect((await get('/economics')).status).toBe(200)
   })
 
-  it('refuses the admin routes to other users', async () => {
+  it.each([
+    ['GET', '/economics'],
+    ['GET', '/batches/all'],
+    ['GET', '/batches/user/some-user'],
+    ['GET', '/batches/account/some-account'],
+    ['POST', '/batches/refund'],
+    ['POST', '/batches/some-batch/refund'],
+  ])('refuses %s %s to other users', async (method, path) => {
     signIn()
 
-    expect((await get('/economics')).status).toBe(403)
+    expect((await get(path, method)).status).toBe(403)
   })
 
   it.each([

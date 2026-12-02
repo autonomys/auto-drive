@@ -210,6 +210,12 @@ describe('USDC payment routes (integration)', () => {
     expect((await post('/payments/usdc/disable', admin)).status).toBe(200)
   })
 
+  it('serves credits while buying is switched off', async () => {
+    expect((await get('/credits/summary', buyer)).status).toBe(200)
+    expect((await get('/credits/economics', admin)).status).toBe(200)
+    expect((await get('/credits/economics', buyer)).status).toBe(403)
+  })
+
   // ── the target, which every buyer reads ───────────────────────────────────
 
   it('serves the payment target to any signed-in user', async () => {
