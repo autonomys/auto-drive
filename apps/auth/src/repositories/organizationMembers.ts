@@ -162,6 +162,27 @@ const getEndUsersByCustomerReferences = async (
   return result.rows
 }
 
+// The organisation's own end users among these users, removed or not.
+const getEndUsersByUsers = async (
+  organizationId: string,
+  oauthProvider: string,
+  oauthUserIds: string[],
+  db: pg.Client,
+): Promise<DBOrganizationMember[]> => {
+  const result = await db.query<DBOrganizationMember>(
+    `SELECT * FROM users.users_organizations
+     WHERE organization_id = $1 AND oauth_provider = $2
+       AND oauth_user_id = ANY($3::text[]) AND role = $4`,
+    [
+      organizationId,
+      oauthProvider,
+      oauthUserIds,
+      OrganizationRole.PartnerEndUser,
+    ],
+  )
+  return result.rows
+}
+
 // The end users the partner has not removed.
 const countActiveEndUsers = async (
   organizationId: string,
@@ -217,8 +238,12 @@ const addEndUser = async (
   return result.rows[0]
 }
 
-// Enrols a removed end user again, or one who closed their account, with the
-// quota the partner now gives. Their customer reference never changes.
+// Enrols a removed end user again with the quota the partner now gives, and
+// one who closed their account only if `reopenClosed` (their enrolment proof
+// was checked). Their customer reference never changes. Returns null if they
+// closed their account and `reopenClosed` is false: the condition is checked
+// on the row as it is when it is written, so it holds against a closure that
+// commits meanwhile.
 const reenrollEndUser = async (
   organizationId: string,
   endUser: {
@@ -226,14 +251,15 @@ const reenrollEndUser = async (
     oauthUserId: string
     uploadQuotaBytes: number | null
   },
+  reopenClosed: boolean,
   db: pg.Client,
-): Promise<DBOrganizationMember> => {
+): Promise<DBOrganizationMember | null> => {
   const result = await db.query<DBOrganizationMember>(
     `UPDATE users.users_organizations
      SET end_user_removed_at = NULL, end_user_closed_at = NULL,
          upload_quota_bytes = $4
      WHERE organization_id = $1 AND oauth_provider = $2 AND oauth_user_id = $3
-       AND role = $5
+       AND role = $5 AND (end_user_closed_at IS NULL OR $6)
      RETURNING *`,
     [
       organizationId,
@@ -241,9 +267,10 @@ const reenrollEndUser = async (
       endUser.oauthUserId,
       endUser.uploadQuotaBytes,
       OrganizationRole.PartnerEndUser,
+      reopenClosed,
     ],
   )
-  return result.rows[0]
+  return result.rows[0] ?? null
 }
 
 // The user's membership of the organisation, read FOR UPDATE so a concurrent
@@ -358,6 +385,7 @@ export const organizationMembersRepository = {
   removeMemberFromOrganization,
   removeUserMemberships,
   getEndUsersByCustomerReferences,
+  getEndUsersByUsers,
   countActiveEndUsers,
   hasEndUsers,
   addEndUser,

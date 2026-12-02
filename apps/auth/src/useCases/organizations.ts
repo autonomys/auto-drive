@@ -25,13 +25,17 @@ import {
   organizationMembershipChangesRepository,
   organizationRole,
   organizationsRepository,
+  partnerOriginsRepository,
   uploadQuotaBytes,
   usersRepository,
+  walletNoncesRepository,
 } from '../repositories/index.js'
 import { deriveUserPublicId } from './users.js'
+import { EnrollmentProof, verifyEnrollmentProof } from './enrollmentProof.js'
 import { ApiKeysUseCases } from './apikeys.js'
 import { withTransaction } from '../drivers/pg.js'
 import {
+  EnrollmentProofError,
   OrganizationConflictError,
   OrganizationNotFoundError,
   OrganizationValidationError,
@@ -515,6 +519,9 @@ export type EndUserEnrollment = {
   customerReference: string
   // Null for the account's default.
   uploadQuotaBytes: number | null
+  // Signed by the address. Needed unless it is already an end user of the
+  // organisation who hasn't closed their account.
+  enrollmentProof?: EnrollmentProof | null
 }
 
 const toPartnerEndUser = (
@@ -555,11 +562,89 @@ const enrollmentConflict = (
 }
 
 /**
+ * Checks the enrolment proof of every entry that needs one, in request order,
+ * and marks its nonce used in the transaction, so a refused batch uses up
+ * none. The organisation's own end users need none, unless they closed their
+ * account: closing was their own choice. Reads nothing about other users, so
+ * the refusal a batch gets never depends on whether an address has an Auto
+ * Drive user. Returns the proofs by address, to be recorded.
+ */
+const checkEnrollmentProofs = async (
+  organizationId: string,
+  requested: EndUserEnrollment[],
+  db: pg.Client,
+): Promise<Map<string, EnrollmentProof>> => {
+  // An end user who closes their account meanwhile is caught when they are
+  // enrolled again (reenrollEndUser).
+  const ownEndUsers = new Map(
+    (
+      await organizationMembersRepository.getEndUsersByUsers(
+        organizationId,
+        WALLET_PROVIDER,
+        requested.map((r) => r.address),
+        db,
+      )
+    ).map((m) => [m.oauth_user_id, m]),
+  )
+  const needingProofs = requested
+    .map((request, index) => ({ request, index }))
+    .filter(({ request }) => {
+      const own = ownEndUsers.get(request.address)
+      return !own || own.end_user_closed_at !== null
+    })
+  if (needingProofs.length === 0) return new Map()
+
+  const partnerOrigins = (
+    await partnerOriginsRepository.getOriginsByOrganization(organizationId, db)
+  ).map((o) => o.origin)
+  const proofs = new Map<string, EnrollmentProof>()
+  const nonces = new Set<string>()
+  try {
+    for (const { request, index } of needingProofs) {
+      const { nonce, expiresAt } = await verifyEnrollmentProof({
+        proof: request.enrollmentProof,
+        address: request.address,
+        partnerOrigins,
+        index,
+      })
+      if (nonces.has(nonce)) {
+        throw new EnrollmentProofError(
+          'enrollment_proof_invalid',
+          index,
+          'Each enrolment proof needs its own nonce',
+        )
+      }
+      nonces.add(nonce)
+      if (!(await walletNoncesRepository.markNonceUsed(nonce, expiresAt, db))) {
+        throw new EnrollmentProofError(
+          'enrollment_proof_expired',
+          index,
+          'The nonce of the enrolment proof was already used',
+        )
+      }
+      proofs.set(request.address, request.enrollmentProof as EnrollmentProof)
+    }
+  } catch (error) {
+    if (error instanceof EnrollmentProofError) {
+      logger.info('End user enrollment proof refused', {
+        organizationId,
+        index: error.index,
+        reason: error.reason,
+      })
+    }
+    throw error
+  }
+  return proofs
+}
+
+/**
  * Enrols a partner's customers as end users of its organisation, all of them
- * or none in one transaction. A new address gets a user who signs in with that
- * wallet, onboarded, with role partner_end_user and what the partner gave for
- * them. A customer reference is permanent once given to an address, so it is
- * never reused for another person:
+ * or none in one transaction. Every entry needs a proof from its address
+ * (checkEnrollmentProofs), unless it is already an end user of the
+ * organisation who hasn't closed their account. A new address gets a user who
+ * signs in with that wallet, onboarded, with role partner_end_user and what
+ * the partner gave for them. A customer reference is permanent once given to
+ * an address, so it is never reused for another person:
  * - an active end user with the same reference and quota is returned
  *   unchanged, so a retry is safe;
  * - a removed one is enrolled again with the request's quota, under the same
@@ -614,6 +699,8 @@ const enrollEndUsers = async ({
       if (organization.archived_at) {
         throw new OrganizationConflictError('Organization is archived')
       }
+
+      const proofs = await checkEnrollmentProofs(organizationId, requested, db)
 
       const users = new Set(
         (
@@ -694,7 +781,7 @@ const enrollEndUsers = async ({
       }
 
       const enrolled: PartnerEndUser[] = []
-      for (const step of plan) {
+      for (const [index, step] of plan.entries()) {
         if (step.action === 'none') {
           enrolled.push(toPartnerEndUser(step.membership))
           continue
@@ -727,8 +814,17 @@ const enrollEndUsers = async ({
             : await organizationMembersRepository.reenrollEndUser(
                 organizationId,
                 endUser,
+                proofs.has(endUser.oauthUserId),
                 db,
               )
+        // They closed their account after their proofs were checked.
+        if (!membership) {
+          throw new EnrollmentProofError(
+            'enrollment_proof_missing',
+            index,
+            'An enrolment proof from the address is required',
+          )
+        }
         await organizationMembershipChangesRepository.recordChange(
           {
             oauthProvider: WALLET_PROVIDER,
@@ -739,6 +835,7 @@ const enrollEndUsers = async ({
             actor,
             actorApiKeyId,
             uploadQuotaBytes: endUser.uploadQuotaBytes,
+            enrollmentProof: proofs.get(endUser.oauthUserId) ?? null,
           },
           db,
         )

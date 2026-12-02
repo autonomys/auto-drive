@@ -2,7 +2,10 @@ import cors from 'cors'
 import express, { Request, Response } from 'express'
 import { objectController } from '../controllers/object.js'
 import { accountController } from '../controllers/accounts.js'
-import { organizationsController } from '../controllers/organizations.js'
+import {
+  enrollmentBodyParser,
+  organizationsController,
+} from '../controllers/organizations.js'
 import { handleAuth } from '../../infrastructure/services/auth/express.js'
 import { uploadController } from '../controllers/upload.js'
 import { config } from '../../config.js'
@@ -48,7 +51,9 @@ export const createFrontendApp = () => {
   // are mounted before the parsers below.
   app.use('/uploads', uploadController)
 
-  // body-parser's default limit, 100 KB. The routes below take small bodies.
+  app.post('/organizations/:organizationId/end-users', enrollmentBodyParser)
+  // body-parser's default limit, 100 KB. The other routes below take small
+  // bodies.
   app.use(express.json())
   app.use(express.urlencoded({ extended: true }))
 
