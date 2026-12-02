@@ -7,6 +7,7 @@ import {
 } from '@auto-drive/models'
 import { jest } from '@jest/globals'
 import { randomBytes } from 'crypto'
+import { Response } from 'express'
 import { ok } from 'neverthrow'
 import { Readable } from 'stream'
 import { v4 as uuidv4 } from 'uuid'
@@ -224,6 +225,49 @@ describe('Partner end user downloads', () => {
     )
     await download(endUser, 300)
     await expect(download(endUser, 1)).rejects.toThrow(TooManyRequestsError)
+  })
+
+  it('says in Retry-After when a refused download would fit', async () => {
+    const { member, account } = await createPartner()
+    const endUser = endUserOf(member, 'person-1')
+    await upload(endUser, 100)
+    await download(endUser, 200)
+    await download(endUser, 100)
+    const db = await getDatabase()
+    await db.query(
+      `UPDATE interactions SET created_at = created_at - interval '23 hours'
+       WHERE account_id = $1 AND type = 'download' AND size = 200`,
+      [account.id],
+    )
+    const refusal = (bytes: number) =>
+      download(endUser, bytes).then(
+        () => {
+          throw new Error('expected a 429')
+        },
+        (error: TooManyRequestsError) => error,
+      )
+
+    // 200 bytes leave the 24 hours in an hour, which makes room for 1 byte.
+    const soon = await refusal(1)
+    expect(soon.retryAfterSeconds).toBeGreaterThan(3500)
+    expect(soon.retryAfterSeconds).toBeLessThanOrEqual(3600)
+
+    // 250 bytes need the later 100 bytes gone too, in 24 hours.
+    const later = await refusal(250)
+    expect(later.retryAfterSeconds).toBeGreaterThan(86300)
+    expect(later.retryAfterSeconds).toBeLessThanOrEqual(86400)
+
+    // No wait makes room for more than the ceiling.
+    expect((await refusal(301)).retryAfterSeconds).toBeUndefined()
+
+    const headers: Record<string, string> = {}
+    const res = {
+      setHeader: (name: string, value: string) => (headers[name] = value),
+      status: () => res,
+      json: () => res,
+    }
+    soon.handleResponse(res as unknown as Response)
+    expect(headers['Retry-After']).toBe(String(soon.retryAfterSeconds))
   })
 
   it('follows the account\'s multiple, recording each change', async () => {

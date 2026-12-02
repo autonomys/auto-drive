@@ -93,14 +93,14 @@ const downloadObjectByUser = async (
       // resolution succeeds so retries of an unavailable object do not consume
       // the reader's quota. Zero-byte downloads do not spend credits, even on
       // an overdrawn account.
-      const account =
+      const endUserAccount =
         isPartnerEndUser(reader) &&
         (await OwnershipUseCases.isUploader(reader, cid))
           ? await AccountsUseCases.getOrCreateAccount(reader)
           : null
       if (totalSize > 0n) {
-        if (account) {
-          await checkEndUserDownloadCeiling(reader, account, totalSize)
+        if (endUserAccount) {
+          await checkEndUserDownloadCeiling(reader, endUserAccount, totalSize)
         } else {
           const availableCredits =
             await AccountsUseCases.getPendingCreditsByUserAndType(
@@ -122,8 +122,8 @@ const downloadObjectByUser = async (
       // drain it rather than leaking it — this is the narrow race, not the
       // common path.
       try {
-        if (account) {
-          await registerEndUserDownload(reader, account, totalSize, cid)
+        if (endUserAccount) {
+          await registerEndUserDownload(reader, endUserAccount, totalSize, cid)
         } else {
           await AccountsUseCases.registerInteraction(
             reader,

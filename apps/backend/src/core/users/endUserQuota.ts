@@ -164,7 +164,9 @@ const checkDailyUploadLimit = async (
  * 24 hours, up to the account's multiple of every byte uploaded under their
  * customer reference (as their upload quota counts it), so a stuck app or a
  * stolen device can't download without bound. Refuses, with a 429, a download
- * of `bytes` that would pass that ceiling. Pass the transaction that records
+ * of `bytes` that would pass that ceiling, saying in Retry-After when earlier
+ * downloads will have left the 24 hours to make room for it, unless the
+ * ceiling is smaller than the download. Pass the transaction that records
  * the download, which must hold
  * interactionsRepository.lockCustomerReferenceDownloads, to check it
  * race-free.
@@ -191,10 +193,20 @@ export const checkEndUserDownloadCeiling = async (
   const ceiling = uploaded * BigInt(account.endUserDownloadMultiple)
   if (downloaded + bytes > ceiling) {
     sendEndUserMetric(account.organizationId, 'download_refused', { count: 1 })
+    const retryAfterSeconds =
+      bytes <= ceiling
+        ? await interactionsRepository.getSecondsUntilFreeDownloadsFit(
+            account.id,
+            customerReference,
+            ceiling - bytes,
+            executor,
+          )
+        : null
     throw new TooManyRequestsError(
       'This download would exceed the end user\'s download ceiling of ' +
         `${ceiling} bytes in 24 hours, ${account.endUserDownloadMultiple} ` +
         `times what they have uploaded (${downloaded} bytes downloaded)`,
+      retryAfterSeconds ?? undefined,
     )
   }
 }

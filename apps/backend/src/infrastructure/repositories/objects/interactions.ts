@@ -158,6 +158,42 @@ const getFreeDownloadedBytesInLast24Hours = async (
 }
 
 /**
+ * Seconds until enough of what getFreeDownloadedBytesInLast24Hours counts has
+ * left the 24 hours that at most `allowedBytes` remain, for a caller that
+ * found more than that. Null if nothing is in the 24 hours. Downloads recorded
+ * at the same moment leave together.
+ */
+const getSecondsUntilFreeDownloadsFit = async (
+  accountId: string,
+  customerReference: string,
+  allowedBytes: bigint,
+  executor?: Executor,
+): Promise<number | null> => {
+  const db = executor ?? (await getDatabase())
+  const result = await db.query<{ seconds: number }>(
+    `SELECT GREATEST(1, CEIL(EXTRACT(EPOCH FROM
+              created_at + interval '24 hours' - LOCALTIMESTAMP)))::int AS seconds
+     FROM (SELECT created_at,
+                  SUM(size) OVER () - SUM(size) OVER (ORDER BY created_at)
+                    AS left_after
+           FROM interactions
+           WHERE account_id = $1 AND customer_reference = $2 AND type = $3
+             AND source = $4
+             AND created_at > LOCALTIMESTAMP - interval '24 hours') w
+     WHERE left_after <= $5
+     ORDER BY created_at LIMIT 1`,
+    [
+      accountId,
+      customerReference,
+      InteractionType.Download,
+      InteractionSource.EndUserFree,
+      allowedBytes.toString(),
+    ],
+  )
+  return result.rows[0]?.seconds ?? null
+}
+
+/**
  * Makes the downloads recorded under this customer reference wait for one
  * another until `client`'s transaction ends, so each is checked against the
  * ones before it.
@@ -179,5 +215,6 @@ export const interactionsRepository = {
   getUploadedBytesByCustomerReference,
   getUploadedBytesInLast24Hours,
   getFreeDownloadedBytesInLast24Hours,
+  getSecondsUntilFreeDownloadsFit,
   lockCustomerReferenceDownloads,
 }

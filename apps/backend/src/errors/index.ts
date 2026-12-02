@@ -138,11 +138,23 @@ export class PaymentRequiredError extends HttpError {
   }
 }
 
+// With `retryAfterSeconds`, the response says in Retry-After when the request
+// would succeed.
 export class TooManyRequestsError extends HttpError {
   static readonly statusCode = 429
-  constructor(message: string) {
+  constructor(
+    message: string,
+    public readonly retryAfterSeconds?: number,
+  ) {
     super(TooManyRequestsError.statusCode, message)
     this.name = 'TooManyRequestsError'
+  }
+
+  handleResponse(res: Response) {
+    if (this.retryAfterSeconds !== undefined) {
+      res.setHeader('Retry-After', String(this.retryAfterSeconds))
+    }
+    super.handleResponse(res)
   }
 }
 
