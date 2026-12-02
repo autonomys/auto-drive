@@ -92,7 +92,10 @@ export const createFrontendApp = () => {
     })
   })
   app.use('/intents', featureFlagMiddleware('buyCredits'), intentsController)
-  app.use('/credits', featureFlagMiddleware('buyCredits'), creditsController)
+  // Not behind buyCredits, which gates buying: anyone signed in reads their own
+  // credits, so a partner's members and past buyers still see them when buying
+  // is off. The admin routes check the admin role in their use cases.
+  app.use('/credits', creditsController)
   app.use('/banners', bannersController)
   // Deliberately NOT behind featureFlagMiddleware('buyCredits'): these are the
   // admin controls for the USDC path, and hiding them behind the flag that gates
