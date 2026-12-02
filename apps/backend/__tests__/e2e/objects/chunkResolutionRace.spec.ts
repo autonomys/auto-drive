@@ -270,23 +270,42 @@ describe('chunk resolution (issue #815)', () => {
     const second = await upload(content, name)
     expect(second.cid).toBe(first.cid)
 
+    // Each statement the migration runs commits on its own, so the states a
+    // concurrent reader can see are exactly those between statements. Resolve
+    // the chunk after every one of them.
+    const db = await getDatabase()
+    const runQuery = db.query.bind(db) as (
+      ...args: unknown[]
+    ) => Promise<unknown>
+    let inCheck = false
     let unresolvable = 0
-    let samples = 0
-    let polling = true
-    const poller = (async () => {
-      while (polling) {
-        if ((await NodesUseCases.getChunkData(target)) === undefined) {
-          unresolvable++
+    let blockstoreOnly = 0
+    const spy = jest.spyOn(db, 'query')
+    spy.mockImplementation((async (...args: unknown[]) => {
+      const result = await runQuery(...args)
+      if (!inCheck) {
+        inCheck = true
+        try {
+          if ((await NodesUseCases.getChunkData(target)) === undefined) {
+            unresolvable++
+          } else if ((await nodesRepository.getNode(target)) === undefined) {
+            blockstoreOnly++
+          }
+        } finally {
+          inCheck = false
         }
-        samples++
       }
-    })()
+      return result
+    }) as typeof db.query)
+    try {
+      await UploadsUseCases.processMigration(second.uploadId)
+    } finally {
+      spy.mockRestore()
+    }
 
-    await UploadsUseCases.processMigration(second.uploadId)
-    polling = false
-    await poller
-
-    expect(samples).toBeGreaterThan(100)
     expect(unresolvable).toBe(0)
+    // The checks reached the gap between the DELETE and the re-insert, where
+    // only the blockstore holds the chunk.
+    expect(blockstoreOnly).toBeGreaterThan(0)
   })
 })
