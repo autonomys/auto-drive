@@ -21,6 +21,7 @@ import { err, ok, Result } from 'neverthrow'
 import {
   BadRequestError,
   ConflictError,
+  EnrollmentProofRefusedError,
   NotFoundError,
   ServiceUnavailableError,
 } from '../../../errors/index.js'
@@ -380,8 +381,9 @@ export type OrganizationRequestError =
 /**
  * A call to the auth service's organization endpoints. Those answer 400, 404
  * and 409 with a message meant for the admin, and 503 when a change kept
- * conflicting with concurrent ones and can be sent again; these are passed on.
- * Any other failure is the auth service's and throws.
+ * conflicting with concurrent ones and can be sent again; these are passed on,
+ * with the reason and entry of a refused enrolment proof. Any other failure is
+ * the auth service's and throws.
  */
 const organizationRequest = async <T>(
   path: string,
@@ -400,14 +402,23 @@ const organizationRequest = async <T>(
     return ok(response.status === 204 ? (undefined as T) : await response.json())
   }
 
-  const message = await response
-    .json()
-    .then((body: { error?: string }) => body.error)
-    .catch(() => undefined)
-  const errorMessage = message ?? response.statusText
+  const body = (await response.json().catch(() => undefined)) as
+    | { error?: unknown; reason?: unknown; index?: unknown }
+    | undefined
+  const errorMessage =
+    typeof body?.error === 'string' ? body.error : response.statusText
   switch (response.status) {
     case 400:
-      return err(new BadRequestError(errorMessage))
+      // An enrolment refused for an entry's proof says which and why.
+      return err(
+        typeof body?.reason === 'string' && Number.isSafeInteger(body.index)
+          ? new EnrollmentProofRefusedError(
+              errorMessage,
+              body.reason,
+              body.index as number,
+            )
+          : new BadRequestError(errorMessage),
+      )
     case 404:
       return err(new NotFoundError(errorMessage))
     case 409:
@@ -475,6 +486,8 @@ export type PartnerEndUserEnrollment = {
   address: string
   customerReference: string
   uploadQuotaBytes: number | null
+  // Signed by the address; the auth service checks it.
+  enrollmentProof: { message: string; signature: string } | null
 }
 
 // Enrolls them in one transaction, at most maxEndUsers end users that are not
