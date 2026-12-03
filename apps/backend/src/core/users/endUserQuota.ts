@@ -1,13 +1,20 @@
 import {
   Account,
+  InteractionSource,
+  InteractionType,
   UserWithOrganization,
   isPartnerEndUser,
 } from '@auto-drive/models'
 import { interactionsRepository } from '../../infrastructure/repositories/objects/interactions.js'
-import { Executor } from '../../infrastructure/drivers/pg.js'
+import { accountsRepository } from '../../infrastructure/repositories/users/accounts.js'
+import { Executor, withTransaction } from '../../infrastructure/drivers/pg.js'
 import { sendMetricToVictoria } from '../../infrastructure/drivers/vmetrics.js'
-import { PaymentRequiredError } from '../../errors/index.js'
+import {
+  PaymentRequiredError,
+  TooManyRequestsError,
+} from '../../errors/index.js'
 import { stampCustomerReference } from '../uploads/customerReference.js'
+import { InteractionsUseCases } from '../objects/interactions.js'
 import { config } from '../../config.js'
 
 type EndUserEvent =
@@ -15,11 +22,13 @@ type EndUserEvent =
   | 'uploaded'
   | 'quota_refused'
   | 'daily_limit_refused'
+  | 'download_refused'
 
 /**
  * Counts what partner end users do, for alerting (#995): enrolments (`count`
- * people), uploads (`bytes`), the uploads their quota refused and the uploads
- * the account's daily upload limit refused (anyone's, staff included).
+ * people), uploads (`bytes`), the uploads their quota refused, the uploads
+ * the account's daily upload limit refused (anyone's, staff included) and the
+ * downloads their download ceiling refused.
  */
 export const sendEndUserMetric = (
   organizationId: string,
@@ -147,4 +156,94 @@ const checkDailyUploadLimit = async (
         `${limit} bytes (${used} bytes uploaded in the last 24 hours)`,
     )
   }
+}
+
+/**
+ * A partner end user's downloads of files they uploaded are free: they are
+ * recorded under their customer reference but not charged to the account's
+ * download allowance. Instead, each person may download free, in a rolling
+ * 24 hours, up to the account's multiple of every byte uploaded under their
+ * customer reference (as their upload quota counts it), so a stuck app or a
+ * stolen device can't download without bound. Refuses, with a 429, a download
+ * of `bytes` that would pass that ceiling, saying in Retry-After when earlier
+ * downloads will have left the 24 hours to make room for it, unless the
+ * ceiling is smaller than the download. Pass the transaction that records
+ * the download, which must hold
+ * interactionsRepository.lockCustomerReferenceDownloads, to check it
+ * race-free.
+ */
+export const checkEndUserDownloadCeiling = async (
+  user: UserWithOrganization,
+  account: Account,
+  bytes: bigint,
+  executor?: Executor,
+): Promise<void> => {
+  const customerReference = stampCustomerReference(user, null) as string
+  const uploaded =
+    await interactionsRepository.getUploadedBytesByCustomerReference(
+      account.id,
+      customerReference,
+      executor,
+    )
+  const downloaded =
+    await interactionsRepository.getFreeDownloadedBytesInLast24Hours(
+      account.id,
+      customerReference,
+      executor,
+    )
+  const ceiling = uploaded * BigInt(account.endUserDownloadMultiple)
+  if (downloaded + bytes > ceiling) {
+    sendEndUserMetric(account.organizationId, 'download_refused', { count: 1 })
+    const retryAfterSeconds =
+      bytes <= ceiling
+        ? await interactionsRepository.getSecondsUntilFreeDownloadsFit(
+            account.id,
+            customerReference,
+            ceiling - bytes,
+            executor,
+          )
+        : null
+    throw new TooManyRequestsError(
+      'This download would exceed the end user\'s download ceiling of ' +
+        `${ceiling} bytes in 24 hours, ${account.endUserDownloadMultiple} ` +
+        `times what they have uploaded (${downloaded} bytes downloaded)`,
+      retryAfterSeconds ?? undefined,
+    )
+  }
+}
+
+/**
+ * Records a partner end user's download of a file they uploaded, free, within
+ * their ceiling. An empty file records nothing, as for everyone else.
+ */
+export const registerEndUserDownload = async (
+  user: UserWithOrganization,
+  account: Account,
+  bytes: bigint,
+  cid?: string,
+): Promise<void> => {
+  if (bytes === 0n) return
+  await withTransaction(async (client) => {
+    const customerReference = stampCustomerReference(user, null) as string
+    await interactionsRepository.lockCustomerReferenceDownloads(
+      account.id,
+      customerReference,
+      client,
+    )
+    // Re-read: `account` was read before the stream was prepared, and an
+    // admin may have changed the multiple since.
+    const current = await accountsRepository.getById(account.id, client)
+    if (!current) throw new Error(`Account ${account.id} not found`)
+    await checkEndUserDownloadCeiling(user, current, bytes, client)
+    await InteractionsUseCases.createInteraction(
+      account.id,
+      InteractionType.Download,
+      bytes,
+      InteractionSource.EndUserFree,
+      cid,
+      user.apiKeyId,
+      customerReference,
+      client,
+    )
+  })
 }

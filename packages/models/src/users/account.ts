@@ -28,6 +28,10 @@ export type Account = {
   dailyUploadLimitBytes: number | null;
   // The admins switched the daily upload limit off, which they acknowledged.
   dailyUploadLimitOff: boolean;
+  // The most each of a partner's end users may download, free, of the files
+  // they uploaded in a rolling 24 hours, as a multiple of the bytes they have
+  // uploaded. Set by Auto Drive admins, 3 by default. 0 stops those downloads.
+  endUserDownloadMultiple: number;
 };
 
 export type AccountWithTotalSize = Account & {

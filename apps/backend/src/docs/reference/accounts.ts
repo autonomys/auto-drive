@@ -80,6 +80,13 @@ export const accounts = {
                     description:
                       'Free upload bytes issued to a partner account each UTC calendar month, used before purchased credits and expiring at the end of the month. 0 for none. A change applies at once, as a change to the upload limit of a regular account does: the free credits of the month become the new amount less what has been used this month. Partner accounts on the monthly model only: the one-off model needs 0, and switching to it with 0 ends the free credits of the month.',
                   },
+                  endUserDownloadMultiple: {
+                    type: 'integer',
+                    minimum: 0,
+                    maximum: 1000,
+                    description:
+                      'The most each of a partner\'s end users may download free of the files they uploaded in a rolling 24 hours, as a multiple of the bytes uploaded under their customer reference. 3 by default. 0 stops their downloads.',
+                  },
                   reason: { type: 'string', maxLength: 500 },
                 },
                 required: [
@@ -208,6 +215,11 @@ export const accounts = {
           monthlyFreeUploadBytes: {
             type: 'number',
             description: 'Free upload bytes issued each UTC month (partners).',
+          },
+          endUserDownloadMultiple: {
+            type: 'integer',
+            description:
+              'The most each partner end user may download free in a rolling 24 hours, as a multiple of the bytes they have uploaded.',
           },
         },
         required: [

@@ -583,13 +583,19 @@ accountController.post(
           .nonnegative()
           .safe()
           .optional(),
+        endUserDownloadMultiple: z
+          .number()
+          .int()
+          .nonnegative()
+          .max(1000)
+          .optional(),
         reason: z.string().trim().max(500).optional(),
       })
       .safeParse(req.body)
     if (!terms.success) {
       res.status(400).json({
         error:
-          'Invalid `maxPurchasedBytes`, `creditExpiryDays`, `monthlyFreeUploadBytes` or `reason` in body',
+          'Invalid `maxPurchasedBytes`, `creditExpiryDays`, `monthlyFreeUploadBytes`, `endUserDownloadMultiple` or `reason` in body',
       })
       return
     }

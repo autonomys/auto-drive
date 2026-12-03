@@ -64,6 +64,7 @@ const updateAccount = async (
     maxPurchasedBytes?: number | null
     creditExpiryDays?: number | null
     monthlyFreeUploadBytes?: number
+    endUserDownloadMultiple?: number
     reason?: string
   } = {},
 ): Promise<
@@ -144,6 +145,8 @@ const updateAccount = async (
           : terms.creditExpiryDays,
       monthlyFreeUploadBytes:
         terms.monthlyFreeUploadBytes ?? account.monthlyFreeUploadBytes,
+      endUserDownloadMultiple:
+        terms.endUserDownloadMultiple ?? account.endUserDownloadMultiple,
     },
     executor.publicId,
     terms.reason,

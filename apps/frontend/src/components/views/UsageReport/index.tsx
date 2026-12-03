@@ -312,6 +312,8 @@ const CustomerReferencesTable = ({
           <TableHeadCell>Purchased</TableHeadCell>
           <TableHeadCell>Free credits</TableHeadCell>
           <TableHeadCell>AI3 value</TableHeadCell>
+          <TableHeadCell>Downloads</TableHeadCell>
+          <TableHeadCell>Download size</TableHeadCell>
         </TableHeadRow>
       </TableHead>
       <TableBody>
@@ -331,6 +333,11 @@ const CustomerReferencesTable = ({
             <TableBodyCell>{bytes(row.purchasedBytes)}</TableBodyCell>
             <TableBodyCell>{bytes(row.freeCreditBytes)}</TableBodyCell>
             <TableBodyCell>{ai3(row.ai3Value)}</TableBodyCell>
+            {/* Absent from a report cached before these columns were added. */}
+            <TableBodyCell>
+              {(row.downloadCount ?? 0).toLocaleString()}
+            </TableBodyCell>
+            <TableBodyCell>{bytes(row.downloadBytes ?? '0')}</TableBodyCell>
           </TableBodyRow>
         ))}
       </TableBody>
@@ -660,7 +667,7 @@ export const UsageReportView = ({ accountId }: { accountId: string }) => {
           </Section>
 
           {hasCustomerReferences && (
-            <Section title='Uploads by customer reference'>
+            <Section title='By customer reference'>
               <CustomerReferencesTable rows={report.customerReferences} />
             </Section>
           )}

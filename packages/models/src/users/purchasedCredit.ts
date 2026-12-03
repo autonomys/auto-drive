@@ -89,7 +89,8 @@ export type PurchasedCreditSummary = {
  * allocation (`free_tier`, i.e. its upload or download limit), credits it
  * purchased (`purchased`), or free credits an admin granted a partner
  * (`free_credits`). An upload drawing on more than one is recorded as one
- * interaction per source.
+ * interaction per source. A partner end user's download of their own file is
+ * charged against nothing (`end_user_free`).
  *
  * Stored in interactions.source. Required so the free-balance calculation
  * (upload_limit - sum(interactions)) only counts free_tier rows and is not
@@ -99,4 +100,5 @@ export enum InteractionSource {
   FreeTier = "free_tier",
   Purchased = "purchased",
   FreeCredits = "free_credits",
+  EndUserFree = "end_user_free",
 }
