@@ -260,14 +260,42 @@ describe('Partner end user downloads', () => {
     // No wait makes room for more than the ceiling.
     expect((await refusal(301)).retryAfterSeconds).toBeUndefined()
 
-    const headers: Record<string, string> = {}
-    const res = {
-      setHeader: (name: string, value: string) => (headers[name] = value),
-      status: () => res,
-      json: () => res,
+    // In the body too, for a browser, which can't read Retry-After.
+    const respond = (error: TooManyRequestsError) => {
+      const headers: Record<string, string> = {}
+      let body: unknown
+      const res = {
+        setHeader: (name: string, value: string) => (headers[name] = value),
+        status: () => res,
+        json: (json: unknown) => ((body = json), res),
+      }
+      error.handleResponse(res as unknown as Response)
+      return { headers, body }
     }
-    soon.handleResponse(res as unknown as Response)
-    expect(headers['Retry-After']).toBe(String(soon.retryAfterSeconds))
+    expect(respond(soon)).toEqual({
+      headers: { 'Retry-After': String(soon.retryAfterSeconds) },
+      body: { error: soon.message, retryAfterSeconds: soon.retryAfterSeconds },
+    })
+    const never = await refusal(301)
+    expect(respond(never)).toEqual({
+      headers: {},
+      body: { error: never.message },
+    })
+  })
+
+  it('checks the multiple as it is when the download is recorded', async () => {
+    const { member, account } = await createPartner()
+    const endUser = endUserOf(member, 'person-1')
+    await upload(endUser, 100)
+    // Read before the stream is prepared, as downloadObjectByUser does, and
+    // changed by an admin meanwhile.
+    const before = await AccountsUseCases.getOrCreateAccount(endUser)
+    await setTerms(account.id, { endUserDownloadMultiple: 0 })
+
+    await expect(
+      registerEndUserDownload(endUser, before, BigInt(1), 'cid-1'),
+    ).rejects.toThrow('download ceiling of 0 bytes')
+    expect(await downloaded(account.id)).toEqual({})
   })
 
   it('follows the account\'s multiple, recording each change', async () => {

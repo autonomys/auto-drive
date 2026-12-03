@@ -6,6 +6,7 @@ import {
   isPartnerEndUser,
 } from '@auto-drive/models'
 import { interactionsRepository } from '../../infrastructure/repositories/objects/interactions.js'
+import { accountsRepository } from '../../infrastructure/repositories/users/accounts.js'
 import { Executor, withTransaction } from '../../infrastructure/drivers/pg.js'
 import { sendMetricToVictoria } from '../../infrastructure/drivers/vmetrics.js'
 import {
@@ -229,7 +230,11 @@ export const registerEndUserDownload = async (
       customerReference,
       client,
     )
-    await checkEndUserDownloadCeiling(user, account, bytes, client)
+    // Re-read: `account` was read before the stream was prepared, and an
+    // admin may have changed the multiple since.
+    const current = await accountsRepository.getById(account.id, client)
+    if (!current) throw new Error(`Account ${account.id} not found`)
+    await checkEndUserDownloadCeiling(user, current, bytes, client)
     await InteractionsUseCases.createInteraction(
       account.id,
       InteractionType.Download,

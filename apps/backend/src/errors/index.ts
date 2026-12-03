@@ -138,8 +138,9 @@ export class PaymentRequiredError extends HttpError {
   }
 }
 
-// With `retryAfterSeconds`, the response says in Retry-After when the request
-// would succeed.
+// With `retryAfterSeconds`, the response says when the request would succeed,
+// in Retry-After and in the body's `retryAfterSeconds`: a browser can read
+// only the headers CORS exposes, and Retry-After isn't one of them.
 export class TooManyRequestsError extends HttpError {
   static readonly statusCode = 429
   constructor(
@@ -151,10 +152,12 @@ export class TooManyRequestsError extends HttpError {
   }
 
   handleResponse(res: Response) {
-    if (this.retryAfterSeconds !== undefined) {
-      res.setHeader('Retry-After', String(this.retryAfterSeconds))
-    }
-    super.handleResponse(res)
+    if (this.retryAfterSeconds === undefined) return super.handleResponse(res)
+    res.setHeader('Retry-After', String(this.retryAfterSeconds))
+    res.status(this.statusCode).json({
+      error: this.message,
+      retryAfterSeconds: this.retryAfterSeconds,
+    })
   }
 }
 

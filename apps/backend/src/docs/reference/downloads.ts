@@ -102,6 +102,21 @@ export const downloads = {
                 schema: { type: 'integer' },
               },
             },
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    error: { type: 'string' },
+                    retryAfterSeconds: {
+                      type: 'integer',
+                      description:
+                        'The same as Retry-After, which browsers can\'t read cross-origin. Absent when Retry-After is.',
+                    },
+                  },
+                },
+              },
+            },
           },
           '500': {
             description: 'Failed to retrieve data',

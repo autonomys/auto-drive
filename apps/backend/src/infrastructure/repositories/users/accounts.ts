@@ -119,8 +119,11 @@ const getByOrganizationId = async (
   return mapRows(result.rows)[0] || null
 }
 
-const getById = async (id: string): Promise<Account | null> => {
-  const db = await getDatabase()
+const getById = async (
+  id: string,
+  executor?: Executor,
+): Promise<Account | null> => {
+  const db = executor ?? (await getDatabase())
   const result = await db.query<DBAccount>(
     'SELECT * FROM accounts WHERE id = $1',
     [id],

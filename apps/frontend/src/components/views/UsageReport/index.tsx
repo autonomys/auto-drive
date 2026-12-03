@@ -333,8 +333,11 @@ const CustomerReferencesTable = ({
             <TableBodyCell>{bytes(row.purchasedBytes)}</TableBodyCell>
             <TableBodyCell>{bytes(row.freeCreditBytes)}</TableBodyCell>
             <TableBodyCell>{ai3(row.ai3Value)}</TableBodyCell>
-            <TableBodyCell>{row.downloadCount.toLocaleString()}</TableBodyCell>
-            <TableBodyCell>{bytes(row.downloadBytes)}</TableBodyCell>
+            {/* Absent from a report cached before these columns were added. */}
+            <TableBodyCell>
+              {(row.downloadCount ?? 0).toLocaleString()}
+            </TableBodyCell>
+            <TableBodyCell>{bytes(row.downloadBytes ?? '0')}</TableBodyCell>
           </TableBodyRow>
         ))}
       </TableBody>
