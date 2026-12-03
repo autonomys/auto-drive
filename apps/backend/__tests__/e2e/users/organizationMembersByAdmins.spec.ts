@@ -252,6 +252,33 @@ describe('Partner organization members, managed by its admins', () => {
       ).toBeInstanceOf(NotFoundError)
     })
 
+    it('refuses to invite one of its partner end users', async () => {
+      // In the organization, but left out of its memberships.
+      const endUser = { ...createMockUser(), organizationId }
+      jest
+        .spyOn(AuthManager, 'getUserFromPublicId')
+        .mockResolvedValue(endUser)
+
+      expect(
+        (await invite(organizationAdmin, endUser))._unsafeUnwrapErr(),
+      ).toBeInstanceOf(ConflictError)
+    })
+
+    it('refuses an end user of another partner as an unknown user', async () => {
+      const endUser = {
+        ...createMockUser(),
+        organizationId: uuidv4(),
+        organizationRole: OrganizationRole.PartnerEndUser,
+      }
+      jest
+        .spyOn(AuthManager, 'getUserFromPublicId')
+        .mockResolvedValue(endUser)
+
+      expect(
+        (await invite(organizationAdmin, endUser))._unsafeUnwrapErr(),
+      ).toBeInstanceOf(NotFoundError)
+    })
+
     it('renews an open invitation rather than sending another', async () => {
       const first = (await invite(organizationAdmin))._unsafeUnwrap()
       const second = (

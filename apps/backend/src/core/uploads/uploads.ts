@@ -42,6 +42,9 @@ import {
   UnrecoverableUploadError,
   UploadCompletionInProgressError,
 } from './errors.js'
+import { stampCustomerReference } from './customerReference.js'
+import { AccountsUseCases } from '../users/accounts.js'
+import { checkUploadLimits } from '../users/endUserQuota.js'
 
 const logger = createLogger('useCases:uploads:uploads')
 
@@ -69,7 +72,7 @@ const checkPermissions = async (
     upload.oauth_provider !== user.oauthProvider ||
     upload.oauth_user_id !== user.oauthUserId
   ) {
-    throw new Error('User does not have permission to upload')
+    throw new ForbiddenError('User does not have permission to upload')
   }
 }
 
@@ -87,6 +90,15 @@ const assertFolderTreeNamesFit = (tree: FolderTree): void => {
   if (tree.type === 'folder') {
     tree.children.forEach(assertFolderTreeNamesFit)
   }
+}
+
+// An upload's size is known only once it completes, when the limits are
+// checked again with it, so a new upload is refused here only when nothing is
+// left: of a partner end user's quota, or of the account's daily upload limit,
+// for anyone, so members and keys aren't refused after sending every byte.
+const refuseUploadWithNothingLeft = async (user: UserWithOrganization) => {
+  const account = await AccountsUseCases.getOrCreateAccount(user)
+  await checkUploadLimits(user, account, null)
 }
 
 const initFileProcessing = async (upload: UploadEntry): Promise<void> => {
@@ -116,6 +128,8 @@ const createFileUpload = async (
   assertNameFits(name)
   rootId = rootId ?? null
   relativeId = relativeId ?? null
+  customerReference = stampCustomerReference(user, customerReference)
+  await refuseUploadWithNothingLeft(user)
 
   const id = v4()
   const upload = await uploadsRepository.createUploadEntry(
@@ -146,6 +160,8 @@ export const createFolderUpload = async (
   customerReference: string | null = null,
 ): Promise<FolderUpload> => {
   assertFolderTreeNamesFit(folderTree)
+  customerReference = stampCustomerReference(user, customerReference)
+  await refuseUploadWithNothingLeft(user)
 
   const uploadId = v4()
   const result = await uploadsRepository.createUploadEntry(
@@ -179,6 +195,7 @@ const createFileInFolder = async (
   if (!upload) {
     throw new Error('Upload not found')
   }
+  await checkPermissions(upload, user)
 
   if (upload.type !== UploadType.FOLDER) {
     throw new Error('Upload is not a folder')
@@ -186,6 +203,7 @@ const createFileInFolder = async (
 
   // A folder upload has one customer reference, set when it is created, and
   // its files inherit it.
+  customerReference = stampCustomerReference(user, customerReference)
   if (
     customerReference !== null &&
     customerReference !== upload.customer_reference
@@ -365,15 +383,16 @@ const completeUpload = async (
   // uploads.blockstore on every call, and handleFileUploadFinalization re-runs
   // registerInteraction. A second call therefore used to leave a duplicate root
   // node — which made getFileUploadIdCID, and so every future migration attempt,
-  // fail permanently — and it still double-charges upload credits. A client retry
+  // fail permanently — and it double-charged upload credits. A client retry
   // after a timeout, a double submit, or a proxy retry is enough to trigger it;
   // only `abortUpload` guarded its status before this.
   //
-  // The duplicate root node is now also prevented one layer down
-  // (blockstore_root_node_unique_idx + ON CONFLICT DO NOTHING), which covers the
-  // holes this claim cannot: a claim that goes stale under a still-running
-  // completion, and old processes during a rolling deploy. The credit charge has
-  // no such backstop, so this guard is still the load-bearing one.
+  // Both are now also prevented one layer down, which covers the holes this
+  // claim cannot (a claim that goes stale under a still-running completion, and
+  // a retry after a completion failed past its charge): the duplicate root node
+  // by blockstore_root_node_unique_idx + ON CONFLICT DO NOTHING, the charge by
+  // uploads.charged_at (markUploadCharged). Old processes during a rolling
+  // deploy don't set charged_at.
   //
   // A repeat call on an already-completed upload is treated as a no-op that
   // returns the existing CID, and re-drives migration in case the original
@@ -763,8 +782,8 @@ const abortUpload = async (
   if (!upload) {
     return err(new ObjectNotFoundError('Upload not found'))
   }
-  // Ownership check returned (not thrown) so a cross-user abort surfaces as a
-  // typed 403, not a 500 from checkPermissions' plain throw.
+  // Ownership check returned, not thrown like checkPermissions', as this
+  // returns its errors.
   if (
     upload.oauth_provider !== user.oauthProvider ||
     upload.oauth_user_id !== user.oauthUserId

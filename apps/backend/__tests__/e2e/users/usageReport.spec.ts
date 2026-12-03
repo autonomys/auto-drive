@@ -151,7 +151,7 @@ describe('Usage reports', () => {
       customerReference?: string | null
       from?: [string, number][]
       recorded?: boolean
-      source?: 'free_tier' | 'purchased' | 'free_credits'
+      source?: 'free_tier' | 'purchased' | 'free_credits' | 'end_user_free'
     },
   ) => {
     const db = await getDatabase()
@@ -509,6 +509,8 @@ describe('Usage reports', () => {
         purchasedBytes: '300',
         freeCreditBytes: '600',
         ai3Value: '1500',
+        downloadCount: 0,
+        downloadBytes: '0',
       },
     ])
     expect(purchases.map((p) => p.batchId)).not.toContain(free.oneTime)
@@ -966,10 +968,18 @@ describe('Usage reports', () => {
     })
   })
 
-  it('breaks uploads down by customer reference, summing to the totals', async () => {
+  it('breaks uploads and downloads down by customer reference, summing to the totals', async () => {
     const { account } = await seedPartner()
+    // A partner end user's free download of their own file.
+    await interact(account.id, {
+      at: day(24),
+      bytes: 600,
+      type: 'download',
+      customerReference: 'cust-a',
+      source: 'end_user_free',
+    })
 
-    const { customerReferences, uploads } = await report(
+    const { customerReferences, uploads, downloads } = await report(
       admin,
       account.id,
       day(0),
@@ -977,7 +987,7 @@ describe('Usage reports', () => {
     )
 
     // Uploads without a reference come last, including those from before
-    // attribution. The download carries none and is left out.
+    // attribution, with the download made without one.
     expect(customerReferences).toEqual([
       {
         customerReference: 'cust-b',
@@ -986,6 +996,8 @@ describe('Usage reports', () => {
         purchasedBytes: '700',
         freeCreditBytes: '0',
         ai3Value: '2900',
+        downloadCount: 0,
+        downloadBytes: '0',
       },
       {
         customerReference: 'cust-a',
@@ -994,6 +1006,8 @@ describe('Usage reports', () => {
         purchasedBytes: '300',
         freeCreditBytes: '0',
         ai3Value: '600',
+        downloadCount: 1,
+        downloadBytes: '600',
       },
       {
         customerReference: null,
@@ -1002,9 +1016,13 @@ describe('Usage reports', () => {
         purchasedBytes: '200',
         freeCreditBytes: '0',
         ai3Value: '300',
+        downloadCount: 1,
+        downloadBytes: '4000',
       },
     ])
-    const total = (field: 'uploadBytes' | 'purchasedBytes' | 'ai3Value') =>
+    const total = (
+      field: 'uploadBytes' | 'purchasedBytes' | 'ai3Value' | 'downloadBytes',
+    ) =>
       customerReferences.reduce(
         (sum, row) => sum + BigInt(row[field]),
         BigInt(0),
@@ -1012,6 +1030,7 @@ describe('Usage reports', () => {
     expect(total('uploadBytes')).toBe(BigInt(uploads.bytes))
     expect(total('purchasedBytes')).toBe(BigInt(uploads.purchasedBytes))
     expect(total('ai3Value')).toBe(BigInt(uploads.ai3Value))
+    expect(total('downloadBytes')).toBe(BigInt(downloads.bytes))
   })
 
   it('leaves keys unnamed when auth cannot name them', async () => {
@@ -1135,10 +1154,10 @@ describe('Usage reports', () => {
       ',usdc_eth,2.5,250000000000000,',
     )
     expect(customerReferences.split('\r\n')).toEqual([
-      'customer_reference,upload_count,upload_bytes,purchased_upload_bytes,free_credit_upload_bytes,ai3_value',
-      'cust-b,1,700,700,0,0.0000000000000029',
-      'cust-a,2,350,300,0,0.0000000000000006',
-      ',1,100,100,0,0.0000000000000003',
+      'customer_reference,upload_count,upload_bytes,purchased_upload_bytes,free_credit_upload_bytes,ai3_value,download_count,download_bytes',
+      'cust-b,1,700,700,0,0.0000000000000029,0,0',
+      'cust-a,2,350,300,0,0.0000000000000006,0,0',
+      ',1,100,100,0,0.0000000000000003,1,4000',
       '',
     ])
   })

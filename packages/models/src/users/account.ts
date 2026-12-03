@@ -1,5 +1,5 @@
-import { User } from "./user";
-import { OrganizationWithMembers } from "./organization";
+import { User } from "./user.js";
+import { OrganizationWithMembers } from "./organization.js";
 
 export type Account = {
   id: string;
@@ -14,6 +14,24 @@ export type Account = {
   creditExpiryDays: number | null;
   // Free upload bytes issued to a partner account each UTC month. 0 = none.
   monthlyFreeUploadBytes: number;
+  // The most any one of a partner's end users may upload in total, set by its
+  // organisation admins. 0 until they set it, so end users can't upload. No
+  // API key can give anyone more.
+  maxEndUserQuotaBytes: number;
+  // The quota of a partner's end users who have none of their own, set by its
+  // organisation admins. Null until they set it: those end users follow the
+  // maximum. Never applied above the maximum.
+  defaultEndUserQuotaBytes: number | null;
+  // The most the account may upload in a rolling 24 hours, set by a partner's
+  // organisation admins. Null until they set it: its end users can't upload
+  // until then, and everyone else uploads as before.
+  dailyUploadLimitBytes: number | null;
+  // The admins switched the daily upload limit off, which they acknowledged.
+  dailyUploadLimitOff: boolean;
+  // The most each of a partner's end users may download, free, of the files
+  // they uploaded in a rolling 24 hours, as a multiple of the bytes they have
+  // uploaded. Set by Auto Drive admins, 3 by default. 0 stops those downloads.
+  endUserDownloadMultiple: number;
 };
 
 export type AccountWithTotalSize = Account & {

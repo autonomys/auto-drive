@@ -14,11 +14,13 @@ import {
   Intent,
   AccountTermsChange,
   AdminFreeCredit,
+  isPartnerEndUser,
 } from '@auto-drive/models'
 import pg from 'pg'
 import { accountsRepository } from '../../infrastructure/repositories/users/accounts.js'
 import { interactionsRepository } from '../../infrastructure/repositories/objects/interactions.js'
 import { purchasedCreditsRepository } from '../../infrastructure/repositories/users/purchasedCredits.js'
+import { uploadsRepository } from '../../infrastructure/repositories/uploads/uploads.js'
 import { InteractionsUseCases } from '../objects/interactions.js'
 import { AuthManager } from '../../infrastructure/services/auth/index.js'
 import { getDatabase } from '../../infrastructure/drivers/pg.js'
@@ -32,6 +34,8 @@ import {
   PaymentRequiredError,
 } from '../../errors/index.js'
 import { createLogger } from '../../infrastructure/drivers/logger.js'
+import { stampCustomerReference } from '../uploads/customerReference.js'
+import { checkUploadLimits, sendEndUserMetric } from './endUserQuota.js'
 
 const logger = createLogger('AccountsUseCases')
 
@@ -60,6 +64,7 @@ const updateAccount = async (
     maxPurchasedBytes?: number | null
     creditExpiryDays?: number | null
     monthlyFreeUploadBytes?: number
+    endUserDownloadMultiple?: number
     reason?: string
   } = {},
 ): Promise<
@@ -140,6 +145,8 @@ const updateAccount = async (
           : terms.creditExpiryDays,
       monthlyFreeUploadBytes:
         terms.monthlyFreeUploadBytes ?? account.monthlyFreeUploadBytes,
+      endUserDownloadMultiple:
+        terms.endUserDownloadMultiple ?? account.endUserDownloadMultiple,
     },
     executor.publicId,
     terms.reason,
@@ -369,9 +376,12 @@ const registerInteraction = async (
   size: bigint,
   cid?: string,
   customerReference: string | null = null,
+  // The upload this charges, which is then charged at most once.
+  uploadId: string | null = null,
 ): Promise<void> => {
   const account = await getOrCreateAccount(user)
   const creditType = type === InteractionType.Upload ? 'upload' : 'download'
+  customerReference = stampCustomerReference(user, customerReference)
 
   logger.debug(
     'Registering interaction (accountId=%s, type=%s, size=%d)',
@@ -389,6 +399,19 @@ const registerInteraction = async (
   try {
     await client.query('BEGIN')
 
+    if (
+      uploadId !== null &&
+      !(await uploadsRepository.markUploadCharged(uploadId, client))
+    ) {
+      logger.warn(
+        'Upload already charged, not charging it again (accountId=%s, uploadId=%s)',
+        account.id,
+        uploadId,
+      )
+      await client.query('ROLLBACK')
+      return
+    }
+
     // consumeUpTo locks the account's credit batches (purchased, and a
     // partner's free credits) until commit, which serialises concurrent
     // uploads against them.
@@ -399,6 +422,14 @@ const registerInteraction = async (
     // This month's free credits are issued on the same client first, so the
     // month's first upload can draw on them.
     if (type === InteractionType.Upload) {
+      // A partner account's uploads are charged one at a time, each against
+      // the account's limits as they are then: an end user's quota and the
+      // daily upload limit, checked again here as the size is final only now.
+      const current =
+        account.isPartner || isPartnerEndUser(user)
+          ? await accountsRepository.lockForUploads(account.id, client)
+          : account
+      await checkUploadLimits(user, current, size, client)
       await ensureMonthlyFreeCredits(account, client)
     }
     const consumed =
@@ -507,6 +538,13 @@ const registerInteraction = async (
     throw error
   } finally {
     client.release()
+  }
+
+  if (type === InteractionType.Upload && isPartnerEndUser(user)) {
+    sendEndUserMetric(account.organizationId, 'uploaded', {
+      count: 1,
+      bytes: size,
+    })
   }
 }
 

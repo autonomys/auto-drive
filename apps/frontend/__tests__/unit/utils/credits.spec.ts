@@ -1,4 +1,4 @@
-import { isMibOverCap, isPackageOverCap, daysUntilExpiry, sumExpiringUploadBytes, getBatchStatus, describeBatchKind, describeFreeCreditChange, isBatchRefundable, mibToBytes, normaliseMib, summarizePurchases, purchasedUploadBytesLeft } from '../../../src/utils/credits'
+import { isMibOverCap, isPackageOverCap, daysUntilExpiry, sumExpiringUploadBytes, getBatchStatus, describeBatchKind, describeFreeCreditChange, isBatchRefundable, mibToBytes, normaliseMib, summarizePurchases, purchasedUploadBytesLeft, showsCredits } from '../../../src/utils/credits'
 import { PaymentMethod } from '@auto-drive/models'
 
 // ---------------------------------------------------------------------------
@@ -511,7 +511,7 @@ describe('purchasedUploadBytesLeft', () => {
     ).toBe(4_000)
   })
 
-  // Without the buyCredits flag the summary route refuses.
+  // Before the summary loads.
   it('derives a partner\'s purchased bytes from its account without a summary', () => {
     expect(purchasedUploadBytesLeft(null, partner)).toBe(5_000)
   })
@@ -521,5 +521,30 @@ describe('purchasedUploadBytesLeft', () => {
       purchasedUploadBytesLeft(null, { ...partner, isPartner: false }),
     ).toBe(0)
     expect(purchasedUploadBytesLeft(null, null)).toBe(0)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// showsCredits
+// ---------------------------------------------------------------------------
+
+describe('showsCredits', () => {
+  const regular = { isPartner: false }
+
+  it('shows credits to anyone who can buy them', () => {
+    expect(showsCredits(true, regular, null)).toBe(true)
+  })
+
+  it('shows a partner its credits without buying', () => {
+    expect(showsCredits(false, { isPartner: true }, { batchCount: 0 })).toBe(true)
+  })
+
+  it('shows purchased credits held while buying is off', () => {
+    expect(showsCredits(false, regular, { batchCount: 1 })).toBe(true)
+  })
+
+  it('hides credits from anyone else', () => {
+    expect(showsCredits(false, regular, { batchCount: 0 })).toBe(false)
+    expect(showsCredits(false, null, null)).toBe(false)
   })
 })

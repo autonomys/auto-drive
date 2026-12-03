@@ -200,13 +200,12 @@ const byApiKey = async (
   )
 }
 
-// Uploads only: a download is not made for a customer reference.
+// Only a partner end user's downloads carry a customer reference: their own.
 const byCustomerReference = (
   groups: InteractionGroup[],
 ): UsageByCustomerReference[] => {
   const buckets = new Map<string | null, InteractionGroup[]>()
   for (const group of groups) {
-    if (group.type !== 'upload') continue
     const key = group.customerReference
     const bucket = buckets.get(key)
     if (bucket) bucket.push(group)
@@ -214,16 +213,22 @@ const byCustomerReference = (
   }
 
   const rows = [...buckets].map(
-    ([customerReference, bucket]): UsageByCustomerReference => ({
-      customerReference,
-      uploadCount: bucket.reduce((total, g) => total + g.count, 0),
-      uploadBytes: sum(bucket.map((g) => g.bytes)),
-      ...splitUploads(bucket),
-      ai3Value: sum(bucket.map((g) => g.value)),
-    }),
+    ([customerReference, bucket]): UsageByCustomerReference => {
+      const uploads = bucket.filter((g) => g.type === 'upload')
+      const downloads = bucket.filter((g) => g.type === 'download')
+      return {
+        customerReference,
+        uploadCount: uploads.reduce((total, g) => total + g.count, 0),
+        uploadBytes: sum(uploads.map((g) => g.bytes)),
+        ...splitUploads(uploads),
+        ai3Value: sum(uploads.map((g) => g.value)),
+        downloadCount: downloads.reduce((total, g) => total + g.count, 0),
+        downloadBytes: sum(downloads.map((g) => g.bytes)),
+      }
+    },
   )
 
-  // References first, most upload bytes first; uploads without one last.
+  // References first, most upload bytes first; usage without one last.
   return rows.sort(
     (a, b) =>
       Number(a.customerReference === null) -
@@ -677,6 +682,8 @@ const usageReportCsv = (report: UsageReport, table: UsageReportTable) => {
           'purchased_upload_bytes',
           'free_credit_upload_bytes',
           'ai3_value',
+          'download_count',
+          'download_bytes',
         ],
         report.customerReferences.map((row) => [
           row.customerReference,
@@ -685,6 +692,8 @@ const usageReportCsv = (report: UsageReport, table: UsageReportTable) => {
           row.purchasedBytes,
           row.freeCreditBytes,
           ai3(row.ai3Value),
+          row.downloadCount,
+          row.downloadBytes,
         ]),
       )
     case 'purchases':

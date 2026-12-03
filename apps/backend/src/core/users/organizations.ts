@@ -21,6 +21,7 @@ import {
   UserRole,
   UserWithOrganization,
   deriveUserPublicId,
+  isPartnerEndUser,
 } from '@auto-drive/models'
 import { accountsRepository } from '../../infrastructure/repositories/users/accounts.js'
 import { intentsRepository } from '../../infrastructure/repositories/users/intents.js'
@@ -61,7 +62,7 @@ const requireAdmin = (executor: User): Result<void, ForbiddenError> =>
     ? ok()
     : err(new ForbiddenError('User does not have admin privileges'))
 
-const getPartnerAccount = async (
+export const getPartnerAccount = async (
   organizationId: string,
 ): Promise<Result<Account, NotFoundError>> => {
   const account = await accountsRepository.getByOrganizationId(organizationId)
@@ -433,6 +434,16 @@ const inviteMember = async (
   if (!user?.organizationId || user.oauthProvider === SERVICE_USER_PROVIDER) {
     return err(new NotFoundError(`User ${publicId} not found`))
   }
+  // In the organization but not among its members: a partner end user, who
+  // can't become a member.
+  if (user.organizationId === organizationId) {
+    return err(new ConflictError('User is already in this organization'))
+  }
+  // Another partner's end user can't become a member either, and this
+  // organization isn't told they exist.
+  if (isPartnerEndUser(user)) {
+    return err(new NotFoundError(`User ${publicId} not found`))
+  }
   const pending =
     await organizationInvitationsRepository.countPendingByOrganization(
       organizationId,
@@ -727,6 +738,11 @@ const getOverview = async (
       maxPurchasedBytes: terms.maxBytes.toString(),
       creditExpiryDays: terms.expiryDays,
     },
+    maxEndUserQuotaBytes: account.maxEndUserQuotaBytes.toString(),
+    defaultEndUserQuotaBytes:
+      account.defaultEndUserQuotaBytes?.toString() ?? null,
+    dailyUploadLimitBytes: account.dailyUploadLimitBytes?.toString() ?? null,
+    dailyUploadLimitOff: account.dailyUploadLimitOff,
   })
 }
 
@@ -865,6 +881,7 @@ const createApiKey = async (
     logger.info('Organization API key created', {
       organizationId,
       apiKeyId: created.value.id,
+      scopes: created.value.scopes,
       by: executor.publicId,
     })
   }
