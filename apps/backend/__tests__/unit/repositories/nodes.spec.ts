@@ -519,39 +519,41 @@ describe('Nodes Repository', () => {
     expect(result?.encoded_node).toBe('data-that-should-be-retained')
   })
 
-  it('should get uploaded nodes by root CID', async () => {
-    const rootCid = 'test-root-cid-uploaded'
-    const nodes: Node[] = [
-      {
-        cid: 'test-cid-uploaded-1',
-        root_cid: rootCid,
-        head_cid: 'test-head-cid-uploaded',
-        type: 'file',
-        encoded_node: 'test-encoded-node-uploaded-1',
-        piece_index: null,
-        piece_offset: null,
-        block_published_on: 12345,
-        tx_published_on: 'tx-hash-1',
-      },
-      {
-        cid: 'test-cid-uploaded-2',
-        root_cid: rootCid,
-        head_cid: 'test-head-cid-uploaded',
-        type: 'file',
-        encoded_node: 'test-encoded-node-uploaded-2',
-        piece_index: null,
-        piece_offset: null,
-        block_published_on: null,
-        tx_published_on: null,
-      },
-    ]
+  it('should get the published block range by root CID', async () => {
+    const rootCid = 'test-root-cid-published-range'
+    const node = (cid: string, blockPublishedOn: number | null): Node => ({
+      cid,
+      root_cid: rootCid,
+      head_cid: 'test-head-cid-published-range',
+      type: 'file',
+      encoded_node: `encoded-${cid}`,
+      piece_index: null,
+      piece_offset: null,
+      block_published_on: blockPublishedOn,
+      tx_published_on: blockPublishedOn === null ? null : 'tx-hash',
+    })
 
-    await nodesRepository.saveNodes(nodes)
+    await nodesRepository.saveNodes([
+      node('test-cid-published-range-1', 12345),
+      node('test-cid-published-range-2', 12000),
+      node('test-cid-published-range-3', null),
+    ])
 
-    const results = await nodesRepository.getUploadedNodesByRootCid(rootCid)
+    const count = await nodesRepository.getNodeCount({ rootCid })
 
-    expect(results.length).toBe(1)
-    expect(results[0].cid).toBe(nodes[0].cid)
+    expect(count.publishedCount).toBe(2)
+    expect(count.minPublishedBlock).toBe(12000)
+    expect(count.maxPublishedBlock).toBe(12345)
+  })
+
+  it('should report no published block range when nothing is published', async () => {
+    const count = await nodesRepository.getNodeCount({
+      rootCid: 'test-root-cid-with-no-nodes',
+    })
+
+    expect(count.totalCount).toBe(0)
+    expect(count.minPublishedBlock).toBeNull()
+    expect(count.maxPublishedBlock).toBeNull()
   })
 
   it('should get last archived piece node', async () => {
