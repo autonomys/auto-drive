@@ -182,13 +182,12 @@ describe('user content served from the shared origin', () => {
     expect(response.headers.get('content-security-policy')).toBeNull()
   })
 
-  it('sandboxes a type that only starts like a PDF', async () => {
-    const cid = await uploadFile(
-      user,
-      'doc.html',
-      page,
-      'application/pdf,text/html',
-    )
+  it.each([
+    'application/pdf,text/html',
+    'application/pdf;foo=bar,text/html',
+    'application/pdf; x="a,b",text/html',
+  ])('sandboxes a type that only starts like a PDF: %s', async (mimeType) => {
+    const cid = await uploadFile(user, 'doc.html', page, mimeType)
 
     const response = await fetch(`${BASE}/downloads/${cid}`, {
       headers: navigation,

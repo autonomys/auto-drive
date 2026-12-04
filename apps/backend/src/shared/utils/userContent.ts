@@ -21,6 +21,12 @@ export const FRAMED_USER_CONTENT_CSP = 'sandbox allow-scripts'
 const contentTypeEssence = (value: unknown) =>
   typeof value === 'string' ? value.split(';')[0].trim().toLowerCase() : ''
 
+// Matched against the whole header rather than its essence, because browsers
+// read a comma-separated Content-Type as a list and use its last entry.
+const isSandboxExempt = (value: unknown) =>
+  typeof value === 'string' &&
+  SANDBOX_EXEMPT_CONTENT_TYPES.has(value.trim().toLowerCase())
+
 const isFrameRequest = (req: Request) => {
   const dest = req.headers['sec-fetch-dest']
   return typeof dest === 'string' && FRAME_DESTINATIONS.has(dest.toLowerCase())
@@ -39,8 +45,9 @@ const inlineDisposition = (res: Response) => {
 }
 
 export const applyUserContentHeaders = (req: Request, res: Response) => {
-  const essence = contentTypeEssence(res.getHeader('Content-Type'))
-  if (SANDBOX_EXEMPT_CONTENT_TYPES.has(essence)) return
+  const contentType = res.getHeader('Content-Type')
+  if (isSandboxExempt(contentType)) return
+  const essence = contentTypeEssence(contentType)
   res.vary('Sec-Fetch-Dest')
   res.vary('Service-Worker')
 
