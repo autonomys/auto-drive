@@ -1,3 +1,5 @@
+import { createHash } from 'crypto'
+import { LRUCache } from 'lru-cache'
 import { config } from '../../../config.js'
 import {
   ApiKey,
@@ -11,6 +13,8 @@ import {
   OrganizationRole,
   OrganizationSummary,
   OrganizationWithMembers,
+  PartnerEndUser,
+  PartnerOrigin,
   UserWithOrganization,
 } from '@auto-drive/models'
 import { err, ok, Result } from 'neverthrow'
@@ -18,6 +22,7 @@ import {
   BadRequestError,
   ConflictError,
   NotFoundError,
+  ServiceUnavailableError,
 } from '../../../errors/index.js'
 
 /**
@@ -91,7 +96,47 @@ export const classifyAuthFailure = (error: unknown): AuthFailureKind =>
     ? 'rejected'
     : 'unavailable'
 
+/**
+ * The users behind session tokens, for 60 seconds. An upload arrives as 1 MiB
+ * chunks, one request each, and without this every chunk waits on the auth
+ * service.
+ *
+ * API keys aren't cached, so revoking one applies from the next request. For a
+ * session, signing out or a change made outside this process, such as a
+ * partner removing an end user or changing their quota, applies within 60
+ * seconds. Membership changes made through this process apply at once.
+ */
+const sessionCache = new LRUCache<string, UserWithOrganization>({
+  max: 10_000,
+  ttl: 60_000,
+})
+
+/** Drops a user's cached sessions after a change to their membership. */
+const forgetSessions = (publicId: string) => {
+  const keys = [...sessionCache.entries()]
+    .filter(([, user]) => user.publicId === publicId)
+    .map(([key]) => key)
+  keys.forEach((key) => sessionCache.delete(key))
+}
+
 const getUserFromAccessToken = async (
+  provider: string,
+  accessToken: string,
+): Promise<UserWithOrganization> => {
+  if (provider === 'apikey') return lookUpUser(provider, accessToken)
+
+  const key = `${provider}:${createHash('sha256').update(accessToken).digest('hex')}`
+  const cached = sessionCache.get(key)
+  if (cached) return cached
+
+  const user = await lookUpUser(provider, accessToken)
+  // Users who haven't accepted the Terms do so with the auth service directly,
+  // which this process wouldn't hear about.
+  if (user.onboarded) sessionCache.set(key, user)
+  return user
+}
+
+const lookUpUser = async (
   provider: string,
   accessToken: string,
 ): Promise<UserWithOrganization> => {
@@ -330,11 +375,13 @@ export type OrganizationRequestError =
   | BadRequestError
   | NotFoundError
   | ConflictError
+  | ServiceUnavailableError
 
 /**
  * A call to the auth service's organization endpoints. Those answer 400, 404
- * and 409 with a message meant for the admin, which is passed on; any other
- * failure is the auth service's and throws.
+ * and 409 with a message meant for the admin, and 503 when a change kept
+ * conflicting with concurrent ones and can be sent again; these are passed on.
+ * Any other failure is the auth service's and throws.
  */
 const organizationRequest = async <T>(
   path: string,
@@ -365,6 +412,8 @@ const organizationRequest = async <T>(
       return err(new NotFoundError(errorMessage))
     case 409:
       return err(new ConflictError(errorMessage))
+    case 503:
+      return err(new ServiceUnavailableError(errorMessage))
     default:
       throw new Error(
         `Auth organization request failed (${response.status}): ${errorMessage}`,
@@ -399,7 +448,7 @@ const addOrganizationMember = (
   organizationRequest<void>(`/${encodeURIComponent(organizationId)}/members`, {
     method: 'POST',
     body: { ...member, actor },
-  })
+  }).finally(() => forgetSessions(member.publicId))
 
 const changeOrganizationMemberRole = (
   organizationId: string,
@@ -410,7 +459,7 @@ const changeOrganizationMemberRole = (
   organizationRequest<void>(
     `/${encodeURIComponent(organizationId)}/members/${encodeURIComponent(publicId)}`,
     { method: 'PUT', body: { role, actor } },
-  )
+  ).finally(() => forgetSessions(publicId))
 
 const removeOrganizationMember = (
   organizationId: string,
@@ -420,6 +469,87 @@ const removeOrganizationMember = (
   organizationRequest<{ organizationId: string }>(
     `/${encodeURIComponent(organizationId)}/members/${encodeURIComponent(publicId)}`,
     { method: 'DELETE', body: { actor } },
+  ).finally(() => forgetSessions(publicId))
+
+export type PartnerEndUserEnrollment = {
+  address: string
+  customerReference: string
+  uploadQuotaBytes: number | null
+}
+
+// Enrolls them in one transaction, at most maxEndUsers end users that are not
+// removed in all, and returns them in request order.
+// `actor` is who made the change; `actorApiKeyId` the organisation API key
+// they made it with, if any.
+const enrollOrganizationEndUsers = (
+  organizationId: string,
+  endUsers: PartnerEndUserEnrollment[],
+  maxEndUsers: number,
+  actor: string,
+  actorApiKeyId: string | null,
+) =>
+  organizationRequest<PartnerEndUser[]>(
+    `/${encodeURIComponent(organizationId)}/end-users`,
+    {
+      method: 'POST',
+      body: { endUsers, maxEndUsers, actor, actorApiKeyId },
+    },
+  )
+
+const listOrganizationEndUsers = (
+  organizationId: string,
+  { limit, offset }: { limit: number; offset: number },
+) =>
+  organizationRequest<{ endUsers: PartnerEndUser[]; totalCount: number }>(
+    `/${encodeURIComponent(organizationId)}/end-users?limit=${limit}&offset=${offset}`,
+  )
+
+// Succeeds for an end user already removed.
+const removeOrganizationEndUser = (
+  organizationId: string,
+  address: string,
+  actor: string,
+  actorApiKeyId: string | null,
+) =>
+  organizationRequest<void>(
+    `/${encodeURIComponent(organizationId)}/end-users/${encodeURIComponent(address)}`,
+    { method: 'DELETE', body: { actor, actorApiKeyId } },
+  )
+
+// Sets an active end user's quota, null to follow the account's default.
+const setOrganizationEndUserQuota = (
+  organizationId: string,
+  address: string,
+  uploadQuotaBytes: number | null,
+  actor: string,
+  actorApiKeyId: string | null,
+) =>
+  organizationRequest<PartnerEndUser>(
+    `/${encodeURIComponent(organizationId)}/end-users/${encodeURIComponent(address)}`,
+    { method: 'PATCH', body: { uploadQuotaBytes, actor, actorApiKeyId } },
+  )
+
+const listPartnerOrigins = (organizationId: string) =>
+  organizationRequest<PartnerOrigin[]>(
+    `/${encodeURIComponent(organizationId)}/partner-origins`,
+  )
+
+const addPartnerOrigin = (
+  organizationId: string,
+  origin: string,
+  actor: string,
+) =>
+  organizationRequest<PartnerOrigin>(
+    `/${encodeURIComponent(organizationId)}/partner-origins`,
+    { method: 'POST', body: { origin, actor } },
+  )
+
+// Refused while the organisation has end users, who sign in only through its
+// origins.
+const removePartnerOrigin = (organizationId: string, origin: string) =>
+  organizationRequest<void>(
+    `/${encodeURIComponent(organizationId)}/partner-origins?${new URLSearchParams({ origin })}`,
+    { method: 'DELETE' },
   )
 
 const getOrganizationApiKeys = (organizationId: string) =>
@@ -454,6 +584,13 @@ export const AuthManager = {
   addOrganizationMember,
   changeOrganizationMemberRole,
   removeOrganizationMember,
+  enrollOrganizationEndUsers,
+  listOrganizationEndUsers,
+  removeOrganizationEndUser,
+  setOrganizationEndUserQuota,
+  listPartnerOrigins,
+  addPartnerOrigin,
+  removePartnerOrigin,
   getUserFromAccessToken,
   getUserFromPublicId,
   getUsersFromPublicIds,

@@ -45,6 +45,11 @@ const accountFor = (organizationId: string, isPartner: boolean): Account => ({
   maxPurchasedBytes: null,
   creditExpiryDays: null,
   monthlyFreeUploadBytes: 0,
+  maxEndUserQuotaBytes: 0,
+  defaultEndUserQuotaBytes: null,
+  dailyUploadLimitBytes: null,
+  dailyUploadLimitOff: false,
+  endUserDownloadMultiple: 3,
 })
 
 const remaining = (uploadBytesRemaining: bigint) =>

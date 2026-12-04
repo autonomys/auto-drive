@@ -200,14 +200,20 @@ describe('USDC payment routes (integration)', () => {
   // ── the mounting this feature argues for ──────────────────────────────────
 
   it('serves the kill switch while buying is switched off', async () => {
-    // /intents and /credits sit behind featureFlagMiddleware('buyCredits'),
-    // which 404s the whole route when the flag is off. /payments deliberately
+    // /intents sits behind featureFlagMiddleware('buyCredits'), which 404s the
+    // whole route when the flag is off. /payments deliberately
     // does not: hiding the kill switch behind the flag that gates buying would
     // make it unreachable in exactly the incident that needs it.
     expect((await post('/intents', admin)).status).toBe(404)
 
     expect((await get('/payments/usdc/status', admin)).status).toBe(200)
     expect((await post('/payments/usdc/disable', admin)).status).toBe(200)
+  })
+
+  it('serves credits while buying is switched off', async () => {
+    expect((await get('/credits/summary', buyer)).status).toBe(200)
+    expect((await get('/credits/economics', admin)).status).toBe(200)
+    expect((await get('/credits/economics', buyer)).status).toBe(403)
   })
 
   // ── the target, which every buyer reads ───────────────────────────────────

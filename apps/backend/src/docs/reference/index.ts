@@ -4,6 +4,7 @@ import { objects } from './objects.js'
 import { accounts } from './accounts.js'
 import { uploads } from './uploads.js'
 import { intents } from './intents.js'
+import { organizations } from './organizations.js'
 
 export const swagger = {
   openapi: '3.0.0',
@@ -31,6 +32,44 @@ X-Auth-Provider: apikey
 \`\`\`
 
 API keys should be kept secure and not shared with unauthorized parties.
+
+## API key scopes
+
+An organization API key can be limited to scopes when it is created (\`POST /organizations/{organizationId}/api-keys\`). A key with scopes can be used only on the routes of its scopes; every other route that needs authentication answers it with 403. A key without scopes, and every personal key, has full access.
+
+| Scope | Routes |
+| --- | --- |
+| \`files\` | \`/uploads\`, \`/objects\`, \`/downloads\` and \`/s3\`: everything the Auto Drive SDK needs to upload, download and list files |
+| \`usage\` | \`GET /accounts/@me\` (the account's ID and figures), \`GET /accounts/{accountId}/usage-report\` and \`GET /accounts/{accountId}/usage-report/interactions\` |
+| \`end_user_enrollment\` | \`POST\` and \`GET /organizations/{organizationId}/end-users\` and \`PATCH /organizations/{organizationId}/end-users/{address}\`: enroll and list the organization's end users and change their quotas |
+| \`end_user_removal\` | \`GET /organizations/{organizationId}/end-users\` and \`DELETE /organizations/{organizationId}/end-users/{address}\`: list and remove them. Keep it off the key your backend uses day to day, so a leak of that key can't remove anyone. |
+
+## Partner end users
+
+A partner end user's session can be used only on the routes below. Every other route that needs authentication answers it with 403, and public routes answer it as an anonymous caller. The S3 API takes only API keys, which end users can't create.
+
+| Routes | Removed end users |
+| --- | --- |
+| \`/uploads\` | No |
+| \`GET /objects/roots\` (always the end user's own objects, whatever \`scope\` asks for), \`GET /objects/roots/deleted\`, \`GET /objects/{cid}\`, \`GET /objects/{cid}/summary\`, \`POST /objects/{cid}/delete\` and \`POST /objects/{cid}/restore\` | Yes |
+| \`GET /downloads/{cid}\` and the async downloads under \`/downloads/async\` | Yes |
+
+Each acts only on what the end user owns: an upload they created, or an object they have an ownership row for (their own, shared with them or in their trash), directly or through a root object that contains it. Anything else answers 403, except \`GET /objects/{cid}\` and its summary, which answer as for an anonymous caller.
+
+Every upload an end user makes is recorded under the customer reference they were enrolled with, whatever \`X-Customer-Reference\` says, so the usage report shows one row per person. Each end user has a total upload quota with no time frame, counting every upload recorded under their customer reference: your key's and your members' uploads with that \`X-Customer-Reference\` too, and any made before they were enrolled. Their quota is their own if you set one, otherwise the organization's per-person default, otherwise its per-person maximum, and never more than that maximum. Your key can raise or lower one person's quota up to the maximum (\`PATCH /organizations/{organizationId}/end-users/{address}\`), so set the default below the maximum to leave room for people who need more. Removing a file doesn't give quota back. An upload that would pass the quota answers 402 with the quota in the message: a new upload once nothing is left, and completing one that is too large.
+
+An end user's downloads of the files they uploaded are free: they don't use your account's download allowance, and the usage report shows them under the person's customer reference. Each person may download them, in a rolling 24 hours, up to your account's \`endUserDownloadMultiple\` (in \`GET /accounts/@me\`, 3 unless agreed otherwise) times the bytes counted against their upload quota, which covers a full restore and retries. A download past that answers 429 until earlier downloads leave the 24 hours, and \`Retry-After\` gives the seconds until then, as does the body's \`retryAfterSeconds\`, which a browser can read cross-origin. Files shared with them are charged to your download allowance, as for anyone.
+
+Your organization's admins also set a daily upload limit, signed in (\`PUT /organizations/{organizationId}/daily-upload-limit\`): the most your account may upload in a rolling 24 hours, counting every upload charged to it. An upload that would pass it answers 402: a new upload once nothing is left, and completing one that is too large. A limit of 0 pauses every upload until it is raised. No end user can upload until it is set or switched off, and switching it off takes an explicit acknowledgement.
+
+### Before your end users can upload
+
+Your organization's admins make these settings, signed in. No API key can make them, so a leaked key can't raise them. Until the first and third are done, every end-user upload answers 402 with a message that names what is still missing.
+
+1. The per-person maximum (\`PUT /organizations/{organizationId}/max-end-user-quota\`): the most any one end user may upload in total. It is 0 until set.
+2. Optionally, the per-person default (\`PUT /organizations/{organizationId}/default-end-user-quota\`): the quota of everyone you enroll without one, at most the maximum. Without it, they get the maximum. Set it before raising the maximum, or everyone without a quota of their own gets the new maximum.
+3. The daily upload limit (\`PUT /organizations/{organizationId}/daily-upload-limit\`), at several times your usual daily volume, or switch it off with the acknowledgement.
+4. An organization API key for your backend with the \`end_user_enrollment\` scope, to enroll end users and change their quotas.
 
 ## Purchasing Storage Credits (Pay with AI3)
 
@@ -73,6 +112,7 @@ The Auto-Drive Download Gateway is a service that allows you to download files f
     ...objects.paths,
     ...downloads.paths,
     ...intents.paths,
+    ...organizations.paths,
   },
   security: [
     {
@@ -88,6 +128,7 @@ The Auto-Drive Download Gateway is a service that allows you to download files f
       ...accounts.components.schemas,
       ...downloads.components.schemas,
       ...intents.components.schemas,
+      ...organizations.components.schemas,
     },
     securitySchemes: {
       apiKey: {

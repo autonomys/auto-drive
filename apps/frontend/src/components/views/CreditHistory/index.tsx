@@ -3,12 +3,13 @@
 import { useQuery } from '@tanstack/react-query';
 import { useNetwork } from '../../../contexts/network';
 import { useUserStore } from '../../../globalStates/user';
-import { formatBytes } from '../../../utils/number';
+import { formatStorageSize } from '../../../utils/number';
 import { formatDate } from '../../../utils/time';
 import {
   daysUntilExpiry,
   describeBatchKind,
   getBatchStatus,
+  showsCredits,
   STATUS_CLASSES,
   STATUS_LABEL,
 } from '../../../utils/credits';
@@ -37,7 +38,8 @@ const ConsumptionBar = ({ batch }: { batch: ExpiringCreditBatch }) => {
         />
       </div>
       <p className='text-xs text-muted-foreground'>
-        {formatBytes(consumed, 1)} used of {formatBytes(original, 1)} ({pct}%)
+        {formatStorageSize(consumed, 1)} used of{' '}
+        {formatStorageSize(original, 1)} ({pct}%)
       </p>
     </div>
   );
@@ -78,7 +80,7 @@ const BatchCard = ({ batch }: { batch: ExpiringCreditBatch }) => {
 
         <div className='shrink-0 text-right text-sm'>
           <p className='font-medium text-foreground'>
-            {formatBytes(Number(BigInt(batch.uploadBytesRemaining)), 1)}{' '}
+            {formatStorageSize(Number(BigInt(batch.uploadBytesRemaining)), 1)}{' '}
             remaining
           </p>
         </div>
@@ -136,7 +138,7 @@ const BuyMoreCta = ({ purchaseHref }: { purchaseHref: string }) => (
 
 export const CreditHistoryView = () => {
   const { api, network } = useNetwork();
-  const { account, features } = useUserStore();
+  const { user, account, features, creditSummary } = useUserStore();
 
   // Guard on `account` so we never fire API calls for logged-out users (the
   // store persists `features` to localStorage and `clearUser` may not have
@@ -146,11 +148,19 @@ export const CreditHistoryView = () => {
   const purchaseHref = `/${network.id}/drive/purchase`;
 
   const { data: batches = [], isLoading } = useQuery({
-    queryKey: ['creditBatches'],
+    // Keyed by user: the query cache is kept in localStorage, and a session
+    // that ends without signing out leaves its batches there for whoever
+    // signs in next.
+    queryKey: ['creditBatches', user?.publicId],
     queryFn: () => api.getCreditBatches(),
-    enabled: hasBuyCreditsFeature,
+    enabled: account !== null,
     staleTime: 30_000,
   });
+
+  // Anyone signed in can read their credits, so show whatever the account has.
+  const canSeeHistory =
+    showsCredits(hasBuyCreditsFeature, account, creditSummary) ||
+    batches.length > 0;
 
   const purchasedBatches = batches.filter(
     (b: ExpiringCreditBatch) => b.kind === 'purchase',
@@ -173,7 +183,7 @@ export const CreditHistoryView = () => {
     return activeBatches.length === 0;
   }, [batches, hasBuyCreditsFeature, isLoading]);
 
-  if (!hasBuyCreditsFeature) {
+  if (!canSeeHistory && !isLoading) {
     return (
       <div className='flex flex-col gap-4'>
         <h1 className='text-2xl font-semibold text-foreground'>

@@ -7,6 +7,8 @@ import { History, Loader, Users } from 'lucide-react';
 import { Button } from '@auto-drive/ui';
 import {
   AdminAccountDetails,
+  EndUserChange,
+  MEMBER_ROLES,
   OrganizationMembershipChange,
   OrganizationRole,
   OrganizationWithMembers,
@@ -31,12 +33,19 @@ import { PendingInvitations } from '@/components/views/Organization/PendingInvit
 const ROLE_LABEL: Record<OrganizationRole, string> = {
   [OrganizationRole.Admin]: 'Organization admin',
   [OrganizationRole.Member]: 'Member',
+  [OrganizationRole.PartnerEndUser]: 'Partner end user',
 };
 
 const describeChange = (
   change: OrganizationMembershipChange,
   organizationId: string,
 ): string => {
+  if (change.endUserChange === EndUserChange.QuotaChanged) {
+    return 'Upload quota changed';
+  }
+  if (change.endUserChange === EndUserChange.AccountClosed) {
+    return 'Closed their account';
+  }
   if (change.fromOrganizationId === change.toOrganizationId) {
     return `Role changed to ${change.role ? ROLE_LABEL[change.role] : '—'}`;
   }
@@ -173,7 +182,7 @@ export const PartnerMembers = ({
             onChange={(e) => setRole(e.target.value as OrganizationRole)}
             className='rounded-md border border-gray-300 bg-background px-3 py-2 text-sm'
           >
-            {Object.values(OrganizationRole).map((r) => (
+            {MEMBER_ROLES.map((r) => (
               <option key={r} value={r}>
                 {ROLE_LABEL[r]}
               </option>
@@ -220,7 +229,7 @@ export const PartnerMembers = ({
                     }
                     className='rounded-md border border-gray-300 bg-background px-2 py-1 text-sm'
                   >
-                    {Object.values(OrganizationRole).map((r) => (
+                    {MEMBER_ROLES.map((r) => (
                       <option key={r} value={r}>
                         {ROLE_LABEL[r]}
                       </option>

@@ -92,6 +92,32 @@ export const downloads = {
           '404': {
             description: 'Metadata not found',
           },
+          '429': {
+            description:
+              'A partner end user\'s download that would pass their download ceiling in 24 hours',
+            headers: {
+              'Retry-After': {
+                description:
+                  'Seconds until earlier downloads have left the 24 hours to make room for this one. Absent when the ceiling is smaller than the download.',
+                schema: { type: 'integer' },
+              },
+            },
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    error: { type: 'string' },
+                    retryAfterSeconds: {
+                      type: 'integer',
+                      description:
+                        'The same as Retry-After, which browsers can\'t read cross-origin. Absent when Retry-After is.',
+                    },
+                  },
+                },
+              },
+            },
+          },
           '500': {
             description: 'Failed to retrieve data',
           },

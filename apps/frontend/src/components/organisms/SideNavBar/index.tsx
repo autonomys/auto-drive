@@ -32,7 +32,7 @@ import { AskForCreditsButton } from '../../atoms/AskForCredits';
 import { BuyMoreCreditsButton } from '../../atoms/BuyMoreCreditsButton';
 import { useSearchParams } from 'next/navigation';
 import { CALLBACK_URL_PARAM, sanitizeCallbackUrl } from '@/utils/callbackUrl';
-import { purchasedUploadBytesLeft } from '@/utils/credits';
+import { purchasedUploadBytesLeft, showsCredits } from '@/utils/credits';
 
 dayjs.extend(utc);
 
@@ -96,8 +96,7 @@ export const SideNavbar = ({ networkId }: SideNavbarProps) => {
   const hasBuyCreditsFeature = features.buyCredits && isLoggedIn;
 
   // Separates free from purchased bytes even when the buy-credits UI is
-  // hidden. Without the flag there is no credit summary, and only a partner's
-  // purchased bytes can be told apart.
+  // hidden.
   const purchasedBytesRemaining = useMemo(
     () => purchasedUploadBytesLeft(creditSummary, account),
     [creditSummary, account],
@@ -125,16 +124,18 @@ export const SideNavbar = ({ networkId }: SideNavbarProps) => {
     purchasedBytesRemaining -
     freeCreditBytesRemaining;
 
-  // A partner's credits are its only way to upload, so they show whether or
-  // not this member can buy more.
-  const showPurchasedCredits = hasBuyCreditsFeature || !!account?.isPartner;
+  const showPurchasedCredits = showsCredits(
+    hasBuyCreditsFeature,
+    account,
+    creditSummary,
+  );
 
   const nextExpiryDate = useMemo(() => {
     if (!showPurchasedCredits || !creditSummary?.nextExpiryDate) return null;
     return new Date(creditSummary.nextExpiryDate);
   }, [showPurchasedCredits, creditSummary]);
 
-  const creditHistoryHref = hasBuyCreditsFeature
+  const creditHistoryHref = showPurchasedCredits
     ? ROUTES.credits(networkId)
     : undefined;
 

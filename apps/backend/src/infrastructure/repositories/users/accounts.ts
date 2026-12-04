@@ -1,5 +1,5 @@
 import pg from 'pg'
-import { getDatabase } from '../../drivers/pg.js'
+import { Executor, getDatabase } from '../../drivers/pg.js'
 import { purchasedCreditsRepository } from './purchasedCredits.js'
 import {
   AccountModel,
@@ -19,6 +19,11 @@ type DBAccount = {
   max_purchased_bytes: string | null
   credit_expiry_days: number | null
   monthly_free_upload_bytes: string
+  max_end_user_quota_bytes: string
+  default_end_user_quota_bytes: string | null
+  daily_upload_limit_bytes: string | null
+  daily_upload_limit_off: boolean
+  end_user_download_multiple: number
 }
 
 type DBAccountTermsChange = {
@@ -41,6 +46,7 @@ export type AccountTerms = {
   maxPurchasedBytes: number | null
   creditExpiryDays: number | null
   monthlyFreeUploadBytes: number
+  endUserDownloadMultiple: number
 }
 
 type DBAccountWithTotalSize = DBAccount & {
@@ -59,6 +65,17 @@ const mapRows = (rows: DBAccount[]): Account[] => {
       row.max_purchased_bytes === null ? null : Number(row.max_purchased_bytes),
     creditExpiryDays: row.credit_expiry_days,
     monthlyFreeUploadBytes: Number(row.monthly_free_upload_bytes),
+    maxEndUserQuotaBytes: Number(row.max_end_user_quota_bytes),
+    defaultEndUserQuotaBytes:
+      row.default_end_user_quota_bytes === null
+        ? null
+        : Number(row.default_end_user_quota_bytes),
+    dailyUploadLimitBytes:
+      row.daily_upload_limit_bytes === null
+        ? null
+        : Number(row.daily_upload_limit_bytes),
+    dailyUploadLimitOff: row.daily_upload_limit_off,
+    endUserDownloadMultiple: row.end_user_download_multiple,
   }))
 }
 
@@ -76,6 +93,17 @@ const mapRowsWithSize = (
       row.max_purchased_bytes === null ? null : Number(row.max_purchased_bytes),
     creditExpiryDays: row.credit_expiry_days,
     monthlyFreeUploadBytes: Number(row.monthly_free_upload_bytes),
+    maxEndUserQuotaBytes: Number(row.max_end_user_quota_bytes),
+    defaultEndUserQuotaBytes:
+      row.default_end_user_quota_bytes === null
+        ? null
+        : Number(row.default_end_user_quota_bytes),
+    dailyUploadLimitBytes:
+      row.daily_upload_limit_bytes === null
+        ? null
+        : Number(row.daily_upload_limit_bytes),
+    dailyUploadLimitOff: row.daily_upload_limit_off,
+    endUserDownloadMultiple: row.end_user_download_multiple,
     totalSize: Number(row.total_size),
   }))
 }
@@ -91,13 +119,38 @@ const getByOrganizationId = async (
   return mapRows(result.rows)[0] || null
 }
 
-const getById = async (id: string): Promise<Account | null> => {
-  const db = await getDatabase()
+const getById = async (
+  id: string,
+  executor?: Executor,
+): Promise<Account | null> => {
+  const db = executor ?? (await getDatabase())
   const result = await db.query<DBAccount>(
     'SELECT * FROM accounts WHERE id = $1',
     [id],
   )
   return mapRows(result.rows)[0] || null
+}
+
+/**
+ * Makes the account's uploads wait for one another until `client`'s
+ * transaction ends, and returns the account as it is once they do, so each
+ * upload is checked against the limits of that moment and the uploads before
+ * it. An advisory lock, as the account row's locks belong to changes to it.
+ */
+const lockForUploads = async (
+  id: string,
+  client: Executor,
+): Promise<Account> => {
+  await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+    `account-uploads:${id}`,
+  ])
+  const result = await client.query<DBAccount>(
+    'SELECT * FROM accounts WHERE id = $1',
+    [id],
+  )
+  const account = mapRows(result.rows)[0]
+  if (!account) throw new Error(`Account ${id} not found`)
+  return account
 }
 
 const insertTermsChange = (
@@ -201,7 +254,7 @@ const updateAccount = async (
 
     const after = (
       await client.query<DBAccount>(
-        'UPDATE accounts SET "model" = $1, "upload_limit" = $2, "download_limit" = $3, max_purchased_bytes = $4, credit_expiry_days = $5, monthly_free_upload_bytes = $6 WHERE id = $7 RETURNING *',
+        'UPDATE accounts SET "model" = $1, "upload_limit" = $2, "download_limit" = $3, max_purchased_bytes = $4, credit_expiry_days = $5, monthly_free_upload_bytes = $6, end_user_download_multiple = $7 WHERE id = $8 RETURNING *',
         [
           terms.model,
           terms.uploadLimit,
@@ -209,6 +262,7 @@ const updateAccount = async (
           terms.maxPurchasedBytes,
           terms.creditExpiryDays,
           terms.monthlyFreeUploadBytes,
+          terms.endUserDownloadMultiple,
           id,
         ],
       )
@@ -229,6 +283,7 @@ const updateAccount = async (
       'monthly_free_upload_bytes',
       'upload_limit',
       'download_limit',
+      'end_user_download_multiple',
       'model',
     ] as const) {
       if (String(before[field]) !== String(after[field])) {
@@ -253,6 +308,114 @@ const updateAccount = async (
     client.release()
   }
 }
+
+type PartnerSetting =
+  | 'max_end_user_quota_bytes'
+  | 'default_end_user_quota_bytes'
+  | 'daily_upload_limit_bytes'
+  | 'daily_upload_limit_off'
+
+// Sets partner settings that the partner's organisation admins control, and
+// records each one that changed in the terms history in the same transaction.
+const setPartnerSettings = async (
+  id: string,
+  settings: Partial<Record<PartnerSetting, number | boolean | null>>,
+  changedBy: string,
+  reason?: string,
+): Promise<Account> => {
+  const fields = Object.keys(settings) as PartnerSetting[]
+  const db = await getDatabase()
+  const client = await db.connect()
+  try {
+    await client.query('BEGIN')
+    const before = (
+      await client.query<DBAccount>(
+        'SELECT * FROM accounts WHERE id = $1 FOR UPDATE',
+        [id],
+      )
+    ).rows[0]
+    if (!before) throw new Error(`Account ${id} not found`)
+
+    // The field names are the PartnerSetting literals, never input.
+    const after = (
+      await client.query<DBAccount>(
+        `UPDATE accounts SET ${fields
+          .map((field, i) => `${field} = $${i + 2}`)
+          .join(', ')} WHERE id = $1 RETURNING *`,
+        [id, ...fields.map((field) => settings[field])],
+      )
+    ).rows[0]
+    for (const field of fields) {
+      if (String(before[field]) !== String(after[field])) {
+        await insertTermsChange(
+          client,
+          id,
+          field,
+          before[field],
+          after[field],
+          changedBy,
+          reason,
+        )
+      }
+    }
+
+    await client.query('COMMIT')
+    return mapRows([after])[0]
+  } catch (error) {
+    await client.query('ROLLBACK')
+    throw error
+  } finally {
+    client.release()
+  }
+}
+
+// The most any one of the account's partner end users may upload.
+const setMaxEndUserQuota = (
+  id: string,
+  maxEndUserQuotaBytes: number,
+  changedBy: string,
+): Promise<Account> =>
+  setPartnerSettings(
+    id,
+    { max_end_user_quota_bytes: maxEndUserQuotaBytes },
+    changedBy,
+  )
+
+// The quota of the account's partner end users who have none of their own,
+// or null to have them follow the maximum.
+const setDefaultEndUserQuota = (
+  id: string,
+  defaultEndUserQuotaBytes: number | null,
+  changedBy: string,
+): Promise<Account> =>
+  setPartnerSettings(
+    id,
+    { default_end_user_quota_bytes: defaultEndUserQuotaBytes },
+    changedBy,
+  )
+
+// The most the account may upload in a rolling 24 hours, or null to switch
+// the limit off, which the caller has had the admin acknowledge.
+const setDailyUploadLimit = (
+  id: string,
+  dailyUploadLimitBytes: number | null,
+  changedBy: string,
+): Promise<Account> =>
+  dailyUploadLimitBytes === null
+    ? setPartnerSettings(
+        id,
+        { daily_upload_limit_bytes: null, daily_upload_limit_off: true },
+        changedBy,
+        'Switched off, acknowledged by the organization admin',
+      )
+    : setPartnerSettings(
+        id,
+        {
+          daily_upload_limit_bytes: dailyUploadLimitBytes,
+          daily_upload_limit_off: false,
+        },
+        changedBy,
+      )
 
 const getTermsChanges = async (
   accountId: string,
@@ -320,7 +483,11 @@ export const accountsRepository = {
   getByOrganizationId,
   createAccount,
   updateAccount,
+  setMaxEndUserQuota,
+  setDefaultEndUserQuota,
+  setDailyUploadLimit,
   getAll,
   getById,
+  lockForUploads,
   getTopAccountsWithinPeriod,
 }

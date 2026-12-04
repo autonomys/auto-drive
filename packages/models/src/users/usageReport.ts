@@ -43,12 +43,21 @@ export type UsageReport = {
   };
   /** Sums to `uploads` and `downloads`. */
   apiKeys: UsageByApiKey[];
-  /** Sums to `uploads`. Downloads carry no customer reference. */
+  /**
+   * Sums to `uploads` and `downloads`. Only partner end users' downloads carry
+   * a customer reference.
+   */
   customerReferences: UsageByCustomerReference[];
   /** Credit batches purchased in the range, oldest first. */
   purchases: UsagePurchase[];
   /** Free credit batches granted in the range, oldest first. */
   freeCredits: UsageFreeCredit[];
+  /**
+   * What changed the free credit balance in the range, apart from uploads,
+   * newest first: grants, monthly issues, changes to the monthly amount and
+   * credits that expired unused.
+   */
+  freeCreditChanges: UsageFreeCreditChange[];
   /**
    * Purchased credits only. Null when the range starts before attribution.
    */
@@ -86,15 +95,17 @@ export type UsageByApiKey = {
   downloadBytes: string;
 };
 
-/** Uploads tagged with one customer reference, or with none. */
+/** Uploads and downloads tagged with one customer reference, or with none. */
 export type UsageByCustomerReference = {
-  /** Null for uploads made without a reference. */
+  /** Null for those made without a reference. */
   customerReference: string | null;
   uploadCount: number;
   uploadBytes: string;
   purchasedBytes: string;
   freeCreditBytes: string;
   ai3Value: string;
+  downloadCount: number;
+  downloadBytes: string;
 };
 
 export type UsagePurchase = {
@@ -140,12 +151,48 @@ export type UsageFreeCredit = {
 };
 
 /**
+ * A change to an account's free credits.
+ *
+ * - `grant`: one-time free credits an admin granted.
+ * - `monthly`: a month's free credits, issued at the monthly amount.
+ * - `monthly_change`: an admin changed the monthly amount. The month's
+ *   credits left end and the new amount less what the month has used takes
+ *   their place, so `bytes` is the difference: positive when raised,
+ *   negative when lowered. 0 when the month had no credits issued yet: the
+ *   month's first issue, at the new amount, is then listed as `monthly`.
+ * - `expiry`: credits that ended unused.
+ */
+export type UsageFreeCreditChange = {
+  at: string;
+  type: "grant" | "monthly" | "monthly_change" | "expiry";
+  /** Bytes added (positive) or taken away (negative). */
+  bytes: string;
+  /** The UTC month of monthly free credits, as its first day (YYYY-MM-DD). */
+  period: string | null;
+  /** When the credits this change added expire; null if it added none. */
+  expiresAt: string | null;
+  /** `monthly_change` only: the monthly amount before and after. */
+  monthlyBefore: string | null;
+  monthlyAfter: string | null;
+  /** Admins only: who granted the credits or changed the amount, and why. */
+  by?: string | null;
+  reason?: string | null;
+};
+
+/**
  * Upload bytes in one kind of credit batch, purchased or free: opening +
- * granted − consumed − expired − refunded = closing.
+ * granted + adjusted − consumed − expired − refunded = closing.
  */
 export type CreditBalance = {
   opening: string;
   granted: string;
+  /**
+   * Free credits only, else 0: what changes to the monthly amount added
+   * (positive) or took away (negative). Credits they ended are counted here,
+   * not as expired, and credits they issued in place of those here, not as
+   * granted. A month's first issue is granted, whatever issued it.
+   */
+  adjusted: string;
   consumed: string;
   expired: string;
   refunded: string;
@@ -157,7 +204,7 @@ export type UsageInteraction = {
   id: string;
   createdAt: string;
   type: "upload" | "download";
-  source: "free_tier" | "purchased" | "free_credits";
+  source: "free_tier" | "purchased" | "free_credits" | "end_user_free";
   bytes: string;
   cid: string | null;
   apiKeyId: string | null;
@@ -181,6 +228,10 @@ export type AccountUsageSummary = {
   downloadBytes: string;
   /** Bytes of credits purchased in the range. */
   grantedBytes: string;
-  /** Bytes of free credits granted in the range. */
+  /**
+   * Bytes of free credits granted in the range, net of changes to the monthly
+   * amount: the account report's granted + adjusted. Negative when a change
+   * took away more than the range granted.
+   */
   freeCreditsGrantedBytes: string;
 };
