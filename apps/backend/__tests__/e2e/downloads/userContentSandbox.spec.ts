@@ -65,7 +65,7 @@ describe('user content served from the shared origin', () => {
 
     expect(response.status).toBe(200)
     expect(response.headers.get('content-type')).toMatch(/^text\/html/)
-    expect(response.headers.get('content-security-policy')).toBe('sandbox')
+    expect(response.headers.get('content-security-policy')).toBe('sandbox allow-downloads')
     expect(response.headers.get('vary')).toMatch(/sec-fetch-dest/i)
     expect(response.headers.get('vary')).toMatch(/service-worker/i)
     expect(await response.text()).toBe(page)
@@ -137,7 +137,7 @@ describe('user content served from the shared origin', () => {
     const response = await fetch(`${BASE}/downloads/${htmlCid}`)
 
     expect(response.status).toBe(200)
-    expect(response.headers.get('content-security-policy')).toBe('sandbox')
+    expect(response.headers.get('content-security-policy')).toBe('sandbox allow-downloads')
   })
 
   it('sandboxes an HTML page opened from a public share link', async () => {
@@ -150,7 +150,7 @@ describe('user content served from the shared origin', () => {
 
     expect(response.status).toBe(200)
     expect(response.headers.get('content-type')).toMatch(/^text\/html/)
-    expect(response.headers.get('content-security-policy')).toBe('sandbox')
+    expect(response.headers.get('content-security-policy')).toBe('sandbox allow-downloads')
   })
 
   it.each([
@@ -167,7 +167,7 @@ describe('user content served from the shared origin', () => {
     })
 
     expect(response.status).toBe(200)
-    expect(response.headers.get('content-security-policy')).toBe('sandbox')
+    expect(response.headers.get('content-security-policy')).toBe('sandbox allow-downloads')
   })
 
   it('leaves PDFs unsandboxed so browser PDF viewers still render them', async () => {
@@ -186,7 +186,8 @@ describe('user content served from the shared origin', () => {
     'application/pdf,text/html',
     'application/pdf;foo=bar,text/html',
     'application/pdf; x="a,b",text/html',
-  ])('sandboxes a type that only starts like a PDF: %s', async (mimeType) => {
+    ' application/pdf',
+  ])('sandboxes a type that is not exactly a PDF: %j', async (mimeType) => {
     const cid = await uploadFile(user, 'doc.html', page, mimeType)
 
     const response = await fetch(`${BASE}/downloads/${cid}`, {
@@ -194,12 +195,16 @@ describe('user content served from the shared origin', () => {
     })
 
     expect(response.status).toBe(200)
-    expect(response.headers.get('content-security-policy')).toBe('sandbox')
+    expect(response.headers.get('content-security-policy')).toBe('sandbox allow-downloads')
   })
 
   it.each([
     ['Service-Worker', { 'service-worker': 'script' }],
     ['Sec-Fetch-Dest', { 'sec-fetch-dest': 'serviceworker' }],
+    [
+      'same-origin Sec-Fetch-Dest',
+      { 'sec-fetch-dest': 'serviceworker', 'sec-fetch-site': 'same-origin' },
+    ],
   ])(
     'answers a service worker script fetch (%s) with the kill switch, not the file',
     async (_, headers) => {
@@ -217,6 +222,19 @@ describe('user content served from the shared origin', () => {
         expect(response.headers.get('cache-control')).toBe('no-store')
         expect(await response.text()).toBe(SERVICE_WORKER_KILL_SWITCH)
       }
+    },
+  )
+
+  it.each(['cross-site', 'same-site'])(
+    'serves the file to a module imported by a %s service worker',
+    async (site) => {
+      const response = await fetch(`${BASE}/downloads/${htmlCid}`, {
+        headers: { 'sec-fetch-dest': 'serviceworker', 'sec-fetch-site': site },
+      })
+
+      expect(response.status).toBe(200)
+      expect(response.headers.get('content-type')).toMatch(/^text\/html/)
+      expect(await response.text()).toBe(page)
     },
   )
 })

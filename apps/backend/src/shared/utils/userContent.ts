@@ -15,7 +15,7 @@ const FRAMED_INLINE_CONTENT_TYPES = new Set([
   'application/xhtml+xml',
 ])
 
-export const USER_CONTENT_CSP = 'sandbox'
+export const USER_CONTENT_CSP = 'sandbox allow-downloads'
 export const FRAMED_USER_CONTENT_CSP = 'sandbox allow-scripts'
 
 const contentTypeEssence = (value: unknown) =>
@@ -25,7 +25,7 @@ const contentTypeEssence = (value: unknown) =>
 // read a comma-separated Content-Type as a list and use its last entry.
 const isSandboxExempt = (value: unknown) =>
   typeof value === 'string' &&
-  SANDBOX_EXEMPT_CONTENT_TYPES.has(value.trim().toLowerCase())
+  SANDBOX_EXEMPT_CONTENT_TYPES.has(value.toLowerCase())
 
 const isFrameRequest = (req: Request) => {
   const dest = req.headers['sec-fetch-dest']
@@ -61,9 +61,17 @@ export const applyUserContentHeaders = (req: Request, res: Response) => {
   }
 }
 
+// Modules imported by another site's module service worker are also fetched
+// with the serviceworker destination, and must get the file.
+const isSameOriginOrUnlabelled = (req: Request) => {
+  const site = req.headers['sec-fetch-site']
+  return site === undefined || site === 'same-origin'
+}
+
 export const isServiceWorkerScriptRequest = (req: Request) =>
   req.headers['service-worker'] === 'script' ||
-  req.headers['sec-fetch-dest'] === 'serviceworker'
+  (req.headers['sec-fetch-dest'] === 'serviceworker' &&
+    isSameOriginOrUnlabelled(req))
 
 // Served in place of any file fetched as a service worker script. Refusing the
 // fetch would leave an already installed worker running; replacing it with one
