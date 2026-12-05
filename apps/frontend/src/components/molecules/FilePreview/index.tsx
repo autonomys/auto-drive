@@ -3,8 +3,8 @@ import { FilePreview as AutoFilePreview } from '@autonomys/auto-design-system';
 import {
   OffchainMetadata,
   canDisplayDirectly,
+  detectFileType,
   needsContentParsing,
-  processFileData,
 } from '@autonomys/auto-dag-data';
 import { useNetwork } from '../../../contexts/network';
 import { NetworkId as AutoUtilsNetworkId } from '@autonomys/auto-utils';
@@ -13,7 +13,7 @@ import {
   NetworkId as AutoDriveNetworkId,
 } from '@auto-drive/ui';
 import { sanitizeHTML } from '../../../utils/sanitizeHTML';
-import { loadPlaintextBytes, DecryptionError } from './decode';
+import { loadPlaintextBytes, DecryptionError, previewBlobType } from './decode';
 
 const PREVIEW_FETCH_TIMEOUT_MS = 15_000;
 
@@ -164,15 +164,12 @@ export const FilePreview = ({ metadata }: { metadata: OffchainMetadata }) => {
           return;
         }
 
-        const blob = await processFileData({
-          dataArrayBuffer: bytes.buffer as ArrayBuffer,
-          name: metadata.name ?? '',
-          rawData: '',
-          uploadOptions: metadata.uploadOptions ?? {},
-          isEncrypted: false,
+        const buffer = bytes.buffer as ArrayBuffer;
+        const blob = new Blob([buffer], {
+          type: previewBlobType(metadata, await detectFileType(buffer)),
         });
         // Re-check after every await: a file switch (which resets the ref) or a
-        // newer fetch can land while `processFileData`/`blob.text()` are pending.
+        // newer fetch can land while `detectFileType`/`blob.text()` are pending.
         // Without re-checking, a late success would commit this (now stale) blob
         // under the newly selected file's metadata.
         if (abortControllerRef.current !== controller) {
