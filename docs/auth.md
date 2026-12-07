@@ -83,7 +83,7 @@ Environment variables:
 - `AUTH_PORT`: Server port (default: 3000)
 - `LOG_LEVEL`: Logging level (default: info)
 - `DATABASE_URL`: PostgreSQL connection string
-- `CORS_ALLOWED_ORIGINS`: Comma-separated list of allowed origins
+- `CORS_ALLOWED_ORIGINS`: Comma-separated list of allowed origins. A single origin, `*` included, is always sent; with several, a request's `Origin` is sent back when it is one of them
 - `JWT_SECRET`: Base64-encoded JWT secret
 - `JWT_SECRET_ALGORITHM`: JWT algorithm (default: RS256)
 - `API_SECRET`: Secret for admin API authentication
