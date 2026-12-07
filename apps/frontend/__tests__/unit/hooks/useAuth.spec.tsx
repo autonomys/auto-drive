@@ -1,0 +1,149 @@
+/** @jest-environment jsdom */
+import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { act, renderHook } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { ReactNode } from 'react';
+
+let address: string | undefined;
+const openConnectModal = jest.fn();
+const disconnectAsync = jest.fn(async () => {
+  address = undefined;
+});
+const signMessageAsync = jest.fn(async () => '0xsignature');
+const nextAuthSignIn = jest.fn();
+const nextAuthSignOut = jest.fn(async () => ({ url: '/after-logout' }));
+const steps: string[] = [];
+
+jest.mock('wagmi', () => ({
+  useAccount: () => ({ address }),
+  useDisconnect: () => ({ disconnectAsync }),
+  useSignMessage: () => ({ signMessageAsync }),
+}));
+// RainbowKit offers a connect modal only while no wallet is connected.
+jest.mock('@rainbow-me/rainbowkit', () => ({
+  useConnectModal: () => ({
+    openConnectModal: address ? undefined : openConnectModal,
+  }),
+}));
+jest.mock('next-auth/react', () => ({
+  signIn: (...args: unknown[]) => nextAuthSignIn(...args),
+  signOut: (...args: unknown[]) => nextAuthSignOut(...(args as [])),
+}));
+jest.mock('../../../src/app/api/auth/[...nextauth]/web3', () => ({
+  getMessageToSign: async (signer: string) => `sign in as ${signer}`,
+}));
+jest.mock('../../../src/utils/auth', () => ({ clearSessionCache: jest.fn() }));
+
+import { useLogIn, useLogOut } from '../../../src/hooks/useAuth';
+import { useEncryptionStore } from '../../../src/globalStates/encryption';
+import {
+  CACHE_OWNER_STORAGE_KEY,
+  QUERY_CACHE_STORAGE_KEY,
+} from '../../../src/utils/sessionScope';
+
+const queryClient = new QueryClient();
+const wrapper = ({ children }: { children: ReactNode }) => (
+  <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+);
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  steps.length = 0;
+  address = undefined;
+  localStorage.clear();
+});
+
+describe('useLogIn with a wallet', () => {
+  it('opens the connect modal when no wallet is connected', async () => {
+    const { result } = renderHook(() => useLogIn(), { wrapper });
+
+    await act(async () => result.current.signIn('web3-wallet'));
+
+    expect(openConnectModal).toHaveBeenCalledTimes(1);
+    expect(disconnectAsync).not.toHaveBeenCalled();
+  });
+
+  it('lets the user pick a wallet instead of signing with one left connected', async () => {
+    address = '0xPrevious';
+    const { result, rerender } = renderHook(() => useLogIn(), { wrapper });
+
+    await act(async () => result.current.signIn('web3-wallet'));
+
+    expect(disconnectAsync).toHaveBeenCalledTimes(1);
+    expect(openConnectModal).toHaveBeenCalledTimes(1);
+    expect(signMessageAsync).not.toHaveBeenCalled();
+
+    // the user connects another wallet in the modal
+    address = '0xChosen';
+    await act(async () => rerender());
+
+    expect(signMessageAsync).toHaveBeenCalledWith({
+      message: 'sign in as 0xChosen',
+    });
+    expect(nextAuthSignIn).toHaveBeenCalledWith(
+      'web3-wallet',
+      expect.objectContaining({ address: '0xChosen' }),
+    );
+  });
+});
+
+describe('useLogOut', () => {
+  it('signs out, then clears the account and wallet before leaving the page', async () => {
+    localStorage.setItem(QUERY_CACHE_STORAGE_KEY, '{"account":"A"}');
+    localStorage.setItem(CACHE_OWNER_STORAGE_KEY, 'google:A');
+    useEncryptionStore.setState({ password: 'secret-A' });
+    queryClient.setQueryData(['account'], { id: 'account-A' });
+    nextAuthSignOut.mockImplementationOnce(async () => {
+      steps.push('signOut');
+      // the session is still live while it signs out
+      expect(queryClient.getQueryData(['account'])).toBeDefined();
+      return { url: '/after-logout' };
+    });
+    let finishDisconnect = () => {};
+    disconnectAsync.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          steps.push('disconnect');
+          finishDisconnect = resolve;
+        }),
+    );
+    const assign = jest.fn();
+    const location = window.location;
+    // @ts-expect-error jsdom's location can't be navigated
+    delete window.location;
+    window.location = {
+      ...location,
+      set href(url: string) {
+        steps.push(`navigate ${url}`);
+        assign(url);
+      },
+    } as Location;
+
+    try {
+      const { result } = renderHook(() => useLogOut(), { wrapper });
+      let done: Promise<void> = Promise.resolve();
+      await act(async () => {
+        done = result.current.logOut({ callbackUrl: '/after-logout' });
+      });
+
+      expect(queryClient.getQueryData(['account'])).toBeUndefined();
+      expect(localStorage.getItem(QUERY_CACHE_STORAGE_KEY)).toBeNull();
+      expect(localStorage.getItem(CACHE_OWNER_STORAGE_KEY)).toBe('');
+      expect(useEncryptionStore.getState().password).toBe('');
+      // still waiting for the wallet to disconnect
+      expect(assign).not.toHaveBeenCalled();
+
+      await act(async () => {
+        finishDisconnect();
+        await done;
+      });
+      expect(steps).toEqual([
+        'signOut',
+        'disconnect',
+        'navigate /after-logout',
+      ]);
+    } finally {
+      window.location = location;
+    }
+  });
+});
