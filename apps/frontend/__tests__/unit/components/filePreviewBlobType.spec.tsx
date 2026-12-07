@@ -84,6 +84,8 @@ const NAMES = [
   ...['mp4', 'webm', 'avi', 'mov', 'mkv', 'flv', 'wmv'],
   ...['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac'],
   ...['txt', 'html', 'json', 'bin'],
+  // No viewer takes these today, so a design system that starts to fails here.
+  ...['avif', 'heic', 'm4v', 'opus'],
 ].map((extension) => `file.${extension}`);
 const DECLARED_TYPES = [
   undefined,
