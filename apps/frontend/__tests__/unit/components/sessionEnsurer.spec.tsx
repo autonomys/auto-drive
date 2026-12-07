@@ -43,7 +43,7 @@ jest.mock('../../../src/services/auth/auth', () => ({
 }));
 jest.mock('../../../src/utils/auth', () => ({ clearSessionCache: jest.fn() }));
 jest.mock('../../../src/components/views/TouAcceptance', () => ({
-  TouAcceptanceInterstitial: () => null,
+  TouAcceptanceInterstitial: () => <div>terms</div>,
 }));
 
 import { SessionEnsurer } from '../../../src/components/atoms/SessionEnsurer';
@@ -152,6 +152,7 @@ beforeEach(() => {
   useBannerStore.setState({ banners: [] });
   useFileTableState.getState().resetState();
   getMe.mockResolvedValue({ onboarded: true, publicId: 'B' });
+  api.getTouStatus.mockResolvedValue({ accepted: true, currentVersion: null });
 });
 
 describe('SessionEnsurer', () => {
@@ -212,6 +213,30 @@ describe('SessionEnsurer', () => {
     expect(screen.getByText('app')).toBe(app);
     expect(useEncryptionStore.getState().password).toBe('secret-A');
     expect(clearStore).not.toHaveBeenCalled();
+  });
+
+  it('still asks for a material Terms update after a failed session fetch', async () => {
+    const queryClient = newQueryClient();
+    const touStatus = {
+      accepted: false,
+      currentVersion: { changeType: 'material' },
+    };
+    queryClient.setQueryData(['touStatus'], touStatus);
+    api.getTouStatus.mockResolvedValue(touStatus as never);
+    storeOwner(OWNER_A);
+    fetchSession.mockRejectedValue(new TypeError('Failed to fetch'));
+
+    const { rerender } = render(
+      tree(queryClient, { data: sessionA, status: 'authenticated' }),
+    );
+    await screen.findByText('terms');
+
+    // next-auth reports the failed fetch as no session, then the next succeeds
+    rerender(tree(queryClient, { data: null, status: 'unauthenticated' }));
+    await screen.findByText('app');
+    rerender(tree(queryClient, { data: sessionA, status: 'authenticated' }));
+
+    await screen.findByText('terms');
   });
 
   it("keeps the same account's cache across page loads", async () => {

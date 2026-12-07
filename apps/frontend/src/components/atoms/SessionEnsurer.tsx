@@ -109,7 +109,6 @@ const ScopedSession = ({ children }: { children: React.ReactNode }) => {
     let current = true;
     if (session.data === null) {
       setUser(null);
-      setTouStatus(null);
     } else {
       AuthService.getMe()
         .then((user) => {
@@ -133,7 +132,7 @@ const ScopedSession = ({ children }: { children: React.ReactNode }) => {
     return () => {
       current = false;
     };
-  }, [api, router, session, session?.data, setAccount, setTouStatus, setUser]);
+  }, [api, router, session, session?.data, setAccount, setUser]);
 
   const { data: account } = useQuery({
     queryKey: ['account'],
@@ -162,8 +161,11 @@ const ScopedSession = ({ children }: { children: React.ReactNode }) => {
   });
 
   useEffect(() => {
-    setTouStatus(touStatusData ?? null);
-  }, [touStatusData, setTouStatus]);
+    // Keyed on the session too: a failed session fetch reads as signed out and
+    // then recovers with the same cached `touStatusData`, which alone wouldn't
+    // re-run this and would leave a material Terms update unasked.
+    setTouStatus(session?.data ? (touStatusData ?? null) : null);
+  }, [session?.data, touStatusData, setTouStatus]);
 
   useEffect(() => {
     // Disabling a query (enabled: false) stops refetching but does not clear
