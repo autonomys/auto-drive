@@ -1,5 +1,4 @@
 import { Router } from 'express'
-import { pipeline } from 'stream'
 import {
   ApiKeyScope,
   ObjectSummary,
@@ -26,6 +25,7 @@ import {
   isServiceWorkerScriptRequest,
   sendServiceWorkerKillSwitch,
 } from '../../shared/utils/userContent.js'
+import { streamDownloadResponse } from '../../shared/utils/downloadStream.js'
 import {
   handleInternalError,
   handleInternalErrorResult,
@@ -484,21 +484,37 @@ objectController.get(
       throw error
     }
 
-    handleDownloadResponseHeaders(req, res, metadata, {
-      byteRange: resultingByteRange,
-    })
+    const { shouldDecompressBody } = handleDownloadResponseHeaders(
+      req,
+      res,
+      metadata,
+      {
+        byteRange: resultingByteRange,
+      },
+    )
     applyUserContentHeaders(req, res)
 
-    pipeline(stream, res, (err) => {
-      if (err) {
-        if (res.headersSent) return
-        logger.error('Error streaming data (id=%s)', id, err)
+    try {
+      await streamDownloadResponse(req, res, stream, {
+        shouldDecompressBody,
+        context: `id=${id}`,
+        logger,
+      })
+    } catch (error) {
+      if (error instanceof HttpError && !res.headersSent) {
+        handleError(error, res)
+        return
+      }
+      logger.error('Error streaming data (id=%s)', id, error)
+      if (!res.headersSent) {
         res.status(500).json({
           error: 'Failed to stream data',
-          details: err.message,
+          details: error instanceof Error ? error.message : 'Unknown error',
         })
+      } else {
+        res.destroy()
       }
-    })
+    }
   }),
 )
 
