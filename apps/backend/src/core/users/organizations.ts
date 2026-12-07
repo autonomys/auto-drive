@@ -710,6 +710,11 @@ const getOverview = async (
   if (partnerAccount.isErr()) return err(partnerAccount.error)
   const account = partnerAccount.value
 
+  // Asked for alongside the organization. The page doesn't need the count to
+  // work: whatever goes wrong, it leaves it out.
+  const counting = AuthManager.countOrganizationEndUsers(organizationId).catch(
+    (error: unknown) => err(error),
+  )
   const organization = await AuthManager.getOrganization(organizationId)
   if (organization.isErr()) return err(organization.error)
 
@@ -718,9 +723,8 @@ const getOverview = async (
   const [remaining, free, endUsers] = await Promise.all([
     purchasedCreditsRepository.getRemainingCredits(account.id),
     purchasedCreditsRepository.getFreeCreditSummary(account.id),
-    AuthManager.countOrganizationEndUsers(organizationId),
+    counting,
   ])
-  // The page doesn't need the count to work: without it, it leaves it out.
   if (endUsers.isErr()) {
     logger.warn('Failed to count end users', {
       organizationId,

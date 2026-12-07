@@ -586,16 +586,20 @@ describe('Partner organization members, managed by its admins', () => {
     })
 
     it('leaves the end-user count out when auth fails to count them', async () => {
-      jest
-        .spyOn(AuthManager, 'countOrganizationEndUsers')
-        .mockResolvedValue(err(new NotFoundError('Not Found')))
+      const count = jest.spyOn(AuthManager, 'countOrganizationEndUsers')
+      // An auth that predates the count route answers 404; a 500 or a network
+      // failure throws.
+      count.mockResolvedValueOnce(err(new NotFoundError('Not Found')))
+      count.mockRejectedValueOnce(new Error('Auth organization request failed'))
 
-      const overview = (
-        await OrganizationsUseCases.getOverview(member, organizationId)
-      )._unsafeUnwrap()
+      for (let i = 0; i < 2; i++) {
+        const overview = (
+          await OrganizationsUseCases.getOverview(member, organizationId)
+        )._unsafeUnwrap()
 
-      expect(overview.activeEndUserCount).toBeNull()
-      expect(overview.name).toBe('Partner')
+        expect(overview.activeEndUserCount).toBeNull()
+        expect(overview.name).toBe('Partner')
+      }
     })
 
     it('says who may set the end-user limits, as the routes decide it', async () => {

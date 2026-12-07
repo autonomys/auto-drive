@@ -760,14 +760,25 @@ describe('End users', () => {
     const count = () => OrganizationsUseCases.countActiveEndUsers(partnerId)
     expect(await count()).toBe(0)
 
-    const [first, second] = [newAddress(), newAddress()]
-    await enroll([endUser(first, 'c1'), endUser(second, 'c2')])
-    expect(await count()).toBe(2)
+    const [first, second, third] = [newAddress(), newAddress(), newAddress()]
+    await enroll([
+      endUser(first, 'c1'),
+      endUser(second, 'c2'),
+      endUser(third, 'c3'),
+    ])
+    expect(await count()).toBe(3)
 
-    // Closing an account removes the end user too, so this covers both.
+    // Neither removed end users nor closed accounts count.
     await remove(second)
+    await closeAccount(third)
     expect(await count()).toBe(1)
     // Members and other organizations' end users don't count.
+    await OrganizationsUseCases.addMember({
+      organizationId: partnerId,
+      publicId: (await onboard()).publicId,
+      role: OrganizationRole.Member,
+      actor: ACTOR,
+    })
     const otherPartner = (
       await OrganizationsUseCases.createOrganization('Other')
     ).id

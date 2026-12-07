@@ -13,6 +13,7 @@ import {
   OrganizationRole,
   type OrganizationOverview,
 } from '@auto-drive/models';
+import toast from 'react-hot-toast';
 import { OrganizationEndUsers } from '../../../src/components/views/Organization/OrganizationEndUsers';
 
 const setMaxEndUserQuota =
@@ -25,6 +26,10 @@ const api = { setMaxEndUserQuota, setDefaultEndUserQuota, setDailyUploadLimit };
 
 jest.mock('../../../src/contexts/network', () => ({
   useNetwork: () => ({ api, network: { id: 'mainnet' } }),
+}));
+jest.mock('react-hot-toast', () => ({
+  __esModule: true,
+  default: { success: jest.fn(), error: jest.fn() },
 }));
 jest.mock('@auto-drive/ui', () => ({
   ...jest.requireActual<typeof import('@auto-drive/ui')>('@auto-drive/ui'),
@@ -109,8 +114,12 @@ describe('organization end users', () => {
   it('shows the active end users against the cap, and what is missing', () => {
     renderEndUsers(overview());
 
-    expect(screen.getByText('1,234')).toBeTruthy();
-    expect(screen.getByText(/of at most 10,000 end users/)).toBeTruthy();
+    expect(screen.getByText((1234).toLocaleString())).toBeTruthy();
+    expect(
+      screen.getByText(
+        new RegExp(`of at most ${(10000).toLocaleString()} end users`),
+      ),
+    ).toBeTruthy();
     const notice = screen.getByRole('status');
     expect(notice.textContent).toMatch(/^End users can.t upload yet\./);
     expect(
@@ -168,14 +177,34 @@ describe('organization end users', () => {
     );
   });
 
-  it('lets an admin set the maximum, telling them to set the default first', async () => {
-    renderEndUsers(overview());
+  it('lets an admin set the maximum, saying what to set first', async () => {
+    const expectHint = (
+      changes: Partial<OrganizationOverview>,
+      hint: RegExp,
+    ) => {
+      const { unmount } = renderEndUsers(overview(changes));
+      expect(setting('Per-person maximum').getByText(hint)).toBeTruthy();
+      unmount();
+    };
+    // At first setup the default can't go above a maximum of 0.
+    expectHint({}, /^Set the maximum, then the default, then/);
+    expectHint(
+      { dailyUploadLimitBytes: String(GiB) },
+      /set the default to 0 first/,
+    );
+    expectHint(
+      { maxEndUserQuotaBytes: String(GiB) },
+      /^Set the per-person default first/,
+    );
+    expectHint(
+      {
+        maxEndUserQuotaBytes: String(2 * GiB),
+        defaultEndUserQuotaBytes: String(GiB),
+      },
+      /stays at the default of 1 GB, or gets the maximum if/,
+    );
 
-    expect(
-      setting('Per-person maximum').getByText(
-        /Set the per-person default first/,
-      ),
-    ).toBeTruthy();
+    renderEndUsers(overview());
     type('Per-person maximum', '1.5');
     fireEvent.click(setting('Per-person maximum').getByText('Save'));
 
@@ -195,10 +224,6 @@ describe('organization end users', () => {
         defaultEndUserQuotaBytes: String(GiB),
       }),
     );
-    expect(
-      setting('Per-person maximum').getByText(/stays at the default of 1 GB/),
-    ).toBeTruthy();
-
     type('Per-person default', '3');
     expect(
       setting('Per-person default').getByText(
@@ -242,6 +267,47 @@ describe('organization end users', () => {
         50 * GiB,
       ),
     );
+  });
+
+  it('shows a default above a lowered maximum as capped', () => {
+    renderEndUsers(
+      overview({
+        maxEndUserQuotaBytes: String(GiB),
+        defaultEndUserQuotaBytes: String(2 * GiB),
+      }),
+    );
+
+    expect(setting('Per-person default').getByText('1 GB')).toBeTruthy();
+    expect(
+      setting('Per-person default').getByText(/Capped at the maximum/),
+    ).toBeTruthy();
+  });
+
+  it('calls what is missing setup while no end user is enrolled', () => {
+    renderEndUsers(overview({ activeEndUserCount: 0 }));
+
+    expect(screen.getByRole('status').textContent).toMatch(
+      /^Before end users can upload, set:/,
+    );
+  });
+
+  it("says why an amount can't be saved, and shows a refused save", async () => {
+    setMaxEndUserQuota.mockRejectedValue(new Error('Refused by the backend'));
+    renderEndUsers(overview());
+
+    type('Per-person maximum', '1,5');
+    expect(
+      setting('Per-person maximum').getByText(
+        'Enter an amount in numbers, such as 1.5.',
+      ),
+    ).toBeTruthy();
+
+    type('Per-person maximum', '2');
+    fireEvent.click(setting('Per-person maximum').getByText('Save'));
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith('Refused by the backend'),
+    );
+    expect(onChanged).not.toHaveBeenCalled();
   });
 
   it('renders an overview cached before the end-user count existed', () => {

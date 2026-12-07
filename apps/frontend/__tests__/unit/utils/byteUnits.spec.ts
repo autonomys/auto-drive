@@ -25,6 +25,14 @@ describe('bytesToAmount', () => {
     expect(bytesToAmount(0)).toEqual({ amount: '0', unit: 'MB' })
   })
 
+  it('reads back a typed amount the way it was typed', () => {
+    const typed = (amount: string, unit: 'MB' | 'GB' | 'TB') =>
+      bytesToAmount(amountToBytes(amount, unit) as number)
+    expect(typed('0.1', 'GB')).toEqual({ amount: '102.4', unit: 'MB' })
+    expect(typed('1.1', 'TB')).toEqual({ amount: '1.1', unit: 'TB' })
+    expect(typed('1.234', 'GB')).toEqual({ amount: '1.234', unit: 'GB' })
+  })
+
   it('round-trips every amount exactly', () => {
     for (const bytes of [0, 1, 1000, 5 * GB + 1, 1_000_000_000, 123 * GB]) {
       const { amount, unit } = bytesToAmount(bytes)

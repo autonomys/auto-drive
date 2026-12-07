@@ -3,7 +3,7 @@
 import { ReactNode, useState } from 'react';
 import toast from 'react-hot-toast';
 import { useMutation } from '@tanstack/react-query';
-import { Contact, TriangleAlert } from 'lucide-react';
+import { Contact, Info, TriangleAlert } from 'lucide-react';
 import { Button } from '@auto-drive/ui';
 import { OrganizationOverview } from '@auto-drive/models';
 import { useNetwork } from '@/contexts/network';
@@ -67,7 +67,12 @@ const BytesForm = ({
     bytes === null ? { amount: '', unit: 'GB' } : bytesToAmount(Number(bytes)),
   );
   const typed = amountToBytes(value.amount, value.unit);
-  const problem = typed === null ? null : (error?.(typed) ?? null);
+  const problem =
+    typed === null
+      ? value.amount.trim() === ''
+        ? null
+        : 'Enter an amount in numbers, such as 1.5.'
+      : (error?.(typed) ?? null);
 
   return (
     <form
@@ -120,6 +125,23 @@ export const OrganizationEndUsers = ({
   const max = overview.maxEndUserQuotaBytes;
   const defaultQuota = overview.defaultEndUserQuotaBytes;
   const daily = overview.dailyUploadLimitBytes;
+  // Allowed: lowering the maximum caps everyone, the default included.
+  const defaultCapped =
+    defaultQuota !== null && Number(defaultQuota) > Number(max);
+  // Before any end user is enrolled, what is missing is setup, not a problem.
+  const noEndUsersYet = overview.activeEndUserCount === 0;
+
+  // Raising the maximum while no default is set gives it to everyone without a
+  // quota of their own. At first setup the default can't go above a maximum
+  // of 0, so the order depends on whether the daily limit still holds uploads.
+  const maxHint =
+    defaultQuota !== null
+      ? `Everyone without a quota of their own stays at the default of ${size(defaultQuota)}, or gets the maximum if it is lower.`
+      : max !== '0'
+        ? 'Set the per-person default first: while it is not set, everyone without a quota of their own gets the new maximum.'
+        : daily === null && !overview.dailyUploadLimitOff
+          ? 'Set the maximum, then the default, then the daily upload limit. End users cannot upload until the daily limit is set, so none of them gets the whole maximum in between.'
+          : 'Everyone without a quota of their own gets the new maximum at once. To give them less, set the default to 0 first, then raise the maximum and the default.';
 
   const saved = (message: string) => {
     toast.success(message);
@@ -160,9 +182,8 @@ export const OrganizationEndUsers = ({
     const confirmed = window.confirm(
       `Switch off the daily upload limit? It protects ${overview.name} ` +
         'against runaway spend: without it, a faulty app release or a ' +
-        'leaked API key can upload up to the quota of every end user in a ' +
-        'day, all charged to the organization. Your acknowledgement is ' +
-        'recorded with your Public ID.',
+        `leaked API key can spend all of ${overview.name}'s upload credits ` +
+        'in a day. Your acknowledgement is recorded with your Public ID.',
     );
     if (confirmed) setDaily(null);
   };
@@ -194,14 +215,22 @@ export const OrganizationEndUsers = ({
       {missing.length > 0 && (
         <div
           role='status'
-          className='flex gap-2 rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-800 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200'
+          className={
+            noEndUsersYet
+              ? 'flex gap-2 rounded-lg border border-gray-200 bg-gray-50 p-4 text-sm text-gray-700 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300'
+              : 'flex gap-2 rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-800 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200'
+          }
         >
-          <TriangleAlert className='mt-0.5 h-4 w-4 shrink-0' />
+          {noEndUsersYet ? (
+            <Info className='mt-0.5 h-4 w-4 shrink-0' />
+          ) : (
+            <TriangleAlert className='mt-0.5 h-4 w-4 shrink-0' />
+          )}
           <div>
             <p>
-              End users can&apos;t upload yet.{' '}
-              {canEdit ? 'Set' : 'Admins of the organization still need to set'}
-              :
+              {noEndUsersYet
+                ? `Before end users can upload, ${canEdit ? 'set' : 'admins of the organization need to set'}:`
+                : `End users can't upload yet. ${canEdit ? 'Set' : 'Admins of the organization still need to set'}:`}
             </p>
             <ul className='mt-1 list-disc pl-5'>
               {missing.map((item) => (
@@ -227,11 +256,7 @@ export const OrganizationEndUsers = ({
               save={setMax}
               isSaving={isSavingMax}
             >
-              <p className='w-full'>
-                {defaultQuota === null
-                  ? 'Set the per-person default first: while it is not set, everyone without a quota of their own gets the new maximum.'
-                  : `Everyone without a quota of their own stays at the default of ${size(defaultQuota)}.`}
-              </p>
+              <p className='w-full'>{maxHint}</p>
             </BytesForm>
           )}
         </Setting>
@@ -239,7 +264,9 @@ export const OrganizationEndUsers = ({
         <Setting
           title='Per-person default'
           value={
-            defaultQuota === null ? 'Follows the maximum' : size(defaultQuota)
+            defaultQuota === null
+              ? 'Follows the maximum'
+              : size(defaultCapped ? max : defaultQuota)
           }
         >
           <p>
@@ -247,6 +274,12 @@ export const OrganizationEndUsers = ({
             maximum. Your backend can raise one person up to the maximum without
             changing anyone else.
           </p>
+          {defaultCapped && (
+            <p className='text-amber-600 dark:text-amber-400'>
+              Capped at the maximum: the default of {size(defaultQuota)} is
+              above it, so everyone on the default gets {size(max)}.
+            </p>
+          )}
           {canEdit && (
             <BytesForm
               key={defaultQuota ?? 'none'}

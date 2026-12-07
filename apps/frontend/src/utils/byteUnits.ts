@@ -28,15 +28,16 @@ export const amountToBytes = (
 
 /**
  * A form's starting value for `bytes`: the largest unit it is at least 1 of
- * with at most 3 decimals, else MB. The units are powers of 2, so the amount
- * is exact and saving an untouched form changes nothing.
+ * with an amount of at most 3 decimals that comes back to exactly `bytes`, so
+ * 0.1 GB typed reads back as 102.4 MB. Else the exact amount in MB. Either
+ * way, saving an untouched form changes nothing.
  */
 export const bytesToAmount = (
   bytes: number,
 ): { amount: string; unit: ByteUnit } => {
-  for (const unit of ['TB', 'GB'] as const) {
-    const amount = String(bytes / BYTE_UNITS[unit]);
-    if (bytes >= BYTE_UNITS[unit] && !/\.\d{4,}/.test(amount)) {
+  for (const unit of ['TB', 'GB', 'MB'] as const) {
+    const amount = String(Number((bytes / BYTE_UNITS[unit]).toFixed(3)));
+    if (bytes >= BYTE_UNITS[unit] && amountToBytes(amount, unit) === bytes) {
       return { amount, unit };
     }
   }
