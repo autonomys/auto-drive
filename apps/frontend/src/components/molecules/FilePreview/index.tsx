@@ -252,6 +252,7 @@ export const FilePreview = ({ metadata }: { metadata: OffchainMetadata }) => {
       file={file}
       error={error}
       isAutoDrive
+      isDecrypted={isDecrypted}
       decryptionError={decryptionError}
       isFilePreview={isFilePreview}
       textContent={textContent}
