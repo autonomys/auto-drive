@@ -262,38 +262,14 @@ export const createAccountManager = async (
       }
     })
 
-  const removeAccount = (address: string) =>
-    uniqueExec(async () => {
-      accountStates.delete(address)
-      logger.warn(
-        'Removed account %s from pool (%d remaining)',
-        address,
-        accountStates.size,
-      )
-
-      if (accountStates.size === 0) {
-        logger.warn('All accounts removed, reinitializing')
-        await initAccounts()
-      }
-    })
-
   const resyncAccount = (address: string) =>
     uniqueExec(async () => {
-      let state = accountStates.get(address)
-      if (!state) {
-        const fresh = accountsProvider()
-        const pair = fresh.find((a) => a.address === address)
-        if (pair) {
-          state = { pair, nonce: 0 }
-          accountStates.set(address, state)
-        }
-      }
+      const state = accountStates.get(address)
+      if (!state) return
 
-      if (state) {
-        const nonce = await getOnChainNonce(api, address)
-        state.nonce = nonce
-        logger.info('Resynced account %s to on-chain nonce %d', address, nonce)
-      }
+      const nonce = await getOnChainNonce(api, address)
+      state.nonce = nonce
+      logger.info('Resynced account %s to on-chain nonce %d', address, nonce)
     })
 
   // Concurrent callers (each registration that sees an expired cooldown, plus
@@ -385,7 +361,6 @@ export const createAccountManager = async (
 
   return {
     registerTransaction,
-    removeAccount,
     resyncAccount,
     markUnfunded,
     refreshBalances,

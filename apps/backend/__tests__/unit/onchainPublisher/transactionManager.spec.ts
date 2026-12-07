@@ -7,7 +7,7 @@ import {
   createTransactionManager,
 } from '../../../src/infrastructure/services/upload/onchainPublisher/transactionManager.js'
 import {
-  type createAccountManager as createAccountManagerFn,
+  createAccountManager,
   NoFundedSignerError,
 } from '../../../src/infrastructure/services/upload/onchainPublisher/accounts.js'
 import { config } from '../../../src/config.js'
@@ -301,7 +301,6 @@ describe('createTransactionManager — submission reroute and error recovery', (
         return reg
       }),
       markUnfunded: jest.fn(async () => {}),
-      removeAccount: jest.fn(async () => {}),
       resyncAccount: jest.fn(async () => {}),
       refreshBalances: jest.fn(async () => {}),
       getAccountStates: jest.fn(() => new Map()),
@@ -311,7 +310,7 @@ describe('createTransactionManager — submission reroute and error recovery', (
     const txManager = createTransactionManager(
       mockApi,
       mockAccountManager as unknown as Awaited<
-        ReturnType<typeof createAccountManagerFn>
+        ReturnType<typeof createAccountManager>
       >,
     )
     const results = await txManager.submit([
@@ -376,7 +375,6 @@ describe('createTransactionManager — submission reroute and error recovery', (
     const mockAccountManager = {
       registerTransaction: jest.fn(async () => ({ account: alice, nonce: 1 })),
       markUnfunded: jest.fn(async () => {}),
-      removeAccount: jest.fn(async () => {}),
       resyncAccount: jest.fn(async () => {}),
       refreshBalances: jest.fn(async () => {}),
       getAccountStates: jest.fn(() => new Map()),
@@ -386,7 +384,7 @@ describe('createTransactionManager — submission reroute and error recovery', (
     const txManager = createTransactionManager(
       mockApi,
       mockAccountManager as unknown as Awaited<
-        ReturnType<typeof createAccountManagerFn>
+        ReturnType<typeof createAccountManager>
       >,
     )
     const results = await txManager.submit([
@@ -402,8 +400,6 @@ describe('createTransactionManager — submission reroute and error recovery', (
     expect(results[0].status).toBe('Failed')
     // Outdated nonce must not mark wallet unfunded
     expect(mockAccountManager.markUnfunded).not.toHaveBeenCalled()
-    // It is an infrastructure/chain nonce issue, not an account fault, so account is not removed
-    expect(mockAccountManager.removeAccount).not.toHaveBeenCalled()
     // Nonce must be resynced to recover
     expect(mockAccountManager.resyncAccount).toHaveBeenCalledWith(alice.address)
   })
@@ -432,7 +428,6 @@ describe('createTransactionManager — submission reroute and error recovery', (
     const mockAccountManager = {
       registerTransaction: jest.fn(async () => ({ account: alice, nonce: 1 })),
       markUnfunded: jest.fn(async () => {}),
-      removeAccount: jest.fn(async () => {}),
       resyncAccount: jest.fn(async () => {}),
       refreshBalances: jest.fn(async () => {}),
       getAccountStates: jest.fn(() => new Map()),
@@ -442,7 +437,7 @@ describe('createTransactionManager — submission reroute and error recovery', (
     const txManager = createTransactionManager(
       mockApi,
       mockAccountManager as unknown as Awaited<
-        ReturnType<typeof createAccountManagerFn>
+        ReturnType<typeof createAccountManager>
       >,
     )
     const results = await txManager.submit([
@@ -457,8 +452,88 @@ describe('createTransactionManager — submission reroute and error recovery', (
     expect(results[0].success).toBe(false)
     expect(results[0].status).toBe('Failed')
     expect(mockAccountManager.markUnfunded).not.toHaveBeenCalled()
-    expect(mockAccountManager.removeAccount).not.toHaveBeenCalled()
     expect(mockAccountManager.resyncAccount).toHaveBeenCalledWith(alice.address)
+  })
+
+  it('keeps a wallet in rotation, with its nonce resynced, when the node reports its transaction Invalid', async () => {
+    const mockExtrinsic = {
+      hash: { toString: (): string => '0xtx' },
+      signAndSend: jest.fn(
+        (_pair: KeyringPair, _opts: unknown, cb: (res: unknown) => unknown) => {
+          setTimeout(() => {
+            cb({
+              status: {
+                isInBlock: false,
+                isInvalid: true,
+                isUsurped: false,
+                type: 'Invalid',
+              },
+            })
+          }, 0)
+          return Promise.resolve(() => {})
+        },
+      ),
+    }
+
+    const onChainNonces: Record<string, number> = {
+      [alice.address]: 10,
+      [bob.address]: 20,
+    }
+    const mockApi = {
+      tx: {
+        system: {
+          remark: jest.fn(() => mockExtrinsic),
+        },
+      },
+      rpc: {
+        system: {
+          accountNextIndex: jest.fn(async (address: string) => ({
+            toNumber: () => onChainNonces[address],
+          })),
+        },
+      },
+      query: {
+        system: {
+          account: jest.fn(async () => ({
+            data: { free: { toString: () => (10n ** 19n).toString() } },
+          })),
+        },
+      },
+      once: jest.fn(),
+      off: jest.fn(),
+    } as unknown as ApiPromise
+
+    const accountManager = await createAccountManager(mockApi, () => [
+      alice,
+      bob,
+    ])
+    const txManager = createTransactionManager(mockApi, accountManager)
+
+    try {
+      const results = await txManager.submit([
+        {
+          module: 'system',
+          method: 'remark',
+          params: ['tx-1'],
+        },
+      ])
+
+      expect(results).toHaveLength(1)
+      expect(results[0].success).toBe(false)
+      expect(results[0].status).toBe('Invalid')
+
+      // Alice signed the invalid transaction, which never consumed nonce 10
+      const next = [
+        await accountManager.registerTransaction(),
+        await accountManager.registerTransaction(),
+      ]
+      expect(next).toEqual([
+        { account: bob, nonce: 20 },
+        { account: alice, nonce: 10 },
+      ])
+    } finally {
+      accountManager.stop()
+    }
   })
 
   it('returns InsufficientFunds result instead of rejecting Promise.all when initial registerTransaction throws NoFundedSignerError', async () => {
@@ -526,7 +601,6 @@ describe('createTransactionManager — submission reroute and error recovery', (
         throw new NoFundedSignerError('No funded signer accounts available')
       }),
       markUnfunded: jest.fn(async () => {}),
-      removeAccount: jest.fn(async () => {}),
       resyncAccount: jest.fn(async () => {}),
       refreshBalances: jest.fn(async () => {}),
       getAccountStates: jest.fn(() => new Map()),
@@ -536,7 +610,7 @@ describe('createTransactionManager — submission reroute and error recovery', (
     const txManager = createTransactionManager(
       mockApi,
       mockAccountManager as unknown as Awaited<
-        ReturnType<typeof createAccountManagerFn>
+        ReturnType<typeof createAccountManager>
       >,
     )
     const results = await txManager.submit([

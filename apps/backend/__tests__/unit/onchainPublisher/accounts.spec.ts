@@ -258,20 +258,4 @@ describe('createAccountManager — wallet health and cooldown', () => {
       ;(config.chain as Record<string, unknown>).signerBalanceCheckIntervalMs = origInterval
     }
   })
-
-  it('preserves unfunded status across removeAccount/initAccounts', async () => {
-    const api = makeMockApi()
-    const manager = await createAccountManager(api, () => [alice, bob])
-
-    await manager.markUnfunded(alice.address)
-
-    // Removing bob empties the pool, triggering reinitialization
-    await manager.removeAccount(bob.address)
-
-    // Even after reinitialization, Alice must still be marked unfunded
-    const states = manager.getAccountStates()
-    expect(states.get(alice.address)?.unfundedUntil).toBeDefined()
-
-    manager.stop()
-  })
 })
