@@ -28,6 +28,7 @@ export type EndUserInput = {
   address: string
   customerReference: string
   uploadQuotaBytes?: number | null
+  enrollmentProof?: { message: string; signature: string } | null
 }
 
 // The address in EIP-55 form, the form wallet sign-in uses, or null if it is
@@ -116,7 +117,10 @@ const checkQuota = (
  * in one transaction, returns an end user already enrolled with the same
  * customer reference and quota unchanged and enrols a removed one again under
  * the same reference, so a request that failed or timed out can be retried.
- * It also checks the cap, and records the API key behind each change.
+ * It also checks each entry's enrolment proof, signed by the address, which
+ * every entry needs unless it is an end user of the organisation who hasn't
+ * closed their account. It checks the cap, and records the API key behind
+ * each change.
  */
 const enrollEndUsers = async (
   executor: UserWithOrganization,
@@ -139,6 +143,7 @@ const enrollEndUsers = async (
       address,
       customerReference: input.customerReference,
       uploadQuotaBytes,
+      enrollmentProof: input.enrollmentProof ?? null,
     })
   }
   const addresses = requested.map((r) => r.address)

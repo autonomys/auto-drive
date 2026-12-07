@@ -1,7 +1,7 @@
 import express from 'express'
 import { Server } from 'http'
 import { AddressInfo } from 'net'
-import { Wallet } from 'ethers'
+import { HDNodeWallet, Wallet } from 'ethers'
 import { closeDatabase, getDatabase } from '../src/drivers/pg.js'
 import {
   OrganizationsUseCases,
@@ -15,6 +15,7 @@ import {
   OrganizationValidationError,
 } from '../src/errors/organizations.js'
 import { dbMigration } from './utils/dbMigrate.js'
+import { signEnrollmentProof } from './utils/enrollmentProof.js'
 
 const ACTOR = 'auto-drive-admin-public-id'
 
@@ -51,11 +52,16 @@ describe('Partner origins', () => {
     PartnerOriginsUseCases.addOrigin({ organizationId, origin, actor: ACTOR })
   const remove = (origin: string, organizationId = partnerId) =>
     PartnerOriginsUseCases.removeOrigin({ organizationId, origin })
-  const enroll = (address: string) =>
+  const enroll = async (wallet: HDNodeWallet, origin: string) =>
     OrganizationsUseCases.enrollEndUsers({
       organizationId: partnerId,
       endUsers: [
-        { address, customerReference: address, uploadQuotaBytes: null },
+        {
+          address: wallet.address,
+          customerReference: wallet.address,
+          uploadQuotaBytes: null,
+          enrollmentProof: await signEnrollmentProof(wallet, origin),
+        },
       ],
       maxEndUsers: 10,
       actor: ACTOR,
@@ -137,8 +143,9 @@ describe('Partner origins', () => {
       expect.objectContaining({ origin: kept }),
     ])
 
-    const address = Wallet.createRandom().address
-    await enroll(address)
+    const wallet = Wallet.createRandom()
+    const { address } = wallet
+    await enroll(wallet, kept)
     await expect(remove(kept)).rejects.toBeInstanceOf(OrganizationConflictError)
     // Removed end users sign in only through it too.
     await OrganizationsUseCases.removeEndUser({

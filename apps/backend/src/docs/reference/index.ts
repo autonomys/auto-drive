@@ -71,6 +71,17 @@ Your organization's admins make these settings, signed in. No API key can make t
 3. The daily upload limit (\`PUT /organizations/{organizationId}/daily-upload-limit\`), at several times your usual daily volume, or switch it off with the acknowledgement.
 4. An organization API key for your backend with the \`end_user_enrollment\` scope, to enroll end users and change their quotas.
 
+### Enrolling an end user
+
+Enrolling a new end user needs their consent: a message signed by their address, sent with their entry. Auto Drive registers your app's origin on your organization first. The proof names it, and so does every sign-in.
+
+1. The device gets a nonce from Auto Drive's auth API (\`POST /users/web3/nonce\`, which answers \`{ nonce, expiresAt }\`).
+2. It signs an EIP-4361 message with the address's key (\`personal_sign\`, off-chain, so the key needs no tokens): your origin as \`uri\` and its host as \`domain\`, the statement "Enrol as a partner end user on Auto Drive.", chain ID 870 and the nonce.
+3. It sends the address, message and signature to your backend, which enrolls them with \`enrollmentProof: { message, signature }\` on their entry (\`POST /organizations/{organizationId}/end-users\`).
+4. To sign in, the device signs a new message with a fresh nonce and the statement "Sign in to Auto Drive.", and exchanges it at \`POST /users/@me/accessToken\` on the auth API.
+
+Steps 1 to 3 must finish within the nonce's 10 minutes, so enroll people while they are onboarding in your app. Retrying an enrollment that succeeded, and enrolling a removed end user again, need no proof. Someone who closed their own account (\`closedAt\` set) needs a fresh one. A refused request names the entry and the reason, and uses up none of its proofs.
+
 ## Purchasing Storage Credits (Pay with AI3)
 
 Third-party applications can purchase storage credits programmatically using the Intents API. The flow is:

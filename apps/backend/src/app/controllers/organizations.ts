@@ -1,4 +1,4 @@
-import { Router, Request, Response } from 'express'
+import express, { Router, Request, Response } from 'express'
 import { z } from 'zod'
 import { ApiKeyScope, MEMBER_ROLES } from '@auto-drive/models'
 import {
@@ -500,6 +500,11 @@ organizationsController.delete(
   }),
 )
 
+// A batch of 100 end users with their enrolment proofs is over body-parser's
+// default 100 KB. Mounted before the app's own JSON parser, which then leaves
+// the body alone.
+export const enrollmentBodyParser = express.json({ limit: '256kb' })
+
 const enrollEndUsersBody = z.object({
   endUsers: z
     .array(
@@ -511,6 +516,13 @@ const enrollEndUsersBody = z.object({
           .int()
           .positive()
           .max(Number.MAX_SAFE_INTEGER)
+          .nullish(),
+        // The auth service checks what it says, and which entries need one.
+        enrollmentProof: z
+          .object({
+            message: z.string().max(1024),
+            signature: z.string().max(200),
+          })
           .nullish(),
       }),
     )
@@ -532,8 +544,10 @@ organizationsController.post(
       res.status(400).json({
         error:
           'endUsers must be a list of 1 to 100 { address, customerReference, ' +
-          'uploadQuotaBytes? }: customerReference 1 to 128 letters, digits, ' +
-          '"-", "_", "." or ":", and uploadQuotaBytes a positive integer',
+          'uploadQuotaBytes?, enrollmentProof? }: customerReference 1 to 128 ' +
+          'letters, digits, "-", "_", "." or ":", uploadQuotaBytes a positive ' +
+          'integer, and enrollmentProof { message, signature }, a message of ' +
+          'at most 1024 characters',
       })
       return
     }

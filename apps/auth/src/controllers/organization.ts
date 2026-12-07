@@ -1,4 +1,4 @@
-import { Router, Request, Response } from 'express'
+import express, { Router, Request, Response } from 'express'
 import {
   EndUserEnrollment,
   OrganizationsUseCases,
@@ -10,7 +10,10 @@ import {
   handleAdminAuth,
   handleServiceAuth,
 } from '../services/authManager/express.js'
-import { OrganizationError } from '../errors/organizations.js'
+import {
+  EnrollmentProofError,
+  OrganizationError,
+} from '../errors/organizations.js'
 import { ApiKeyError } from '../errors/apikeys.js'
 import { parseCreateApiKeyBody } from './apiKeyBody.js'
 
@@ -19,6 +22,14 @@ const logger = createLogger('http:controllers:organization')
 export const organizationController = Router()
 
 const handleError = (error: unknown, res: Response, message: string) => {
+  if (error instanceof EnrollmentProofError) {
+    res.status(error.httpStatus).json({
+      error: error.message,
+      reason: error.reason,
+      index: error.index,
+    })
+    return
+  }
   if (error instanceof OrganizationError || error instanceof ApiKeyError) {
     res.status(error.httpStatus).json({ error: error.message })
     return
@@ -220,19 +231,37 @@ const getActorApiKeyId = (
 }
 
 // A partner's end users. The backend decides who may manage them and checks
-// what the partner gives for them; these routes check its shape.
+// what the partner gives for them; these routes check its shape. Enrolment
+// checks what a proof says.
+const isEnrollmentProof = (value: unknown) => {
+  const { message, signature } = (value ?? {}) as Record<string, unknown>
+  return (
+    typeof message === 'string' &&
+    message.length <= 1024 &&
+    typeof signature === 'string' &&
+    signature.length <= 200
+  )
+}
+
 const isEnrollment = (value: unknown): value is EndUserEnrollment => {
-  const { address, customerReference, uploadQuotaBytes } = (value ??
-    {}) as Record<string, unknown>
+  const { address, customerReference, uploadQuotaBytes, enrollmentProof } =
+    (value ?? {}) as Record<string, unknown>
   return (
     typeof address === 'string' &&
     typeof customerReference === 'string' &&
     customerReference.length >= 1 &&
     customerReference.length <= 128 &&
     (uploadQuotaBytes == null ||
-      (Number.isSafeInteger(uploadQuotaBytes) && Number(uploadQuotaBytes) > 0))
+      (Number.isSafeInteger(uploadQuotaBytes) &&
+        Number(uploadQuotaBytes) > 0)) &&
+    (enrollmentProof == null || isEnrollmentProof(enrollmentProof))
   )
 }
+
+// A batch of 100 end users with their enrolment proofs is over body-parser's
+// default 100 KB. Mounted before the app's own JSON parser, which then leaves
+// the body alone.
+export const enrollmentBodyParser = express.json({ limit: '256kb' })
 
 organizationController.post(
   '/:organizationId/end-users',
@@ -258,7 +287,7 @@ organizationController.post(
     ) {
       res.status(400).json({
         error:
-          'endUsers must be an array of 1 to 100 { address, customerReference, uploadQuotaBytes }',
+          'endUsers must be an array of 1 to 100 { address, customerReference, uploadQuotaBytes, enrollmentProof }',
       })
       return
     }
@@ -277,6 +306,12 @@ organizationController.post(
             address: endUser.address,
             customerReference: endUser.customerReference,
             uploadQuotaBytes: endUser.uploadQuotaBytes ?? null,
+            enrollmentProof: endUser.enrollmentProof
+              ? {
+                  message: endUser.enrollmentProof.message,
+                  signature: endUser.enrollmentProof.signature,
+                }
+              : null,
           })),
           maxEndUsers,
           actor,
