@@ -7,26 +7,29 @@ import {
 import { dbMigration } from '../../utils/dbMigrate.js'
 
 describe('UploadStatusUseCases.getUploadStatus', () => {
-  const rootCid = 'test-root-cid-upload-status'
-  const node = (cid: string): Node => ({
-    cid,
-    root_cid: rootCid,
-    head_cid: rootCid,
-    type: 'file',
-    encoded_node: `encoded-${cid}`,
-    piece_index: null,
-    piece_offset: null,
-    block_published_on: null,
-    tx_published_on: null,
-  })
+  // Each case saves its own root, so any one of them can run on its own.
+  const saveRoot = (
+    rootCid: string,
+    nodes: { block: number | null; archived?: boolean }[],
+  ) =>
+    nodesRepository.saveNodes(
+      nodes.map(
+        ({ block, archived }, i): Node => ({
+          cid: `${rootCid}-node-${i}`,
+          root_cid: rootCid,
+          head_cid: rootCid,
+          type: 'file',
+          encoded_node: `encoded-${rootCid}-${i}`,
+          piece_index: archived ? i : null,
+          piece_offset: archived ? 0 : null,
+          block_published_on: block,
+          tx_published_on: block === null ? null : `tx-${rootCid}-${i}`,
+        }),
+      ),
+    )
 
   beforeAll(async () => {
     await dbMigration.up()
-    await nodesRepository.saveNodes([
-      node('test-cid-upload-status-1'),
-      node('test-cid-upload-status-2'),
-      node('test-cid-upload-status-3'),
-    ])
   })
 
   afterAll(async () => {
@@ -34,16 +37,8 @@ describe('UploadStatusUseCases.getUploadStatus', () => {
   })
 
   it('reports the first block but no last block while publishing', async () => {
-    await nodesRepository.updateNodePublishedOn(
-      'test-cid-upload-status-1',
-      200,
-      'tx-1',
-    )
-    await nodesRepository.updateNodePublishedOn(
-      'test-cid-upload-status-2',
-      100,
-      'tx-2',
-    )
+    const rootCid = 'test-root-cid-upload-status-publishing'
+    await saveRoot(rootCid, [{ block: 200 }, { block: 100 }, { block: null }])
 
     await expect(
       UploadStatusUseCases.getUploadStatus(rootCid),
@@ -57,11 +52,8 @@ describe('UploadStatusUseCases.getUploadStatus', () => {
   })
 
   it('reports the last block once every node is published', async () => {
-    await nodesRepository.updateNodePublishedOn(
-      'test-cid-upload-status-3',
-      300,
-      'tx-3',
-    )
+    const rootCid = 'test-root-cid-upload-status-published'
+    await saveRoot(rootCid, [{ block: 200 }, { block: 100 }, { block: 300 }])
 
     await expect(
       UploadStatusUseCases.getUploadStatus(rootCid),
@@ -71,6 +63,27 @@ describe('UploadStatusUseCases.getUploadStatus', () => {
       archivedNodes: 0,
       minimumBlockDepth: 100,
       maximumBlockDepth: 300,
+    })
+  })
+
+  it('reports the last known block once every node is archived', async () => {
+    // One node was archived without a recorded publish block, so it will
+    // never count as published.
+    const rootCid = 'test-root-cid-upload-status-archived'
+    await saveRoot(rootCid, [
+      { block: 200, archived: true },
+      { block: 100, archived: true },
+      { block: null, archived: true },
+    ])
+
+    await expect(
+      UploadStatusUseCases.getUploadStatus(rootCid),
+    ).resolves.toEqual({
+      uploadedNodes: 2,
+      totalNodes: 3,
+      archivedNodes: 3,
+      minimumBlockDepth: 100,
+      maximumBlockDepth: 200,
     })
   })
 })

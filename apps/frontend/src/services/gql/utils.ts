@@ -2,7 +2,35 @@ import {
   GetMetadataByHeadCidQuery,
   GetMetadataByHeadCidWithOwnershipQuery,
 } from 'gql/graphql';
-import { ObjectInformation, OwnerRole, objectStatus } from '@auto-drive/models';
+import {
+  ObjectInformation,
+  ObjectUploadState,
+  OwnerRole,
+  objectStatus,
+} from '@auto-drive/models';
+
+// The same rule as the backend's getUploadStatus: no last block until nothing
+// more will be published (every node published, or every node archived).
+const toUploadState = (
+  metadata: GetMetadataByHeadCidQuery['metadata'][number],
+): ObjectUploadState => {
+  const uploadedNodes = metadata.publishedNodes?.aggregate?.count ?? 0;
+  const totalNodes = metadata.totalNodes?.aggregate?.count ?? 0;
+  const archivedNodes = metadata.archivedNodes?.aggregate?.count ?? 0;
+  const isPublishSettled =
+    uploadedNodes === totalNodes || archivedNodes === totalNodes;
+
+  return {
+    uploadedNodes,
+    totalNodes,
+    archivedNodes,
+    minimumBlockDepth:
+      metadata.minimumBlockDepth?.[0]?.block_published_on ?? null,
+    maximumBlockDepth: isPublishSettled
+      ? (metadata.maximumBlockDepth?.[0]?.block_published_on ?? null)
+      : null,
+  };
+};
 
 export const mapObjectInformationFromQueryResult = (
   result: GetMetadataByHeadCidQuery,
@@ -12,15 +40,7 @@ export const mapObjectInformationFromQueryResult = (
     throw new Error('Metadata not found');
   }
 
-  const uploadState = {
-    uploadedNodes: metadata.publishedNodes?.aggregate?.count ?? 0,
-    totalNodes: metadata.totalNodes?.aggregate?.count ?? 0,
-    archivedNodes: metadata.archivedNodes?.aggregate?.count ?? 0,
-    minimumBlockDepth:
-      metadata.minimumBlockDepth?.[0]?.block_published_on ?? null,
-    maximumBlockDepth:
-      metadata.maximumBlockDepth?.[0]?.block_published_on ?? null,
-  };
+  const uploadState = toUploadState(metadata);
 
   return {
     cid: metadata.head_cid,
@@ -42,15 +62,7 @@ export const mapObjectInformationFromQueryResultWithOwnership = (
     throw new Error('Metadata not found');
   }
 
-  const uploadState = {
-    uploadedNodes: metadata.publishedNodes?.aggregate?.count ?? 0,
-    totalNodes: metadata.totalNodes?.aggregate?.count ?? 0,
-    archivedNodes: metadata.archivedNodes?.aggregate?.count ?? 0,
-    minimumBlockDepth:
-      metadata.minimumBlockDepth?.[0]?.block_published_on ?? null,
-    maximumBlockDepth:
-      metadata.maximumBlockDepth?.[0]?.block_published_on ?? null,
-  };
+  const uploadState = toUploadState(metadata);
 
   return {
     cid: metadata.head_cid,

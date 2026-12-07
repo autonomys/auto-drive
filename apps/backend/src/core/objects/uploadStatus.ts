@@ -56,9 +56,13 @@ const getUploadStatus = async (cid: string): Promise<ObjectUploadState> => {
     rootCid: cid,
   })
 
-  const isFullyUploaded = publishedCount === totalCount
+  // The last block is known once nothing more will be published. A fully
+  // archived root also qualifies: a node can be archived with no recorded
+  // publish block (its confirmation was lost), and it will never get one.
+  const isPublishSettled =
+    publishedCount === totalCount || archivedCount === totalCount
 
-  const maximumBlockDepth = isFullyUploaded ? maxPublishedBlock : null
+  const maximumBlockDepth = isPublishSettled ? maxPublishedBlock : null
 
   logger.debug(
     'Upload status details (cid=%s, uploaded=%d, total=%d, archived=%d, minDepth=%s, maxDepth=%s)',
