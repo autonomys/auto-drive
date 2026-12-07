@@ -11,13 +11,17 @@ import {
 
 // The wallet proof is exchanged for a session right after it is signed
 const NONCE_TTL_SECONDS = 10 * 60
-// Mainnet. Partner origins accept it alone.
-const MAINNET_CHAIN_ID = 870
+// Mainnet. Partner origins and enrolment proofs accept it alone.
+export const MAINNET_CHAIN_ID = 870
 // The explorer's origins also accept 490000 while explorer tabs opened before
 // it moved to mainnet's chain ID age out. Remove 490000 about a week after the
 // explorer deploys (#983).
 const EXPLORER_CHAIN_IDS = [MAINNET_CHAIN_ID, 490000]
 export const WALLET_PROVIDER = 'web3-wallet'
+// The exact statements of a sign-in message and of an enrolment proof, so
+// neither can be used as the other.
+export const SIGN_IN_STATEMENT = 'Sign in to Auto Drive.'
+export const ENROLLMENT_STATEMENT = 'Enrol as a partner end user on Auto Drive.'
 
 export type Web3SignInRefusalReason =
   | 'nonce_expired'
@@ -25,6 +29,7 @@ export type Web3SignInRefusalReason =
   | 'origin_not_allowed'
   | 'not_enrolled'
   | 'account_closed'
+  | 'statement_not_allowed'
 
 /**
  * A sign-in refused after its signature verified. The caller holds the key,
@@ -72,7 +77,7 @@ export const createNonce = () => {
 
 // Returns when the nonce expires, or null if it was not issued here or has
 // expired
-const parseNonce = (nonce: string): Date | null => {
+export const parseNonce = (nonce: string): Date | null => {
   if (!NONCE_PATTERN.test(nonce)) return null
 
   const payload = nonce.slice(0, PAYLOAD_LENGTH)
@@ -127,6 +132,18 @@ export const getUserFromAccessToken = async (
     throw new Web3SignInRefused(
       'origin_not_allowed',
       `Unexpected origin: ${origin}`,
+    )
+  }
+  // A partner's app has no reason to send anything else. The explorer's
+  // origins refuse only an enrolment proof for now.
+  if (
+    partnerOrganizationId
+      ? siweMessage.statement !== SIGN_IN_STATEMENT
+      : siweMessage.statement === ENROLLMENT_STATEMENT
+  ) {
+    throw new Web3SignInRefused(
+      'statement_not_allowed',
+      `Unexpected statement: ${siweMessage.statement}`,
     )
   }
   const allowedChainIds = partnerOrganizationId

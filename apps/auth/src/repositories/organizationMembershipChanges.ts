@@ -15,6 +15,8 @@ type DBOrganizationMembershipChange = {
   end_user_change: EndUserChange | null
   // A bigint, which pg returns as a string.
   upload_quota_bytes: string | null
+  enrollment_message: string | null
+  enrollment_signature: string | null
   created_at: Date
 }
 
@@ -31,6 +33,8 @@ const recordChange = async (
     // For partner end users only.
     endUserChange?: EndUserChange | null
     uploadQuotaBytes?: number | null
+    // The enrolment proof an end user signed, if the enrolment needed one.
+    enrollmentProof?: { message: string; signature: string } | null
   },
   db: pg.Client,
 ): Promise<void> => {
@@ -38,8 +42,8 @@ const recordChange = async (
     `INSERT INTO users.organization_membership_changes
        (id, oauth_provider, oauth_user_id, from_organization_id,
         to_organization_id, role, actor, actor_api_key_id, end_user_change,
-        upload_quota_bytes)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+        upload_quota_bytes, enrollment_message, enrollment_signature)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
     [
       v4(),
       change.oauthProvider,
@@ -51,6 +55,8 @@ const recordChange = async (
       change.actorApiKeyId ?? null,
       change.endUserChange ?? null,
       change.uploadQuotaBytes ?? null,
+      change.enrollmentProof?.message ?? null,
+      change.enrollmentProof?.signature ?? null,
     ],
   )
 }

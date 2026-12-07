@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, jest } from '@jest/globals'
 import { AuthManager } from '../../src/infrastructure/services/auth/index.js'
-import { ServiceUnavailableError } from '../../src/errors/index.js'
+import {
+  BadRequestError,
+  EnrollmentProofRefusedError,
+  ServiceUnavailableError,
+} from '../../src/errors/index.js'
 import { config } from '../../src/config.js'
 
 describe('Auth service organization requests', () => {
@@ -49,5 +53,25 @@ describe('Auth service organization requests', () => {
       new ServiceUnavailableError(error),
     )
     expect(result._unsafeUnwrapErr()).toBeInstanceOf(ServiceUnavailableError)
+  })
+
+  it('passes on the reason and entry of a refused enrolment proof', async () => {
+    const enroll = () =>
+      AuthManager.enrollOrganizationEndUsers('org-1', [], 10, 'actor', null)
+    const error = 'The enrolment proof has expired'
+
+    answer(400, { error, reason: 'enrollment_proof_expired', index: 3 })
+    const refused = (await enroll())._unsafeUnwrapErr()
+    expect(refused).toBeInstanceOf(EnrollmentProofRefusedError)
+    expect(refused).toMatchObject({
+      message: error,
+      reason: 'enrollment_proof_expired',
+      index: 3,
+    })
+
+    answer(400, { error: 'Invalid address: 0x1' })
+    const invalid = (await enroll())._unsafeUnwrapErr()
+    expect(invalid).not.toBeInstanceOf(EnrollmentProofRefusedError)
+    expect(invalid).toEqual(new BadRequestError('Invalid address: 0x1'))
   })
 })
