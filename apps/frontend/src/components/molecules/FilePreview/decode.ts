@@ -17,6 +17,62 @@ export class DecryptionError extends Error {
   }
 }
 
+const IMAGE_EXTENSIONS = [
+  'jpg',
+  'jpeg',
+  'png',
+  'gif',
+  'svg',
+  'webp',
+  'bmp',
+  'ico',
+];
+const MEDIA_EXTENSIONS = [
+  'mp4',
+  'webm',
+  'avi',
+  'mov',
+  'mkv',
+  'flv',
+  'wmv',
+  'mp3',
+  'wav',
+  'ogg',
+  'flac',
+  'm4a',
+  'aac',
+];
+const BINARY_TYPE = 'application/octet-stream';
+
+// The type a preview blob carries is the one its viewer displays, so the
+// checks below repeat, in the same order, how FilePreview in
+// @autonomys/auto-design-system picks a viewer from the declared MIME type and
+// the name's extension. The type detected from the bytes is kept only where
+// that viewer can show it.
+export const previewBlobType = (
+  metadata: OffchainMetadata,
+  detectedType: string,
+): string => {
+  const extension = metadata.name?.split('.').pop()?.toLowerCase() ?? '';
+  const mimeType =
+    'mimeType' in metadata ? (metadata.mimeType?.toLowerCase() ?? '') : '';
+
+  if (mimeType.startsWith('image/') || IMAGE_EXTENSIONS.includes(extension)) {
+    return detectedType.startsWith('image/') ? detectedType : BINARY_TYPE;
+  }
+  if (mimeType === 'application/pdf' || extension === 'pdf') {
+    return 'application/pdf';
+  }
+  if (
+    mimeType.startsWith('video/') ||
+    mimeType.startsWith('audio/') ||
+    MEDIA_EXTENSIONS.includes(extension)
+  ) {
+    return /^(video|audio)\//.test(detectedType) ? detectedType : BINARY_TYPE;
+  }
+  return BINARY_TYPE;
+};
+
 // Collect a download stream into a single contiguous byte array, bailing out
 // promptly if the preview request has been superseded/aborted.
 export const collectStream = async (
