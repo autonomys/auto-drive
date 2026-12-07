@@ -10,5 +10,5 @@
     missingok
     notifempty
     copytruncate
-    su ubuntu ubuntu
+    su root root
 }

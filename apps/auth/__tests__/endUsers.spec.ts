@@ -2,7 +2,9 @@ import { jest } from '@jest/globals'
 import express from 'express'
 import { Server } from 'http'
 import { AddressInfo } from 'net'
-import { Wallet } from 'ethers'
+import { randomBytes } from 'crypto'
+import { HDNodeWallet, Wallet, getAddress, hexlify } from 'ethers'
+import { SiweMessage } from 'siwe'
 import {
   EndUserChange,
   OrganizationRole,
@@ -20,8 +22,12 @@ import {
   organizationMembersRepository,
   organizationMembershipChangesRepository,
   usersRepository,
+  walletNoncesRepository,
 } from '../src/repositories/index.js'
-import { organizationController } from '../src/controllers/organization.js'
+import {
+  enrollmentBodyParser,
+  organizationController,
+} from '../src/controllers/organization.js'
 import { config } from '../src/config.js'
 import {
   OrganizationConflictError,
@@ -31,12 +37,27 @@ import {
 import { DeletionUseCases } from '../src/useCases/deletion.js'
 import { dbMigration } from './utils/dbMigrate.js'
 import { createUnonboardedUser } from './utils/mocks.js'
+import { addPartnerOrigin, signEnrollmentProof } from './utils/enrollmentProof.js'
 
 const ACTOR = 'org-admin-public-id'
 const WALLET = 'web3-wallet'
 const MAX_END_USERS = 100
 
-const newAddress = () => Wallet.createRandom().address
+// Each address's wallet, so enrolling it can carry a proof it signed.
+const wallets = new Map<string, HDNodeWallet>()
+const newWallet = () => {
+  const wallet = Wallet.createRandom()
+  wallets.set(wallet.address, wallet)
+  return wallet
+}
+const newAddress = () => newWallet().address
+const walletOf = (address: string) => {
+  try {
+    return wallets.get(getAddress(address))
+  } catch {
+    return undefined
+  }
+}
 
 // Every refusal over an address or reference looks the same.
 const conflict = () =>
@@ -65,6 +86,8 @@ describe('End users', () => {
     await getDatabase()
     await dbMigration.up()
     const app = express()
+    // As the auth service mounts them.
+    app.post('/organizations/:organizationId/end-users', enrollmentBodyParser)
     app.use(express.json())
     app.use('/organizations', organizationController)
     server = app.listen(0)
@@ -86,13 +109,48 @@ describe('End users', () => {
     jest.restoreAllMocks()
   })
 
-  const enroll = (
+  // Each organisation's partner origin, added when it first needs one.
+  const origins = new Map<string, string>()
+  const originOf = async (organizationId = partnerId) => {
+    if (!origins.has(organizationId)) {
+      origins.set(organizationId, await addPartnerOrigin(organizationId))
+    }
+    return origins.get(organizationId) as string
+  }
+  const proofFor = async (
+    address: string,
+    organizationId = partnerId,
+    overrides = {},
+  ) =>
+    signEnrollmentProof(
+      walletOf(address) as HDNodeWallet,
+      await originOf(organizationId),
+      overrides,
+    )
+  // Gives each entry without an enrolment proof one its address signed, as a
+  // partner's app does, unless `proofs` is false.
+  const withProofs = (endUsers: EndUserEnrollment[], organizationId: string) =>
+    Promise.all(
+      endUsers.map(async (entry) =>
+        entry.enrollmentProof === undefined && walletOf(entry.address)
+          ? {
+              ...entry,
+              enrollmentProof: await proofFor(entry.address, organizationId),
+            }
+          : entry,
+      ),
+    )
+  const enroll = async (
     endUsers: EndUserEnrollment[],
-    { organizationId = partnerId, maxEndUsers = MAX_END_USERS } = {},
+    {
+      organizationId = partnerId,
+      maxEndUsers = MAX_END_USERS,
+      proofs = true,
+    } = {},
   ) =>
     OrganizationsUseCases.enrollEndUsers({
       organizationId,
-      endUsers,
+      endUsers: proofs ? await withProofs(endUsers, organizationId) : endUsers,
       maxEndUsers,
       actor: ACTOR,
     })
@@ -102,6 +160,17 @@ describe('End users', () => {
       address,
       actor: ACTOR,
     })
+  // Closes the user's account as the deletion job does once its grace period
+  // is over.
+  const closeAccount = async (address: string) => {
+    const user = (await UsersUseCases.getUserByOAuthUser({
+      provider: WALLET,
+      id: address,
+    })) as User
+    const request = await DeletionUseCases.requestDeletion(user)
+    await DeletionUseCases.markAsProcessing(request.id)
+    await DeletionUseCases.anonymiseUser(request.id)
+  }
   const list = (limit = 100, offset = 0, organizationId = partnerId) =>
     OrganizationsUseCases.listEndUsers({ organizationId, limit, offset })
   const membershipOf = (address: string) =>
@@ -547,7 +616,13 @@ describe('End users', () => {
           authorization: `Bearer ${config.apiSecret}`,
         },
         body: JSON.stringify({
-          endUsers: [{ address: other, customerReference: 'customer-2' }],
+          endUsers: [
+            {
+              address: other,
+              customerReference: 'customer-2',
+              enrollmentProof: await proofFor(other),
+            },
+          ],
           maxEndUsers: MAX_END_USERS,
           actor: ACTOR,
         }),
@@ -568,7 +643,12 @@ describe('End users', () => {
     const address = newAddress()
     await OrganizationsUseCases.enrollEndUsers({
       organizationId: partnerId,
-      endUsers: [endUser(address, 'customer-1')],
+      endUsers: [
+        {
+          ...endUser(address, 'customer-1'),
+          enrollmentProof: await proofFor(address),
+        },
+      ],
       maxEndUsers: MAX_END_USERS,
       actor: ACTOR,
       actorApiKeyId: 'enrolling-key',
@@ -734,8 +814,9 @@ describe('End users', () => {
         body: body === undefined ? undefined : JSON.stringify(body),
       })
     const address = newAddress()
+    const enrollmentProof = await proofFor(address)
     const valid = {
-      endUsers: [{ address, customerReference: 'customer-1' }],
+      endUsers: [{ address, customerReference: 'customer-1', enrollmentProof }],
       maxEndUsers: 10,
       actor: ACTOR,
     }
@@ -757,6 +838,16 @@ describe('End users', () => {
         endUsers: [{ address, customerReference: 'c', uploadQuotaBytes: '1' }],
       },
       { ...valid, endUsers: [{ address: '0x1234', customerReference: 'c' }] },
+      ...[
+        'proof',
+        { message: enrollmentProof.message },
+        { ...enrollmentProof, signature: 1 },
+        { ...enrollmentProof, message: 'm'.repeat(1025) },
+        { ...enrollmentProof, signature: 's'.repeat(201) },
+      ].map((proof) => ({
+        ...valid,
+        endUsers: [{ ...valid.endUsers[0], enrollmentProof: proof }],
+      })),
       { ...valid, maxEndUsers: undefined },
       { ...valid, maxEndUsers: -1 },
       { ...valid, actorApiKeyId: 1 },
@@ -822,18 +913,6 @@ describe('End users', () => {
         actor: ACTOR,
         actorApiKeyId,
       })
-
-    // Closes the user's account as the deletion job does once its grace
-    // period is over.
-    const closeAccount = async (address: string) => {
-      const user = (await UsersUseCases.getUserByOAuthUser({
-        provider: WALLET,
-        id: address,
-      })) as User
-      const request = await DeletionUseCases.requestDeletion(user)
-      await DeletionUseCases.markAsProcessing(request.id)
-      await DeletionUseCases.anonymiseUser(request.id)
-    }
 
     it('changes the quota of an active end user and records each change', async () => {
       const address = newAddress()
@@ -1039,6 +1118,421 @@ describe('End users', () => {
       )
       expect((await patch(valid, newAddress())).status).toBe(404)
       expect((await patch(valid, 'not-an-address')).status).toBe(400)
+    })
+  })
+
+  describe('enrolment proofs', () => {
+    const refused = (promise: Promise<unknown>) =>
+      promise.then(
+        () => null,
+        (error) => error,
+      )
+    const refusal = (reason: string, index = 0) =>
+      expect.objectContaining({ httpStatus: 400, reason, index })
+    const withProof = (
+      entry: EndUserEnrollment,
+      enrollmentProof: EndUserEnrollment['enrollmentProof'],
+    ) => ({ ...entry, enrollmentProof })
+    const usedNonces = async () => {
+      const db = await getDatabase()
+      const { rows } = await db.query(
+        'SELECT COUNT(*) AS count FROM users.wallet_nonces',
+      )
+      return Number(rows[0].count)
+    }
+    // The proofs recorded with the address's enrolments, oldest first.
+    const recordedProofs = async (address: string) => {
+      const db = await getDatabase()
+      const { rows } = await db.query(
+        `SELECT enrollment_message AS message, enrollment_signature AS signature
+         FROM users.organization_membership_changes
+         WHERE oauth_provider = $1 AND oauth_user_id = $2
+           AND from_organization_id IS NULL
+         ORDER BY created_at, id`,
+        [WALLET, address],
+      )
+      return rows.map((row) => (row.message === null ? null : row))
+    }
+
+    it('refuses a new address without a valid proof from it, and creates nothing', async () => {
+      const address = newAddress()
+      const wallet = walletOf(address) as HDNodeWallet
+      const other = newWallet()
+      const otherPartner = (
+        await OrganizationsUseCases.createOrganization('Other')
+      ).id
+      const signed = await proofFor(address)
+      const usedBefore = await usedNonces()
+
+      for (const [proof, reason] of [
+        [undefined, 'enrollment_proof_missing'],
+        [null, 'enrollment_proof_missing'],
+        [{ ...signed, message: 'not a message' }, 'enrollment_proof_invalid'],
+        [
+          await proofFor(address, partnerId, {
+            statement: 'Sign in to Auto Drive.',
+          }),
+          'enrollment_proof_invalid',
+        ],
+        [
+          await proofFor(address, partnerId, { chainId: 490000 }),
+          'enrollment_proof_invalid',
+        ],
+        // Another address's own proof.
+        [
+          await signEnrollmentProof(other, await originOf()),
+          'enrollment_proof_invalid',
+        ],
+        // The address's message, signed by another key.
+        [
+          { ...signed, signature: await other.signMessage(signed.message) },
+          'enrollment_proof_invalid',
+        ],
+        [{ ...signed, signature: '0x1234' }, 'enrollment_proof_invalid'],
+        // For another organization's origin.
+        [
+          await signEnrollmentProof(wallet, await originOf(otherPartner)),
+          'enrollment_proof_origin_mismatch',
+        ],
+        [
+          await proofFor(address, partnerId, { domain: 'elsewhere.example' }),
+          'enrollment_proof_origin_mismatch',
+        ],
+        [
+          await proofFor(address, partnerId, { nonce: '0'.repeat(72) }),
+          'enrollment_proof_expired',
+        ],
+        [
+          await proofFor(address, partnerId, {
+            expirationTime: new Date(Date.now() - 1000).toISOString(),
+          }),
+          'enrollment_proof_expired',
+        ],
+      ] as const) {
+        expect([
+          reason,
+          await refused(
+            enroll([withProof(endUser(address, 'customer-1'), proof)], {
+              proofs: false,
+            }),
+          ),
+        ]).toEqual([reason, refusal(reason)])
+      }
+
+      expect(
+        await usersRepository.getUserByOAuthInformation(WALLET, address),
+      ).toBeUndefined()
+      expect(await changes()).toEqual([])
+      expect(await usedNonces()).toBe(usedBefore)
+    })
+
+    it('refuses an organization without a partner origin', async () => {
+      const unregistered = (
+        await OrganizationsUseCases.createOrganization('Unregistered')
+      ).id
+      const address = newAddress()
+      const proof = await signEnrollmentProof(
+        walletOf(address) as HDNodeWallet,
+        'https://app.unregistered.example',
+      )
+
+      expect(
+        await refused(
+          enroll([withProof(endUser(address, 'customer-1'), proof)], {
+            organizationId: unregistered,
+            proofs: false,
+          }),
+        ),
+      ).toEqual(refusal('enrollment_proof_origin_mismatch'))
+    })
+
+    it('names the first entry whose proof fails, even when another entry conflicts', async () => {
+      const [own, missing, invalid] = [newAddress(), newAddress(), newAddress()]
+      await enroll([endUser(own, 'own', 1024)])
+
+      // Another quota for an active end user is a conflict, checked after
+      // every proof.
+      expect(
+        await refused(
+          enroll(
+            [
+              endUser(own, 'own', 2048),
+              withProof(endUser(invalid, 'invalid'), {
+                ...(await proofFor(invalid)),
+                signature: '0x',
+              }),
+              endUser(missing, 'missing'),
+            ],
+            { proofs: false },
+          ),
+        ),
+      ).toEqual(refusal('enrollment_proof_invalid', 1))
+      // With a proof, the conflict is the same 409 as without one.
+      await expect(
+        enroll([
+          withProof(endUser(own, 'own', 2048), await proofFor(own)),
+          endUser(missing, 'missing'),
+        ]),
+      ).rejects.toThrow(conflict())
+      // Each proof needs its own nonce.
+      const { nonce } = new SiweMessage((await proofFor(missing)).message)
+      expect(
+        await refused(
+          enroll(
+            [
+              withProof(
+                endUser(missing, 'missing'),
+                await proofFor(missing, partnerId, { nonce }),
+              ),
+              withProof(
+                endUser(invalid, 'invalid'),
+                await proofFor(invalid, partnerId, { nonce }),
+              ),
+            ],
+            { proofs: false },
+          ),
+        ),
+      ).toEqual(refusal('enrollment_proof_invalid', 1))
+    })
+
+    it('answers the same whether or not the address has an Auto Drive user', async () => {
+      const selfSignedUp = newAddress()
+      await UsersUseCases.onboardUser(
+        (await UsersUseCases.getUserByOAuthUser({
+          provider: WALLET,
+          id: selfSignedUp,
+        }))!,
+      )
+      const elsewhere = newAddress()
+      const otherPartner = (
+        await OrganizationsUseCases.createOrganization('Other')
+      ).id
+      await enroll([endUser(elsewhere, 'customer-1')], {
+        organizationId: otherPartner,
+      })
+      const stranger = newWallet()
+
+      const answers = []
+      for (const address of [newAddress(), selfSignedUp, elsewhere]) {
+        for (const proof of [
+          null,
+          await signEnrollmentProof(stranger, await originOf()),
+        ]) {
+          const { message, reason, index } = await refused(
+            enroll([withProof(endUser(address, 'probe'), proof)], {
+              proofs: false,
+            }),
+          )
+          answers.push(JSON.stringify({ message, reason, index }))
+        }
+      }
+      expect(new Set(answers).size).toBe(2)
+      expect(answers.slice(0, 2)).toEqual(answers.slice(2, 4))
+      expect(answers.slice(0, 2)).toEqual(answers.slice(4, 6))
+    })
+
+    it('uses up no proof in a refused batch, and each proof once', async () => {
+      const [first, second, member] = [newAddress(), newAddress(), newAddress()]
+      await OrganizationsUseCases.addMember({
+        organizationId: partnerId,
+        publicId: (await UsersUseCases.onboardUser(
+          (await UsersUseCases.getUserByOAuthUser({
+            provider: WALLET,
+            id: member,
+          }))!,
+        ))!.publicId,
+        role: OrganizationRole.Member,
+        actor: ACTOR,
+      })
+      const batch = [
+        withProof(endUser(first, 'customer-1'), await proofFor(first)),
+        withProof(endUser(second, 'customer-2'), await proofFor(second)),
+      ]
+      const usedBefore = await usedNonces()
+
+      expect(
+        await refused(
+          enroll([batch[0], withProof(batch[1], null)], { proofs: false }),
+        ),
+      ).toEqual(refusal('enrollment_proof_missing', 1))
+      await expect(
+        enroll([...batch, endUser(member, 'customer-3')]),
+      ).rejects.toThrow(conflict())
+      expect(await usedNonces()).toBe(usedBefore)
+
+      // The corrected batch, with the same proofs.
+      const enrolled = await enroll(batch, { proofs: false })
+      expect(enrolled).toHaveLength(2)
+      expect(await usedNonces()).toBe(usedBefore + 2)
+      // A retry gets the same end users, with the spent proofs or none.
+      await expect(enroll(batch, { proofs: false })).resolves.toEqual(enrolled)
+      await expect(
+        enroll(
+          batch.map((entry) => withProof(entry, null)),
+          { proofs: false },
+        ),
+      ).resolves.toEqual(enrolled)
+      expect(
+        (await changes()).filter(
+          (change) => change.role === OrganizationRole.PartnerEndUser,
+        ),
+      ).toHaveLength(2)
+
+      // A spent proof can't enrol them again once it is needed.
+      await closeAccount(first)
+      expect(
+        await refused(enroll([batch[0]], { proofs: false })),
+      ).toEqual(refusal('enrollment_proof_expired'))
+      // Nor can a nonce a sign-in used.
+      const proof = await proofFor(first)
+      const { nonce } = new SiweMessage(proof.message)
+      await walletNoncesRepository.markNonceUsed(
+        nonce,
+        new Date(Date.now() + 60_000),
+      )
+      expect(
+        await refused(enroll([withProof(batch[0], proof)], { proofs: false })),
+      ).toEqual(refusal('enrollment_proof_expired'))
+    })
+
+    it('needs no proof for a removed end user, and a fresh one after they closed their account', async () => {
+      const address = newAddress()
+      const proof = await proofFor(address)
+      await enroll([withProof(endUser(address, 'customer-1'), proof)])
+      await remove(address)
+
+      await expect(
+        enroll([endUser(address, 'customer-1')], { proofs: false }),
+      ).resolves.toEqual([expect.objectContaining({ removedAt: null })])
+
+      await closeAccount(address)
+      expect(
+        await refused(
+          enroll([endUser(address, 'customer-1')], { proofs: false }),
+        ),
+      ).toEqual(refusal('enrollment_proof_missing'))
+      const fresh = await proofFor(address)
+      await expect(
+        enroll([withProof(endUser(address, 'customer-1'), fresh)], {
+          proofs: false,
+        }),
+      ).resolves.toEqual([
+        expect.objectContaining({ removedAt: null, closedAt: null }),
+      ])
+
+      // The proof is kept with each enrolment that needed one.
+      expect(await recordedProofs(address)).toEqual([proof, null, fresh])
+    })
+
+    it('refuses without a proof someone who closes their account during the enrolment', async () => {
+      const address = newAddress()
+      await enroll([endUser(address, 'customer-1')])
+      const before = await organizationMembersRepository.getEndUsersByUsers(
+        partnerId,
+        WALLET,
+        [address],
+        await getDatabase(),
+      )
+      await closeAccount(address)
+      // As read before the closure committed.
+      jest
+        .spyOn(organizationMembersRepository, 'getEndUsersByUsers')
+        .mockResolvedValue(before)
+
+      expect(
+        await refused(
+          enroll([endUser(address, 'customer-1')], { proofs: false }),
+        ),
+      ).toEqual(refusal('enrollment_proof_missing'))
+      expect(await membershipOf(address)).toMatchObject({
+        end_user_closed_at: expect.any(Date),
+      })
+    })
+
+    it('enrols an address once when one proof is used concurrently', async () => {
+      const address = newAddress()
+      const entry = withProof(
+        endUser(address, 'customer-1'),
+        await proofFor(address),
+      )
+
+      const [first, second] = await Promise.all([
+        enroll([entry], { proofs: false }),
+        enroll([entry], { proofs: false }),
+      ])
+      expect(first).toEqual(second)
+      expect(await changes()).toHaveLength(1)
+
+      // Under another reference, the second is a conflict.
+      const other = newAddress()
+      const proof = await proofFor(other)
+      const results = await Promise.allSettled(
+        ['customer-2', 'customer-3'].map((reference) =>
+          enroll([withProof(endUser(other, reference), proof)], {
+            proofs: false,
+          }),
+        ),
+      )
+      expect(results.map((r) => r.status).sort()).toEqual([
+        'fulfilled',
+        'rejected',
+      ])
+      expect(
+        results.find((r) => r.status === 'rejected')?.reason,
+      ).toStrictEqual(conflict())
+    })
+
+    it('answers a refused proof with its reason and entry, and takes 100 entries at the largest sizes', async () => {
+      const call = (body: unknown) =>
+        fetch(`${baseUrl}/organizations/${partnerId}/end-users`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${config.apiSecret}`,
+          },
+          body: JSON.stringify(body),
+        })
+      const origin = await originOf()
+
+      const missing = await call({
+        endUsers: [{ address: newAddress(), customerReference: 'customer-1' }],
+        maxEndUsers: MAX_END_USERS,
+        actor: ACTOR,
+      })
+      expect(missing.status).toBe(400)
+      expect(await missing.json()).toEqual({
+        error: 'An enrolment proof from the address is required',
+        reason: 'enrollment_proof_missing',
+        index: 0,
+      })
+
+      // Each message padded to 1024 characters.
+      const endUsers = await Promise.all(
+        Array.from({ length: 100 }, async (_, i) => {
+          const wallet = new Wallet(hexlify(randomBytes(32)))
+          const base = (await signEnrollmentProof(wallet, origin)).message
+          const proof = await signEnrollmentProof(wallet, origin, {
+            requestId: 'r'.repeat(1024 - base.length - '\nRequest ID: '.length),
+          })
+          expect(proof.message).toHaveLength(1024)
+          return {
+            address: wallet.address,
+            customerReference: `${i}`.padStart(128, '0'),
+            uploadQuotaBytes: Number.MAX_SAFE_INTEGER,
+            enrollmentProof: proof,
+          }
+        }),
+      )
+      const body = {
+        endUsers,
+        maxEndUsers: MAX_END_USERS,
+        actor: ACTOR,
+        actorApiKeyId: 'k'.repeat(64),
+      }
+      expect(JSON.stringify(body).length).toBeGreaterThan(100 * 1024)
+      const enrolled = await call(body)
+      expect(enrolled.status).toBe(200)
+      expect(await enrolled.json()).toHaveLength(100)
     })
   })
 })

@@ -202,6 +202,28 @@ export class BadRequestError extends HttpError {
   }
 }
 
+// An enrolment refused for one entry's proof, which the auth service names by
+// its index in the batch with a reason the partner's backend can act on, such
+// as enrollment_proof_expired.
+export class EnrollmentProofRefusedError extends BadRequestError {
+  constructor(
+    message: string,
+    public readonly reason: string,
+    public readonly index: number,
+  ) {
+    super(message)
+    this.name = 'EnrollmentProofRefusedError'
+  }
+
+  handleResponse(res: Response) {
+    res.status(this.statusCode).json({
+      error: this.message,
+      reason: this.reason,
+      index: this.index,
+    })
+  }
+}
+
 // 409 Conflict — request is valid but the resource is in the wrong state for
 // the operation (e.g. trying to reprocess an intent that is not OVER_CAP).
 export class ConflictError extends HttpError {

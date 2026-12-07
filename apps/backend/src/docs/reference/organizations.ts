@@ -98,7 +98,7 @@ export const organizations = {
     '/organizations/{organizationId}/end-users': {
       post: {
         summary: 'Organizations - Enroll end users',
-        description: `${endUsersAccess('`end_user_enrollment`')} End users are a partner's customers, each identified by a wallet address. They own the files they upload, which are charged to the organization's account, and are not members of the organization. All or none of the end users in a request are enrolled. A customer reference is permanent once given to an address. An end user already enrolled with the same customer reference and quota is returned as it is, so a request can be retried. A removed end user is enrolled again with the quota of the request, under the same customer reference only.`,
+        description: `${endUsersAccess('`end_user_enrollment`')} End users are a partner's customers, each identified by a wallet address. They own the files they upload, which are charged to the organization's account, and are not members of the organization. All or none of the end users in a request are enrolled. A customer reference is permanent once given to an address. An end user already enrolled with the same customer reference and quota is returned as it is, so a request can be retried. A removed end user is enrolled again with the quota of the request, under the same customer reference only.\n\nEach entry needs an \`enrollmentProof\` signed by its address, unless the address is already an end user of the organization who hasn't closed their account: retries and re-enrolling removed end users need none. See "Enrolling an end user" in the introduction.`,
         tags: ['Auto Drive API'],
         servers: autoDriveServers,
         parameters: [organizationIdParameter],
@@ -135,6 +135,21 @@ export const organizations = {
                           description:
                             'The upload quota of the end user, at most the per-person maximum of the organization. Omitted to follow its per-person default.',
                         },
+                        enrollmentProof: {
+                          type: 'object',
+                          nullable: true,
+                          required: ['message', 'signature'],
+                          description:
+                            'An EIP-4361 message signed by the address, with the statement "Enrol as a partner end user on Auto Drive.", one of the partner origins of the organization as `uri` and its host as `domain`, chain ID 870 and a nonce from `POST /users/web3/nonce` on the auth API that is still valid and hasn\'t been used. Signing is off-chain (`personal_sign`): the key needs no tokens. Contract wallets are not supported.',
+                          properties: {
+                            message: { type: 'string', maxLength: 1024 },
+                            signature: {
+                              type: 'string',
+                              maxLength: 200,
+                              description: 'The 0x-prefixed signature',
+                            },
+                          },
+                        },
                       },
                     },
                   },
@@ -159,7 +174,27 @@ export const organizations = {
           },
           '400': {
             description:
-              'An invalid body or address, an address or customer reference given twice, or a quota above the per-person maximum of the organization',
+              'An invalid body or address, an address or customer reference given twice, or a quota above the per-person maximum of the organization. Or an entry whose enrolment proof is refused, answered as `{ error, reason, index }`: `index` is the entry, the first refused in request order, and `reason` is `enrollment_proof_missing`, `enrollment_proof_invalid` (the statement, chain ID, address or signature), `enrollment_proof_expired` (the message or its nonce expired, or the nonce was used) or `enrollment_proof_origin_mismatch` (not one of the partner origins of the organization). Proofs are checked after the body, addresses and quotas, and before any 409, and a refused request uses up none of them: fix or drop the entry and send the request again.',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    error: { type: 'string' },
+                    reason: {
+                      type: 'string',
+                      enum: [
+                        'enrollment_proof_missing',
+                        'enrollment_proof_invalid',
+                        'enrollment_proof_expired',
+                        'enrollment_proof_origin_mismatch',
+                      ],
+                    },
+                    index: { type: 'integer' },
+                  },
+                },
+              },
+            },
           },
           '401': { description: 'Unauthorized' },
           '403': {
