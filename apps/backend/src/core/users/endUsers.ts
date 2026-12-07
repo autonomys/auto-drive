@@ -14,7 +14,7 @@ import {
   PartnerEndUserEnrollment,
 } from '../../infrastructure/services/auth/index.js'
 import { BadRequestError, ForbiddenError } from '../../errors/index.js'
-import { getPartnerAccount } from './organizations.js'
+import { canSetEndUserLimits, getPartnerAccount } from './organizations.js'
 import { sendEndUserMetric } from './endUserQuota.js'
 import { accountsRepository } from '../../infrastructure/repositories/users/accounts.js'
 import { config } from '../../config.js'
@@ -214,8 +214,8 @@ const setEndUserQuota = async (
 
 /**
  * The partner's account-wide settings for what its end users and keys can
- * spend are set by its admins only, signed in: no API key can, so a leaked
- * one can't raise them. Returns the partner's account.
+ * spend, set as canSetEndUserLimits allows, which the overview reports too.
+ * Returns the partner's account.
  */
 const authorizeSpendSetting = async (
   executor: UserWithOrganization,
@@ -233,9 +233,9 @@ const authorizeSpendSetting = async (
   }
   const partnerAccount = await getPartnerAccount(organizationId)
   if (partnerAccount.isErr()) return err(partnerAccount.error)
-  const isAdmin = await isOrganizationAdmin(executor, organizationId)
-  if (isAdmin.isErr()) return err(isAdmin.error)
-  if (!isAdmin.value) return refused()
+  const organization = await AuthManager.getOrganization(organizationId)
+  if (organization.isErr()) return err(organization.error)
+  if (!canSetEndUserLimits(executor, organization.value)) return refused()
   return ok(partnerAccount.value)
 }
 

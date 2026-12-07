@@ -643,6 +643,66 @@ describe('End users', () => {
     )
   })
 
+  it('counts the end users that are not removed, as the cap does', async () => {
+    const count = () => OrganizationsUseCases.countActiveEndUsers(partnerId)
+    expect(await count()).toBe(0)
+
+    const [first, second] = [newAddress(), newAddress()]
+    await enroll([endUser(first, 'c1'), endUser(second, 'c2')])
+    expect(await count()).toBe(2)
+
+    // Closing an account removes the end user too, so this covers both.
+    await remove(second)
+    expect(await count()).toBe(1)
+    // Members and other organizations' end users don't count.
+    const otherPartner = (
+      await OrganizationsUseCases.createOrganization('Other')
+    ).id
+    await enroll([endUser(newAddress(), 'c1')], {
+      organizationId: otherPartner,
+    })
+    expect(await count()).toBe(1)
+
+    await expect(
+      OrganizationsUseCases.countActiveEndUsers('no-such-org'),
+    ).rejects.toBeInstanceOf(OrganizationNotFoundError)
+  })
+
+  it('reads members and the end-user count quickly with 10,000 end users', async () => {
+    const db = await getDatabase()
+    const member = await onboard()
+    await OrganizationsUseCases.addMember({
+      organizationId: partnerId,
+      publicId: member.publicId,
+      role: OrganizationRole.Member,
+      actor: ACTOR,
+    })
+    // Every tenth one removed.
+    await db.query(
+      `INSERT INTO users.users_organizations
+         (oauth_provider, oauth_user_id, organization_id, role,
+          customer_reference, end_user_removed_at)
+       SELECT $1, 'bulk-' || i, $2, $3, 'bulk-' || i,
+         CASE WHEN i % 10 = 0 THEN NOW() END
+       FROM generate_series(1, 10000) AS i`,
+      [WALLET, partnerId, OrganizationRole.PartnerEndUser],
+    )
+
+    const started = Date.now()
+    const [organization, active] = await Promise.all([
+      OrganizationsUseCases.getOrganization(partnerId),
+      OrganizationsUseCases.countActiveEndUsers(partnerId),
+    ])
+    const elapsed = Date.now() - started
+
+    expect(organization.memberships).toEqual([
+      { publicId: member.publicId, role: OrganizationRole.Member },
+    ])
+    expect(active).toBe(9000)
+    // The organization page waits on both. A generous bound, for slow CI.
+    expect(elapsed).toBeLessThan(500)
+  })
+
   it('leaves end users out of members, member counts and admin search', async () => {
     const member = await onboard()
     await OrganizationsUseCases.addMember({
@@ -789,6 +849,18 @@ describe('End users', () => {
       endUsers: [expect.objectContaining({ address })],
       totalCount: 1,
     })
+
+    expect((await call('GET', '/count', undefined, 'no')).status).toBe(401)
+    const counted = await call('GET', '/count')
+    expect(counted.status).toBe(200)
+    expect(await counted.json()).toEqual({ activeCount: 1 })
+    expect(
+      (
+        await fetch(`${baseUrl}/organizations/no-such-org/end-users/count`, {
+          headers: { authorization: `Bearer ${config.apiSecret}` },
+        })
+      ).status,
+    ).toBe(404)
 
     expect((await call('DELETE', `/${address}`, {})).status).toBe(400)
     expect(

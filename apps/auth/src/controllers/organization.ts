@@ -327,6 +327,25 @@ organizationController.get(
   },
 )
 
+organizationController.get(
+  '/:organizationId/end-users/count',
+  async (req: Request, res: Response) => {
+    if (!handleServiceAuth(req, res)) {
+      return
+    }
+
+    try {
+      res.json({
+        activeCount: await OrganizationsUseCases.countActiveEndUsers(
+          req.params.organizationId,
+        ),
+      })
+    } catch (error) {
+      handleError(error, res, 'Failed to count end users')
+    }
+  },
+)
+
 organizationController.delete(
   '/:organizationId/end-users/:address',
   async (req: Request, res: Response) => {

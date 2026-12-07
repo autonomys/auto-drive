@@ -1,0 +1,329 @@
+'use client';
+
+import { ReactNode, useState } from 'react';
+import toast from 'react-hot-toast';
+import { useMutation } from '@tanstack/react-query';
+import { Contact, TriangleAlert } from 'lucide-react';
+import { Button } from '@auto-drive/ui';
+import { OrganizationOverview } from '@auto-drive/models';
+import { useNetwork } from '@/contexts/network';
+import { ByteAmountInput } from '@/components/molecules/ByteAmountInput';
+import { amountToBytes, bytesToAmount, ByteUnit } from '@/utils/byteUnits';
+import { formatStorageSize } from '@/utils/number';
+
+const size = (bytes: string | number) => formatStorageSize(Number(bytes), 2);
+
+/** What end users can't upload without, or nothing once they can. */
+export const missingEndUserSettings = (
+  overview: OrganizationOverview,
+): string[] => [
+  ...(overview.maxEndUserQuotaBytes === '0'
+    ? ['a per-person maximum above 0']
+    : []),
+  ...(overview.dailyUploadLimitBytes === null && !overview.dailyUploadLimitOff
+    ? ['a daily upload limit (or switch it off)']
+    : []),
+];
+
+const Setting = ({
+  title,
+  value,
+  children,
+}: {
+  title: string;
+  value: string;
+  children: ReactNode;
+}) => (
+  <div className='space-y-2 rounded-lg border border-gray-200 p-4'>
+    <div className='flex flex-wrap items-baseline justify-between gap-2'>
+      <h3 className='text-sm font-medium'>{title}</h3>
+      <p className='font-semibold'>{value}</p>
+    </div>
+    <div className='space-y-2 text-xs text-gray-500'>{children}</div>
+  </div>
+);
+
+/**
+ * A byte amount, saved with `save`. Starts at `bytes`; the parent keys it by
+ * the saved value, so it starts over when that changes.
+ */
+const BytesForm = ({
+  label,
+  bytes,
+  save,
+  isSaving,
+  error,
+  children,
+}: {
+  label: string;
+  bytes: string | null;
+  save: (bytes: number) => void;
+  isSaving: boolean;
+  // Why the typed amount can't be saved, if it can't.
+  error?: (bytes: number) => string | null;
+  children?: ReactNode;
+}) => {
+  const [value, setValue] = useState<{ amount: string; unit: ByteUnit }>(() =>
+    bytes === null ? { amount: '', unit: 'GB' } : bytesToAmount(Number(bytes)),
+  );
+  const typed = amountToBytes(value.amount, value.unit);
+  const problem = typed === null ? null : (error?.(typed) ?? null);
+
+  return (
+    <form
+      className='space-y-2'
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (typed !== null && !problem) save(typed);
+      }}
+    >
+      <div className='flex flex-wrap items-end gap-2'>
+        <div className='min-w-48 flex-1'>
+          <ByteAmountInput
+            label={label}
+            amount={value.amount}
+            unit={value.unit}
+            onChange={setValue}
+          />
+        </div>
+        <Button
+          type='submit'
+          variant='primary'
+          size='sm'
+          disabled={isSaving || typed === null || !!problem}
+        >
+          {isSaving ? 'Saving…' : 'Save'}
+        </Button>
+        {children}
+      </div>
+      {problem && <p className='text-red-600 dark:text-red-400'>{problem}</p>}
+    </form>
+  );
+};
+
+/**
+ * The organization's end users: how many it has against its cap, and the
+ * limits on what they upload. End users aren't listed: there can be
+ * thousands, and the partner manages them through the API. Its admins,
+ * signed in, set the limits; everyone else sees them.
+ */
+export const OrganizationEndUsers = ({
+  overview,
+  onChanged,
+}: {
+  overview: OrganizationOverview;
+  onChanged: () => void;
+}) => {
+  const { api } = useNetwork();
+  const { id: organizationId, canSetEndUserLimits: canEdit } = overview;
+  const missing = missingEndUserSettings(overview);
+  const max = overview.maxEndUserQuotaBytes;
+  const defaultQuota = overview.defaultEndUserQuotaBytes;
+  const daily = overview.dailyUploadLimitBytes;
+
+  const saved = (message: string) => {
+    toast.success(message);
+    onChanged();
+  };
+  const onError = (error: Error) => toast.error(error.message);
+
+  const { mutate: setMax, isPending: isSavingMax } = useMutation({
+    mutationFn: (bytes: number) =>
+      api.setMaxEndUserQuota(organizationId, bytes),
+    onSuccess: () => saved('Per-person maximum saved'),
+    onError,
+  });
+  const { mutate: setDefault, isPending: isSavingDefault } = useMutation({
+    mutationFn: (bytes: number | null) =>
+      api.setDefaultEndUserQuota(organizationId, bytes),
+    onSuccess: (_, bytes) =>
+      saved(
+        bytes === null
+          ? 'End users without a quota of their own now follow the maximum'
+          : 'Per-person default saved',
+      ),
+    onError,
+  });
+  const { mutate: setDaily, isPending: isSavingDaily } = useMutation({
+    mutationFn: (bytes: number | null) =>
+      api.setDailyUploadLimit(organizationId, bytes),
+    onSuccess: (_, bytes) =>
+      saved(
+        bytes === null
+          ? 'Daily upload limit switched off'
+          : 'Daily upload limit saved',
+      ),
+    onError,
+  });
+
+  const switchOffDaily = () => {
+    const confirmed = window.confirm(
+      `Switch off the daily upload limit? It protects ${overview.name} ` +
+        'against runaway spend: without it, a faulty app release or a ' +
+        'leaked API key can upload up to the quota of every end user in a ' +
+        'day, all charged to the organization. Your acknowledgement is ' +
+        'recorded with your Public ID.',
+    );
+    if (confirmed) setDaily(null);
+  };
+
+  return (
+    <section className='space-y-6 rounded-lg border border-gray-200 bg-background p-6'>
+      <div>
+        <h2 className='flex items-center gap-2 text-lg font-semibold'>
+          <Contact className='h-5 w-5' />
+          End users
+        </h2>
+        <p className='mt-1 text-sm text-gray-500'>
+          Your customers, enrolled by your backend through the API, one each.
+          Their uploads are charged to {overview.name} within these limits. They
+          aren&apos;t listed here: list, enroll and remove them through the API.
+        </p>
+      </div>
+
+      {/* Null when it couldn't be counted, and missing from an overview
+          cached before the count existed. */}
+      {overview.activeEndUserCount != null && (
+        <p className='text-sm'>
+          <strong>{overview.activeEndUserCount.toLocaleString()}</strong> of at
+          most {overview.maxEndUsers.toLocaleString()} end users. Removed end
+          users don&apos;t count.
+        </p>
+      )}
+
+      {missing.length > 0 && (
+        <div
+          role='status'
+          className='flex gap-2 rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-800 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200'
+        >
+          <TriangleAlert className='mt-0.5 h-4 w-4 shrink-0' />
+          <div>
+            <p>
+              End users can&apos;t upload yet.{' '}
+              {canEdit ? 'Set' : 'Admins of the organization still need to set'}
+              :
+            </p>
+            <ul className='mt-1 list-disc pl-5'>
+              {missing.map((item) => (
+                <li key={item}>{item}</li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
+
+      <div className='grid grid-cols-1 gap-4 xl:grid-cols-3'>
+        <Setting title='Per-person maximum' value={size(max)}>
+          <p>
+            The most any one end user may upload in total. It never resets, and
+            deleting files doesn&apos;t give any back. Lowering it applies at
+            once to everyone enrolled.
+          </p>
+          {canEdit && (
+            <BytesForm
+              key={max}
+              label='Maximum'
+              bytes={max === '0' ? null : max}
+              save={setMax}
+              isSaving={isSavingMax}
+            >
+              <p className='w-full'>
+                {defaultQuota === null
+                  ? 'Set the per-person default first: while it is not set, everyone without a quota of their own gets the new maximum.'
+                  : `Everyone without a quota of their own stays at the default of ${size(defaultQuota)}.`}
+              </p>
+            </BytesForm>
+          )}
+        </Setting>
+
+        <Setting
+          title='Per-person default'
+          value={
+            defaultQuota === null ? 'Follows the maximum' : size(defaultQuota)
+          }
+        >
+          <p>
+            The quota of end users without one of their own, at most the
+            maximum. Your backend can raise one person up to the maximum without
+            changing anyone else.
+          </p>
+          {canEdit && (
+            <BytesForm
+              key={defaultQuota ?? 'none'}
+              label='Default'
+              bytes={defaultQuota}
+              save={setDefault}
+              isSaving={isSavingDefault}
+              error={(bytes) =>
+                bytes > Number(max)
+                  ? `At most the per-person maximum, ${size(max)}.`
+                  : null
+              }
+            >
+              {defaultQuota !== null && (
+                <Button
+                  type='button'
+                  variant='outline'
+                  size='sm'
+                  disabled={isSavingDefault}
+                  onClick={() => setDefault(null)}
+                >
+                  Follow the maximum
+                </Button>
+              )}
+            </BytesForm>
+          )}
+        </Setting>
+
+        <Setting
+          title='Daily upload limit'
+          value={
+            overview.dailyUploadLimitOff
+              ? 'Off'
+              : daily === null
+                ? 'Not set'
+                : size(daily)
+          }
+        >
+          <p>
+            The most {overview.name} may upload in a rolling 24 hours, counting
+            every upload: end users, members and API keys alike. Past it,
+            uploads are refused. 0 pauses them all.
+          </p>
+          {overview.dailyUploadLimitOff && (
+            <p className='text-amber-600 dark:text-amber-400'>
+              Switched off: nothing limits what is uploaded in a day.
+            </p>
+          )}
+          {canEdit && (
+            <BytesForm
+              key={daily ?? 'none'}
+              label='Limit'
+              bytes={daily}
+              save={setDaily}
+              isSaving={isSavingDaily}
+            >
+              {!overview.dailyUploadLimitOff && (
+                <Button
+                  type='button'
+                  variant='lightDanger'
+                  size='sm'
+                  disabled={isSavingDaily}
+                  onClick={switchOffDaily}
+                >
+                  Switch off
+                </Button>
+              )}
+            </BytesForm>
+          )}
+        </Setting>
+      </div>
+
+      {!canEdit && (
+        <p className='text-xs text-gray-500'>
+          Only the organization&apos;s admins, signed in, can change these.
+        </p>
+      )}
+    </section>
+  );
+};

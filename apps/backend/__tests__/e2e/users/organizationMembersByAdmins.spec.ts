@@ -9,9 +9,10 @@ import {
   deriveUserPublicId,
 } from '@auto-drive/models'
 import { jest } from '@jest/globals'
-import { ok } from 'neverthrow'
+import { err, ok } from 'neverthrow'
 import { v4 as uuidv4 } from 'uuid'
 import { getDatabase } from '../../../src/infrastructure/drivers/pg.js'
+import { config } from '../../../src/config.js'
 import {
   createMockUser,
   mockRabbitPublish,
@@ -20,6 +21,7 @@ import {
 import { dbMigration } from '../../utils/dbMigrate.js'
 import { AccountsUseCases } from '../../../src/core/users/accounts.js'
 import { OrganizationsUseCases } from '../../../src/core/users/organizations.js'
+import { EndUsersUseCases } from '../../../src/core/users/endUsers.js'
 import { ObjectUseCases } from '../../../src/core/objects/object.js'
 import { AuthManager } from '../../../src/infrastructure/services/auth/index.js'
 import { accountsRepository } from '../../../src/infrastructure/repositories/users/accounts.js'
@@ -76,6 +78,9 @@ describe('Partner organization members, managed by its admins', () => {
     jest
       .spyOn(AuthManager, 'getOrganization')
       .mockImplementation(async () => ok(organization))
+    jest
+      .spyOn(AuthManager, 'countOrganizationEndUsers')
+      .mockResolvedValue(ok({ activeCount: 1234 }))
     jest
       .spyOn(AuthManager, 'getUserFromPublicId')
       .mockImplementation(async (publicId) =>
@@ -550,6 +555,16 @@ describe('Partner organization members, managed by its admins', () => {
         },
       })
       expect(seen.credits.oneTimeFreeNextExpiry).not.toBeNull()
+      expect(seen).toMatchObject({
+        activeEndUserCount: 1234,
+        maxEndUsers: config.params.partnerMaxEndUsers,
+        canSetEndUserLimits: false,
+        // Until its admins set them, end users can't upload.
+        maxEndUserQuotaBytes: '0',
+        defaultEndUserQuotaBytes: null,
+        dailyUploadLimitBytes: null,
+        dailyUploadLimitOff: false,
+      })
       // Members see each other by public ID, never by sign-in name.
       expect(seen.members).toEqual([
         { publicId: organizationAdmin.publicId, role: OrganizationRole.Admin },
@@ -568,6 +583,47 @@ describe('Partner organization members, managed by its admins', () => {
           await OrganizationsUseCases.getOverview(outsider, organizationId)
         )._unsafeUnwrapErr(),
       ).toBeInstanceOf(ForbiddenError)
+    })
+
+    it('leaves the end-user count out when auth fails to count them', async () => {
+      jest
+        .spyOn(AuthManager, 'countOrganizationEndUsers')
+        .mockResolvedValue(err(new NotFoundError('Not Found')))
+
+      const overview = (
+        await OrganizationsUseCases.getOverview(member, organizationId)
+      )._unsafeUnwrap()
+
+      expect(overview.activeEndUserCount).toBeNull()
+      expect(overview.name).toBe('Partner')
+    })
+
+    it('says who may set the end-user limits, as the routes decide it', async () => {
+      const callers: [string, UserWithOrganization, boolean][] = [
+        ['organization admin', organizationAdmin, true],
+        ['member', member, false],
+        [
+          'organization admin with an API key',
+          { ...organizationAdmin, apiKeyId: 'key' },
+          false,
+        ],
+        ['Auto Drive admin', autoDriveAdmin, false],
+      ]
+      for (const [name, caller, allowed] of callers) {
+        const overview = (
+          await OrganizationsUseCases.getOverview(caller, organizationId)
+        )._unsafeUnwrap()
+        const set = await EndUsersUseCases.setDailyUploadLimit(
+          caller,
+          organizationId,
+          1024,
+        )
+        expect([name, overview.canSetEndUserLimits, set.isOk()]).toEqual([
+          name,
+          allowed,
+          allowed,
+        ])
+      }
     })
 
     it('lists the files of the organization\'s keys to its members', async () => {

@@ -1,0 +1,259 @@
+/** @jest-environment jsdom */
+import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { ButtonHTMLAttributes } from 'react';
+import {
+  OrganizationRole,
+  type OrganizationOverview,
+} from '@auto-drive/models';
+import { OrganizationEndUsers } from '../../../src/components/views/Organization/OrganizationEndUsers';
+
+const setMaxEndUserQuota =
+  jest.fn<(organizationId: string, bytes: number) => Promise<unknown>>();
+const setDefaultEndUserQuota =
+  jest.fn<(organizationId: string, bytes: number | null) => Promise<unknown>>();
+const setDailyUploadLimit =
+  jest.fn<(organizationId: string, bytes: number | null) => Promise<unknown>>();
+const api = { setMaxEndUserQuota, setDefaultEndUserQuota, setDailyUploadLimit };
+
+jest.mock('../../../src/contexts/network', () => ({
+  useNetwork: () => ({ api, network: { id: 'mainnet' } }),
+}));
+jest.mock('@auto-drive/ui', () => ({
+  ...jest.requireActual<typeof import('@auto-drive/ui')>('@auto-drive/ui'),
+  Button: ({
+    children,
+    onClick,
+    disabled,
+    type,
+  }: ButtonHTMLAttributes<HTMLButtonElement>) => (
+    <button onClick={onClick} disabled={disabled} type={type}>
+      {children}
+    </button>
+  ),
+}));
+
+const GiB = 1024 ** 3;
+const organizationId = 'partner-org';
+
+// A partner whose admins haven't set anything yet.
+const overview = (
+  changes: Partial<OrganizationOverview> = {},
+): OrganizationOverview => ({
+  id: organizationId,
+  name: 'Partner',
+  accountId: 'account',
+  viewerRole: OrganizationRole.Admin,
+  canManageMembers: true,
+  members: [],
+  credits: {
+    purchasedBytesRemaining: '0',
+    purchasedNextExpiry: null,
+    freeCreditBytesRemaining: '0',
+    monthlyFreeUploadBytes: '0',
+    monthlyFreeBytesRemaining: '0',
+    oneTimeFreeBytesRemaining: '0',
+    oneTimeFreeBytesGranted: '0',
+    oneTimeFreeGrantCount: 0,
+    oneTimeFreeNextExpiry: null,
+    maxPurchasedBytes: '0',
+    creditExpiryDays: 365,
+  },
+  activeEndUserCount: 1234,
+  maxEndUsers: 10000,
+  canSetEndUserLimits: true,
+  maxEndUserQuotaBytes: '0',
+  defaultEndUserQuotaBytes: null,
+  dailyUploadLimitBytes: null,
+  dailyUploadLimitOff: false,
+  ...changes,
+});
+
+const onChanged = jest.fn();
+
+const renderEndUsers = (value: OrganizationOverview) =>
+  render(
+    <QueryClientProvider
+      client={
+        new QueryClient({ defaultOptions: { mutations: { retry: false } } })
+      }
+    >
+      <OrganizationEndUsers overview={value} onChanged={onChanged} />
+    </QueryClientProvider>,
+  );
+
+// The card of one setting.
+const setting = (title: string) =>
+  within(screen.getByText(title).closest('.rounded-lg') as HTMLElement);
+
+const type = (title: string, amount: string) =>
+  fireEvent.change(setting(title).getByRole('textbox'), {
+    target: { value: amount },
+  });
+
+describe('organization end users', () => {
+  beforeEach(() => {
+    jest.resetAllMocks();
+    setMaxEndUserQuota.mockResolvedValue({});
+    setDefaultEndUserQuota.mockResolvedValue({});
+    setDailyUploadLimit.mockResolvedValue({});
+  });
+
+  it('shows the active end users against the cap, and what is missing', () => {
+    renderEndUsers(overview());
+
+    expect(screen.getByText('1,234')).toBeTruthy();
+    expect(screen.getByText(/of at most 10,000 end users/)).toBeTruthy();
+    const notice = screen.getByRole('status');
+    expect(notice.textContent).toMatch(/^End users can.t upload yet\./);
+    expect(
+      within(notice)
+        .getAllByRole('listitem')
+        .map((item) => item.textContent),
+    ).toEqual([
+      'a per-person maximum above 0',
+      'a daily upload limit (or switch it off)',
+    ]);
+  });
+
+  it('says nothing is missing once both are set, or the limit is off', () => {
+    const { rerender } = renderEndUsers(
+      overview({
+        maxEndUserQuotaBytes: String(GiB),
+        dailyUploadLimitBytes: String(100 * GiB),
+      }),
+    );
+    expect(screen.queryByRole('status')).toBeNull();
+
+    rerender(
+      <QueryClientProvider client={new QueryClient()}>
+        <OrganizationEndUsers
+          overview={overview({
+            maxEndUserQuotaBytes: String(GiB),
+            dailyUploadLimitOff: true,
+          })}
+          onChanged={onChanged}
+        />
+      </QueryClientProvider>,
+    );
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(setting('Daily upload limit').getByText('Off')).toBeTruthy();
+  });
+
+  it('shows members the limits without letting them change them', () => {
+    renderEndUsers(
+      overview({
+        viewerRole: OrganizationRole.Member,
+        canManageMembers: false,
+        canSetEndUserLimits: false,
+        maxEndUserQuotaBytes: String(2 * GiB),
+        defaultEndUserQuotaBytes: String(GiB),
+      }),
+    );
+
+    expect(setting('Per-person maximum').getByText('2 GB')).toBeTruthy();
+    expect(setting('Per-person default').getByText('1 GB')).toBeTruthy();
+    expect(setting('Daily upload limit').getByText('Not set')).toBeTruthy();
+    expect(screen.queryAllByRole('textbox')).toHaveLength(0);
+    expect(screen.queryByText('Switch off')).toBeNull();
+    expect(screen.getByRole('status').textContent).toContain(
+      'Admins of the organization still need to set',
+    );
+  });
+
+  it('lets an admin set the maximum, telling them to set the default first', async () => {
+    renderEndUsers(overview());
+
+    expect(
+      setting('Per-person maximum').getByText(
+        /Set the per-person default first/,
+      ),
+    ).toBeTruthy();
+    type('Per-person maximum', '1.5');
+    fireEvent.click(setting('Per-person maximum').getByText('Save'));
+
+    await waitFor(() =>
+      expect(setMaxEndUserQuota).toHaveBeenCalledWith(
+        organizationId,
+        1.5 * GiB,
+      ),
+    );
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
+  });
+
+  it('keeps the default at most the maximum, and lets an admin clear it', async () => {
+    renderEndUsers(
+      overview({
+        maxEndUserQuotaBytes: String(2 * GiB),
+        defaultEndUserQuotaBytes: String(GiB),
+      }),
+    );
+    expect(
+      setting('Per-person maximum').getByText(/stays at the default of 1 GB/),
+    ).toBeTruthy();
+
+    type('Per-person default', '3');
+    expect(
+      setting('Per-person default').getByText(
+        'At most the per-person maximum, 2 GB.',
+      ),
+    ).toBeTruthy();
+    expect(
+      (setting('Per-person default').getByText('Save') as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+
+    fireEvent.click(
+      setting('Per-person default').getByText('Follow the maximum'),
+    );
+    await waitFor(() =>
+      expect(setDefaultEndUserQuota).toHaveBeenCalledWith(organizationId, null),
+    );
+    expect(setDefaultEndUserQuota).toHaveBeenCalledTimes(1);
+  });
+
+  it('switches the daily limit off only after the admin confirms', async () => {
+    const confirm = jest.spyOn(window, 'confirm').mockReturnValue(false);
+    renderEndUsers(overview({ dailyUploadLimitBytes: String(100 * GiB) }));
+
+    fireEvent.click(screen.getByText('Switch off'));
+    expect(confirm.mock.calls[0][0]).toContain('runaway spend');
+    expect(setDailyUploadLimit).not.toHaveBeenCalled();
+
+    confirm.mockReturnValue(true);
+    fireEvent.click(screen.getByText('Switch off'));
+    await waitFor(() =>
+      expect(setDailyUploadLimit).toHaveBeenCalledWith(organizationId, null),
+    );
+    expect(setDailyUploadLimit).toHaveBeenCalledTimes(1);
+
+    type('Daily upload limit', '50');
+    fireEvent.click(setting('Daily upload limit').getByText('Save'));
+    await waitFor(() =>
+      expect(setDailyUploadLimit).toHaveBeenLastCalledWith(
+        organizationId,
+        50 * GiB,
+      ),
+    );
+  });
+
+  it('renders an overview cached before the end-user count existed', () => {
+    const cached = overview() as Partial<OrganizationOverview>;
+    delete cached.activeEndUserCount;
+    delete cached.maxEndUsers;
+    delete cached.canSetEndUserLimits;
+
+    renderEndUsers(cached as OrganizationOverview);
+
+    expect(screen.getByText('End users')).toBeTruthy();
+    expect(screen.queryByText(/of at most/)).toBeNull();
+    expect(screen.queryAllByRole('textbox')).toHaveLength(0);
+  });
+});
