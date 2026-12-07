@@ -7,38 +7,61 @@ import {
   screen,
   waitFor,
 } from '@testing-library/react';
+import { deflateSync, inflateSync as mockInflateSync } from 'zlib';
 import type { OffchainMetadata } from '@autonomys/auto-dag-data';
 import { FilePreview } from '../../../src/components/molecules/FilePreview';
 
 const mockPassword = 'correct password';
 const PROMPT = 'No preview due to the file being encrypted.';
-const mockSealPrefix = 'sealed:';
+const mockSealPrefix = Buffer.from('sealed:');
 let mockDetectedType = 'application/octet-stream';
+let mockBeforeDetect = async () => {};
 
 const mockStoredBytes = new Map<string, Buffer>();
 const mockNetwork = { id: 'mainnet' };
+type DownloadObject = (
+  cid: string,
+  options?: { signal?: AbortSignal },
+) => Promise<AsyncIterable<Buffer>>;
 const mockApi = {
-  downloadObject: jest.fn(async (cid: string) =>
+  downloadObject: jest.fn<DownloadObject>(async (cid) =>
     (async function* () {
       yield mockStoredBytes.get(cid) ?? Buffer.alloc(0);
     })(),
   ),
 };
 
+const mockCollect = async (input: AsyncIterable<Buffer>) => {
+  const chunks: Buffer[] = [];
+  for await (const chunk of input) chunks.push(chunk);
+  return Buffer.concat(chunks);
+};
+
 jest.mock('@autonomys/auto-dag-data', () => ({
-  canDisplayDirectly: () => false,
+  canDisplayDirectly: (metadata: {
+    mimeType?: string;
+    uploadOptions?: { encryption?: unknown };
+  }) =>
+    !metadata.uploadOptions?.encryption &&
+    /^((image|video|audio)\/|application\/pdf$)/.test(metadata.mimeType ?? ''),
   needsContentParsing: ({ name }: { name?: string }) =>
     /\.(txt|json)$/.test(name ?? ''),
-  detectFileType: async () => mockDetectedType,
+  detectFileType: async () => {
+    await mockBeforeDetect();
+    return mockDetectedType;
+  },
   decryptFile: (input: AsyncIterable<Buffer>, password: string) =>
     (async function* () {
-      const chunks: Buffer[] = [];
-      for await (const chunk of input) chunks.push(chunk);
-      const sealed = Buffer.concat(chunks).toString();
-      if (password !== mockPassword || !sealed.startsWith(mockSealPrefix)) {
+      const sealed = await mockCollect(input);
+      const prefix = sealed.subarray(0, mockSealPrefix.length);
+      if (password !== mockPassword || !prefix.equals(mockSealPrefix)) {
         throw new Error('Unsupported state or unable to authenticate data');
       }
-      yield Buffer.from(sealed.slice(mockSealPrefix.length));
+      yield sealed.subarray(mockSealPrefix.length);
+    })(),
+  decompressFile: (input: AsyncIterable<Buffer>) =>
+    (async function* () {
+      yield mockInflateSync(await mockCollect(input));
     })(),
 }));
 jest.mock('@autonomys/auto-utils', () => ({
@@ -54,7 +77,10 @@ const encryptedFile = (
   mimeType: string,
   plaintext: string,
 ): OffchainMetadata => {
-  mockStoredBytes.set(cid, Buffer.from(mockSealPrefix + plaintext));
+  mockStoredBytes.set(
+    cid,
+    Buffer.concat([mockSealPrefix, deflateSync(Buffer.from(plaintext))]),
+  );
   return {
     type: 'file',
     dataCid: cid,
@@ -74,6 +100,7 @@ const blobsByUrl = new Map<string, Blob>();
 
 beforeEach(() => {
   mockDetectedType = 'application/octet-stream';
+  mockBeforeDetect = async () => {};
   mockStoredBytes.clear();
   mockApi.downloadObject.mockClear();
   blobsByUrl.clear();
@@ -293,5 +320,125 @@ describe('encrypted file preview', () => {
     expect(screen.queryByText(PROMPT)).toBeNull();
     expect(screen.queryByText(/Invalid password/)).toBeNull();
     expect(mockApi.downloadObject).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [
+      'over the preview size limit',
+      { ...encryptedFile('cid', 'big.pdf', 'application/pdf', 'big') },
+      { totalSize: BigInt(200 * 1024 * 1024) },
+    ],
+    [
+      'of a type no viewer shows',
+      encryptedFile('cid', 'archive.zip', 'application/zip', 'zip'),
+      {},
+    ],
+  ])(
+    'asks no password for an encrypted file %s',
+    async (_, metadata, overrides) => {
+      render(
+        <FilePreview
+          metadata={{ ...metadata, ...overrides } as OffchainMetadata}
+        />,
+      );
+
+      expect(await screen.findByText('File is not previewable')).toBeTruthy();
+      expect(screen.queryByText(PROMPT)).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Decrypt File' })).toBeNull();
+      expect(mockApi.downloadObject).not.toHaveBeenCalled();
+    },
+  );
+
+  it('reports a timeout instead of asking for the password again', async () => {
+    jest.useFakeTimers();
+    try {
+      mockApi.downloadObject.mockImplementationOnce(async (_cid, options) =>
+        (async function* () {
+          await new Promise((_resolve, reject) =>
+            options?.signal?.addEventListener('abort', () =>
+              reject(new DOMException('Aborted', 'AbortError')),
+            ),
+          );
+          yield Buffer.alloc(0);
+        })(),
+      );
+      render(
+        <FilePreview
+          metadata={encryptedFile(
+            'cid',
+            'report.pdf',
+            'application/pdf',
+            'report.pdf plaintext',
+          )}
+        />,
+      );
+
+      await submitPassword('Decrypt File', mockPassword);
+      await act(async () => {
+        jest.advanceTimersByTime(15_000);
+      });
+
+      expect(await screen.findByText(/Preview timed out/)).toBeTruthy();
+      expect(screen.queryByText(PROMPT)).toBeNull();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('asks for the password again when the metadata is refreshed mid decrypt', async () => {
+    const metadata = encryptedFile(
+      'cid',
+      'report.pdf',
+      'application/pdf',
+      'report.pdf plaintext',
+    );
+    let detectStarted = () => {};
+    const started = new Promise<void>((resolve) => (detectStarted = resolve));
+    let releaseDetect = () => {};
+    const released = new Promise<void>((resolve) => (releaseDetect = resolve));
+    mockBeforeDetect = () => {
+      detectStarted();
+      return released;
+    };
+    const { container, rerender } = render(<FilePreview metadata={metadata} />);
+    await submitPassword('Decrypt File', mockPassword);
+    await act(async () => {
+      await started;
+    });
+
+    rerender(<FilePreview metadata={{ ...metadata }} />);
+    await act(async () => {
+      releaseDetect();
+      await released;
+    });
+
+    expect(await screen.findByText(PROMPT)).toBeTruthy();
+    expect(screen.queryByText('File is not previewable')).toBeNull();
+
+    mockBeforeDetect = async () => {};
+    await submitPassword('Decrypt File', mockPassword);
+
+    const viewer = await waitForElement(container, 'embed');
+    expect(await contentBehind(viewer)).toBe('report.pdf plaintext');
+  });
+
+  it('offers no gateway link for an encrypted file', async () => {
+    render(
+      <FilePreview
+        metadata={encryptedFile(
+          'cid',
+          'report.pdf',
+          'application/pdf',
+          'report.pdf plaintext',
+        )}
+      />,
+    );
+
+    await submitPassword('Decrypt File', 'wrong password');
+
+    expect(
+      await screen.findByText(/Invalid password or decryption failed/),
+    ).toBeTruthy();
+    expect(screen.queryByText('View on gateway')).toBeNull();
   });
 });

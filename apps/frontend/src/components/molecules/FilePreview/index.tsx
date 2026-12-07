@@ -84,12 +84,16 @@ export const FilePreview = ({ metadata }: { metadata: OffchainMetadata }) => {
   // gateway URL to the previewer for those files — it would render the broken
   // response instead of the decompressed blob we build below. The "View on
   // gateway" link is hidden along with it since it is broken in-browser too.
-  const previewGatewayUrl = isCompressed && !isEncrypted ? null : gatewayUrl;
+  // Encrypted files get no URL either: the gateway only has their ciphertext.
+  const previewGatewayUrl = isCompressed || isEncrypted ? null : gatewayUrl;
 
   const isPreviewable = useMemo(() => {
     if (metadata.type !== 'file') return false;
     if (metadata.totalSize > MAX_PREVIEW_SIZE) return false;
-    return canDisplayDirectly(metadata) || needsContentParsing(metadata) || !!metadata.uploadOptions?.encryption;
+    // canDisplayDirectly turns down every encrypted file, so judge by the
+    // declared name and type alone.
+    const declared = { ...metadata, uploadOptions: undefined };
+    return canDisplayDirectly(declared) || needsContentParsing(metadata);
   }, [metadata]);
 
   const fetchFile = useCallback(
@@ -204,8 +208,13 @@ export const FilePreview = ({ metadata }: { metadata: OffchainMetadata }) => {
           return;
         }
         if (error instanceof DOMException && error.name === 'AbortError') {
-          // Our own timeout fired — hide the preview.
-          setIsFilePreview(false);
+          // Our own timeout fired. Hiding the preview of an encrypted file
+          // would bring back the password prompt, so say what happened.
+          if (isEncrypted) {
+            setError('Preview timed out');
+          } else {
+            setIsFilePreview(false);
+          }
           setLoading(false);
           return;
         }
@@ -241,8 +250,13 @@ export const FilePreview = ({ metadata }: { metadata: OffchainMetadata }) => {
     fetchFile();
     return () => {
       abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
     };
   }, [fetchFile]);
+
+  // The design system asks for a password until isDecrypted is set, and a
+  // file that cannot be previewed has nothing to decrypt for.
+  const skipPasswordPrompt = isDecrypted || !isPreviewable;
 
   return (
     <AutoFilePreview
@@ -252,7 +266,7 @@ export const FilePreview = ({ metadata }: { metadata: OffchainMetadata }) => {
       file={file}
       error={error}
       isAutoDrive
-      isDecrypted={isDecrypted}
+      isDecrypted={skipPasswordPrompt}
       decryptionError={decryptionError}
       isFilePreview={isFilePreview}
       textContent={textContent}
