@@ -38,7 +38,7 @@ export const SessionEnsurer = ({ children }: { children: React.ReactNode }) => {
   // `data` is undefined only until next-auth's first session fetch.
   const identity =
     session?.data === undefined ? undefined : sessionIdentity(session.data);
-  // The session the cached data was last checked against.
+  // Whose data the cache was last confirmed to hold.
   const [checked, setChecked] = useState<string>();
 
   useEffect(() => {
@@ -50,9 +50,10 @@ export const SessionEnsurer = ({ children }: { children: React.ReactNode }) => {
     const adopt = () => {
       if (owner !== identity) {
         // No owner recorded: the cache predates this check. Its queries can be
-        // refetched, but a saved encryption password can't be got back.
+        // refetched, but a saved encryption password or a USDC purchase in
+        // flight can't be got back.
         resetUserScopedState(queryClient, {
-          keepEncryptionPassword: owner === null,
+          keepUnrecoverable: owner === null,
         });
         void gql.clearStore();
       }
@@ -62,10 +63,12 @@ export const SessionEnsurer = ({ children }: { children: React.ReactNode }) => {
     };
     if (owner && !identity) {
       // A failed fetch looks like a sign-out: keep the data unless confirmed.
+      // Kept, it is still the owner's, so the owner's session coming back
+      // doesn't unmount the app.
       confirmSignedOut().then((signedOut) => {
         if (!current) return;
         if (signedOut) adopt();
-        else setChecked(identity);
+        else setChecked(owner);
       });
     } else {
       adopt();

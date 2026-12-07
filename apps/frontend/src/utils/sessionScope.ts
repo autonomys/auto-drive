@@ -55,11 +55,12 @@ export const confirmSignedOut = async (): Promise<boolean> => {
  * expiring batches, invitations, ToU status, …), the user, banner, ToU,
  * deletion, file-list and download stores, and an in-flight USDC purchase.
  * Most of these aren't keyed by user, so whatever is left here is shown to the
- * next session as its own.
+ * next session as its own. `keepUnrecoverable` keeps the two that can't be
+ * fetched again: the encryption password and the USDC purchase record.
  */
 export const resetUserScopedState = (
   queryClient: QueryClient,
-  { keepEncryptionPassword = false } = {},
+  { keepUnrecoverable = false } = {},
 ) => {
   clearSessionCache();
   queryClient.clear();
@@ -76,6 +77,7 @@ export const resetUserScopedState = (
     pendingAutoDownloads: [],
     fetcher: undefined,
   });
+  if (keepUnrecoverable) return;
   clearUsdcResume();
-  if (!keepEncryptionPassword) useEncryptionStore.getState().clearPassword();
+  useEncryptionStore.getState().clearPassword();
 };

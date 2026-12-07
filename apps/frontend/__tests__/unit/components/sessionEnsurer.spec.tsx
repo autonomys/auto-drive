@@ -189,17 +189,29 @@ describe('SessionEnsurer', () => {
 
   it('keeps everything when the session fetch failed rather than ended', async () => {
     const queryClient = leaveAccountA();
+    // loaded while A was signed in, so its return doesn't wait on it
+    queryClient.setQueryData(['touStatus'], { accepted: true });
     storeOwner(OWNER_A);
     // next-auth reports a failed fetch as no session; the server is unreachable
     fetchSession.mockRejectedValue(new TypeError('Failed to fetch'));
 
-    render(tree(queryClient, { data: null, status: 'unauthenticated' }));
+    const { rerender } = render(
+      tree(queryClient, { data: null, status: 'unauthenticated' }),
+    );
 
-    await screen.findByText('app');
+    const app = await screen.findByText('app');
+    await act(async () => {});
     expect(queryClient.getQueryData(['expiringCreditBatches'])).toBeDefined();
     expect(useEncryptionStore.getState().password).toBe('secret-A');
     expect(readUsdcResume(100)).not.toBeNull();
     expect(storedOwner()).toBe(OWNER_A);
+
+    // The next fetch succeeds: same account, so the app stays mounted.
+    rerender(tree(queryClient, { data: sessionA, status: 'authenticated' }));
+    await act(async () => {});
+    expect(screen.getByText('app')).toBe(app);
+    expect(useEncryptionStore.getState().password).toBe('secret-A');
+    expect(clearStore).not.toHaveBeenCalled();
   });
 
   it("keeps the same account's cache across page loads", async () => {
@@ -216,7 +228,7 @@ describe('SessionEnsurer', () => {
     expect(clearStore).not.toHaveBeenCalled();
   });
 
-  it('keeps a saved encryption password when no owner was recorded yet', async () => {
+  it('keeps what cannot be refetched when no owner was recorded yet', async () => {
     const queryClient = leaveAccountA();
 
     render(tree(queryClient, { data: sessionB, status: 'authenticated' }));
@@ -224,6 +236,7 @@ describe('SessionEnsurer', () => {
     await screen.findByText('app');
     expect(sawAccountA()).toBe(false);
     expect(useEncryptionStore.getState().password).toBe('secret-A');
+    expect(readUsdcResume(100)).not.toBeNull();
   });
 
   it('waits for the persisted cache to be restored before checking it', async () => {
