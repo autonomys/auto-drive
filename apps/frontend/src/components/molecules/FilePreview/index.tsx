@@ -13,7 +13,7 @@ import {
   NetworkId as AutoDriveNetworkId,
 } from '@auto-drive/ui';
 import { sanitizeHTML } from '../../../utils/sanitizeHTML';
-import { loadPlaintextBytes, DecryptionError, previewBlobType } from './decode';
+import { loadPlaintextBytes, DecryptionError, previewBlob } from './decode';
 
 const PREVIEW_FETCH_TIMEOUT_MS = 15_000;
 
@@ -165,9 +165,11 @@ export const FilePreview = ({ metadata }: { metadata: OffchainMetadata }) => {
         }
 
         const buffer = bytes.buffer as ArrayBuffer;
-        const blob = new Blob([buffer], {
-          type: previewBlobType(metadata, await detectFileType(buffer)),
-        });
+        const blob = previewBlob(
+          metadata,
+          buffer,
+          await detectFileType(buffer),
+        );
         // Re-check after every await: a file switch (which resets the ref) or a
         // newer fetch can land while `detectFileType`/`blob.text()` are pending.
         // Without re-checking, a late success would commit this (now stale) blob
