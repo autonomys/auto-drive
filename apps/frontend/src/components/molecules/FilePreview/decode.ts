@@ -62,7 +62,12 @@ export const previewBlobType = (
     'mimeType' in metadata ? (metadata.mimeType?.toLowerCase() ?? '') : '';
 
   if (mimeType.startsWith('image/') || IMAGE_EXTENSIONS.includes(extension)) {
-    return detectedType.startsWith('image/') ? detectedType : BINARY_TYPE;
+    if (detectedType.startsWith('image/')) {
+      return detectedType;
+    }
+    return mimeType === SVG_TYPE || extension === 'svg'
+      ? SVG_TYPE
+      : BINARY_TYPE;
   }
   if (mimeType === 'application/pdf' || extension === 'pdf') {
     return 'application/pdf';

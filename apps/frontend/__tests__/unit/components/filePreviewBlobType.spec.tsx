@@ -28,6 +28,7 @@ jest.mock('../../../src/contexts/network', () => ({
 }));
 
 const BINARY = 'application/octet-stream';
+const SVG = 'image/svg+xml';
 
 const file = (
   name?: string,
@@ -72,10 +73,24 @@ const viewerIn = (container: HTMLElement): Viewer => {
   return 'none';
 };
 
-const typeShownBy: Record<Viewer, (detected: string) => string> = {
+const declaredType = (metadata: OffchainMetadata) =>
+  ('mimeType' in metadata ? metadata.mimeType : undefined)?.toLowerCase() ?? '';
+const extensionOf = (metadata: OffchainMetadata) =>
+  metadata.name?.split('.').pop()?.toLowerCase() ?? '';
+
+const typeShownBy: Record<
+  Viewer,
+  (metadata: OffchainMetadata, detected: string) => string
+> = {
   pdf: () => 'application/pdf',
-  image: (detected) => (detected.startsWith('image/') ? detected : BINARY),
-  media: (detected) => (/^(video|audio)\//.test(detected) ? detected : BINARY),
+  image: (metadata, detected) => {
+    if (detected.startsWith('image/')) return detected;
+    return declaredType(metadata) === SVG || extensionOf(metadata) === 'svg'
+      ? SVG
+      : BINARY;
+  },
+  media: (_, detected) =>
+    /^(video|audio)\//.test(detected) ? detected : BINARY,
   none: () => BINARY,
 };
 
@@ -90,7 +105,8 @@ const DECLARED_TYPES = [
   'application/pdf',
   'APPLICATION/PDF',
   'image/png',
-  'image/svg+xml',
+  SVG,
+  'Image/SVG+XML',
   'video/mp4',
   'audio/mpeg',
   'text/plain',
@@ -100,7 +116,7 @@ const DECLARED_TYPES = [
 const DETECTED_TYPES = [
   'application/pdf',
   'image/png',
-  'image/svg+xml',
+  SVG,
   'video/webm',
   'audio/ogg',
   'text/html',
@@ -139,7 +155,7 @@ describe('preview blob type', () => {
             name,
             mimeType,
             detected,
-            type: typeShownBy[viewer](detected),
+            type: typeShownBy[viewer](metadata, detected),
           });
         }
       }

@@ -115,6 +115,46 @@ describe('preview blob of an SVG image', () => {
     },
   );
 
+  it.each([
+    ['named SVG', compressedFile('drawing.svg')],
+    ['declared SVG', compressedFile('drawing', SVG)],
+  ])(
+    'is built from the sanitised text for a compressed file %s whose bytes are not detected as an image',
+    async (_, metadata) => {
+      const stored = Buffer.from(`\n  ${SVG_WITH_SCRIPT}`);
+      const blob = await imageBlob(metadata, BINARY, stored);
+      const text = await read<string>(blob, 'readAsText');
+
+      expect(blob.type).toBe(SVG);
+      expect(text).not.toContain('<script');
+      expect(text).toBe(`<svg ${XMLNS}><rect width="4" height="4"/></svg>`);
+    },
+  );
+
+  it.each([
+    ['a byte order mark', '\uFEFF'],
+    ['a comment', '<!-- drawing -->\n'],
+    [
+      'a document type declaration',
+      '<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">\n',
+    ],
+  ])(
+    'is built from the sanitised text for a compressed SVG that opens with %s',
+    async (_, prefix) => {
+      const stored = Buffer.from(prefix + SVG_WITH_SCRIPT);
+      const blob = await imageBlob(
+        compressedFile('drawing.svg'),
+        BINARY,
+        stored,
+      );
+
+      expect(blob.type).toBe(SVG);
+      expect(await read<string>(blob, 'readAsText')).toBe(
+        `<svg ${XMLNS}><rect width="4" height="4"/></svg>`,
+      );
+    },
+  );
+
   it('is still sanitised at the size cap', async () => {
     const stored = svgOfSize(MAX_SANITIZED_SVG_BYTES);
     const blob = await imageBlob(
@@ -135,6 +175,14 @@ describe('preview blob of an SVG image', () => {
       SVG,
       stored,
     );
+
+    expect(blob.type).toBe(BINARY);
+    expect(blob.size).toBe(stored.length);
+  });
+
+  it('is typed as binary above the size cap when only its name says SVG', async () => {
+    const stored = svgOfSize(MAX_SANITIZED_SVG_BYTES + 1);
+    const blob = await imageBlob(compressedFile('drawing.svg'), BINARY, stored);
 
     expect(blob.type).toBe(BINARY);
     expect(blob.size).toBe(stored.length);

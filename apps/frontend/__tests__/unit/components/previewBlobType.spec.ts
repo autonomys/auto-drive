@@ -13,10 +13,11 @@ const file = (name?: string, mimeType?: string): OffchainMetadata => ({
 });
 
 const BINARY = 'application/octet-stream';
+const SVG = 'image/svg+xml';
 const DETECTED_TYPES = [
   'application/pdf',
   'image/png',
-  'image/svg+xml',
+  SVG,
   'video/webm',
   'audio/ogg',
   'text/html',
@@ -37,8 +38,8 @@ describe('previewBlobType', () => {
   });
 
   it.each([
-    ['its extension', file('logo.svg')],
-    ['its declared type', file('logo', 'image/svg+xml')],
+    ['its extension', file('photo.webp')],
+    ['its declared type', file('photo', 'image/png')],
     [
       'a declared type that outranks a PDF extension',
       file('a.pdf', 'image/png'),
@@ -47,12 +48,36 @@ describe('previewBlobType', () => {
       'an extension that outranks a declared PDF',
       file('a.png', 'application/pdf'),
     ],
-  ])('keeps only image types for an image by %s', (_, metadata) => {
+    [
+      'an extension that outranks a declared video type',
+      file('poster.png', 'video/mp4'),
+    ],
+  ])('keeps only image types for a raster image by %s', (_, metadata) => {
     expect(previewBlobType(metadata, 'image/png')).toBe('image/png');
     expect(previewBlobType(metadata, 'image/svg+xml')).toBe('image/svg+xml');
     expect(previewBlobType(metadata, 'application/pdf')).toBe(BINARY);
     expect(previewBlobType(metadata, 'text/html')).toBe(BINARY);
+    expect(previewBlobType(metadata, 'audio/wav')).toBe(BINARY);
+    expect(previewBlobType(metadata, BINARY)).toBe(BINARY);
     expect(previewBlobType(metadata, '')).toBe(BINARY);
+  });
+
+  it.each([
+    ['its extension', file('logo.svg')],
+    ['an upper-case extension', file('LOGO.SVG')],
+    ['its declared type', file('logo', 'image/svg+xml')],
+    ['an upper-case declared type', file('logo', 'Image/SVG+XML')],
+    [
+      'its extension under a declared raster type',
+      file('logo.svg', 'image/png'),
+    ],
+    ['its declared type under a raster extension', file('logo.png', SVG)],
+  ])('types an image that is an SVG by %s', (_, metadata) => {
+    expect(previewBlobType(metadata, 'image/png')).toBe('image/png');
+    expect(previewBlobType(metadata, SVG)).toBe(SVG);
+    for (const detected of ['application/pdf', 'text/html', BINARY, '']) {
+      expect(previewBlobType(metadata, detected)).toBe(SVG);
+    }
   });
 
   it.each([
