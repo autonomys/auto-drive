@@ -38,6 +38,7 @@ import { DeletionUseCases } from '../src/useCases/deletion.js'
 import { dbMigration } from './utils/dbMigrate.js'
 import { createUnonboardedUser } from './utils/mocks.js'
 import { addPartnerOrigin, signEnrollmentProof } from './utils/enrollmentProof.js'
+import { Web3Auth } from '../src/services/authManager/providers/web3.js'
 
 const ACTOR = 'org-admin-public-id'
 const WALLET = 'web3-wallet'
@@ -353,6 +354,38 @@ describe('End users', () => {
         enroll([endUser(probed, 'probe'), endUser(own, 'own', 2048)]),
       ).rejects.toThrow(conflict())
     }
+  })
+
+  it('answers an address a concurrent sign-up takes like any other conflict', async () => {
+    const address = newAddress()
+    const entry = {
+      ...endUser(address, 'customer-1'),
+      enrollmentProof: await proofFor(address),
+    }
+    // The address signs up after the enrolment read which addresses have a
+    // user, so creating its user fails on the unique key.
+    jest
+      .spyOn(usersRepository, 'getUsersByOAuthUserIds')
+      .mockImplementationOnce(async () => {
+        await UsersUseCases.onboardUser(
+          (await UsersUseCases.getUserByOAuthUser({
+            provider: WALLET,
+            id: address,
+          }))!,
+        )
+        return []
+      })
+
+    await expect(enroll([entry], { proofs: false })).rejects.toThrow(
+      conflict(),
+    )
+    expect((await membershipOf(address))?.role).not.toBe(
+      OrganizationRole.PartnerEndUser,
+    )
+    // A retry gets the same answer.
+    await expect(enroll([entry], { proofs: false })).rejects.toThrow(
+      conflict(),
+    )
   })
 
   it('refuses a customer reference another end user has, removed or not', async () => {
@@ -1480,6 +1513,41 @@ describe('End users', () => {
       expect(
         results.find((r) => r.status === 'rejected')?.reason,
       ).toStrictEqual(conflict())
+    })
+
+    it('spends a nonce once when two organizations enrol with it concurrently', async () => {
+      // Different organizations don't wait for each other, so only the nonce
+      // can stop the second enrolment.
+      const otherPartner = (
+        await OrganizationsUseCases.createOrganization('Other')
+      ).id
+      const { nonce } = Web3Auth.createNonce()
+      const [first, second] = [newAddress(), newAddress()]
+      const requests = [
+        { address: first, organizationId: partnerId },
+        { address: second, organizationId: otherPartner },
+      ]
+      const proofs = await Promise.all(
+        requests.map(({ address, organizationId }) =>
+          proofFor(address, organizationId, { nonce }),
+        ),
+      )
+
+      const results = await Promise.allSettled(
+        requests.map(({ address, organizationId }, i) =>
+          enroll([withProof(endUser(address, 'customer-1'), proofs[i])], {
+            organizationId,
+            proofs: false,
+          }),
+        ),
+      )
+      expect(results.map((r) => r.status).sort()).toEqual([
+        'fulfilled',
+        'rejected',
+      ])
+      expect(
+        results.find((r) => r.status === 'rejected')?.reason,
+      ).toEqual(refusal('enrollment_proof_expired'))
     })
 
     it('answers a refused proof with its reason and entry, and takes 100 entries at the largest sizes', async () => {
