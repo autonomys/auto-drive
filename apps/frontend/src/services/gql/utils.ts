@@ -9,16 +9,15 @@ import {
   objectStatus,
 } from '@auto-drive/models';
 
-// The same rule as the backend's getUploadStatus: no last block until nothing
-// more will be published (every node published, or every node archived).
+// The same rule as the backend's getUploadStatus: no last block until every
+// node is published.
 const toUploadState = (
   metadata: GetMetadataByHeadCidQuery['metadata'][number],
 ): ObjectUploadState => {
   const uploadedNodes = metadata.publishedNodes?.aggregate?.count ?? 0;
   const totalNodes = metadata.totalNodes?.aggregate?.count ?? 0;
   const archivedNodes = metadata.archivedNodes?.aggregate?.count ?? 0;
-  const isPublishSettled =
-    uploadedNodes === totalNodes || archivedNodes === totalNodes;
+  const isFullyUploaded = uploadedNodes === totalNodes;
 
   return {
     uploadedNodes,
@@ -26,7 +25,7 @@ const toUploadState = (
     archivedNodes,
     minimumBlockDepth:
       metadata.minimumBlockDepth?.[0]?.block_published_on ?? null,
-    maximumBlockDepth: isPublishSettled
+    maximumBlockDepth: isFullyUploaded
       ? (metadata.maximumBlockDepth?.[0]?.block_published_on ?? null)
       : null,
   };

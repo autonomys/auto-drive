@@ -66,9 +66,9 @@ describe('UploadStatusUseCases.getUploadStatus', () => {
     })
   })
 
-  it('reports the last known block once every node is archived', async () => {
-    // One node was archived without a recorded publish block, so it will
-    // never count as published.
+  it('reports no last block while an archived node is unpublished', async () => {
+    // One node was archived without a recorded publish block. It keeps its
+    // data, so publishing recovery can still give it a later block.
     const rootCid = 'test-root-cid-upload-status-archived'
     await saveRoot(rootCid, [
       { block: 200, archived: true },
@@ -83,7 +83,7 @@ describe('UploadStatusUseCases.getUploadStatus', () => {
       totalNodes: 3,
       archivedNodes: 3,
       minimumBlockDepth: 100,
-      maximumBlockDepth: 200,
+      maximumBlockDepth: null,
     })
   })
 })
