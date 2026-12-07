@@ -40,10 +40,12 @@ export const useLogIn = (): UseAuth => {
           // A wallet still connected (a previous sign-in, a purchase) would be
           // signed with at once, and RainbowKit offers no connect modal while
           // one is: disconnect so the user picks the wallet to sign in with.
-          openModalWhenDisconnected.current = await disconnectAsync().then(
-            () => true,
-            () => false,
-          );
+          // Set before the await: wagmi re-renders, and the modal becomes
+          // available, before disconnectAsync resolves.
+          openModalWhenDisconnected.current = true;
+          await disconnectAsync().catch(() => {
+            openModalWhenDisconnected.current = false;
+          });
         } else if (openConnectModal) {
           openConnectModal();
         }

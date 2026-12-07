@@ -2,12 +2,29 @@
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { act, renderHook } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { ReactNode } from 'react';
+import { useSyncExternalStore, type ReactNode } from 'react';
+import { flushSync } from 'react-dom';
 
+// The connected wallet, held the way wagmi holds it: an external store that
+// re-renders its subscribers when it changes.
 let address: string | undefined;
+const listeners = new Set<() => void>();
+const subscribe = (listener: () => void) => {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+};
+const setAddress = (next: string | undefined) => {
+  address = next;
+  listeners.forEach((listener) => listener());
+};
+const useAddress = () => useSyncExternalStore(subscribe, () => address);
+
 const openConnectModal = jest.fn();
+// As in wagmi, the store says disconnected (and React re-renders) before the
+// promise resolves.
 const disconnectAsync = jest.fn(async () => {
-  address = undefined;
+  flushSync(() => setAddress(undefined));
+  await Promise.resolve();
 });
 const signMessageAsync = jest.fn(async () => '0xsignature');
 const nextAuthSignIn = jest.fn();
@@ -15,14 +32,14 @@ const nextAuthSignOut = jest.fn(async () => ({ url: '/after-logout' }));
 const steps: string[] = [];
 
 jest.mock('wagmi', () => ({
-  useAccount: () => ({ address }),
+  useAccount: () => ({ address: useAddress() }),
   useDisconnect: () => ({ disconnectAsync }),
   useSignMessage: () => ({ signMessageAsync }),
 }));
 // RainbowKit offers a connect modal only while no wallet is connected.
 jest.mock('@rainbow-me/rainbowkit', () => ({
   useConnectModal: () => ({
-    openConnectModal: address ? undefined : openConnectModal,
+    openConnectModal: useAddress() ? undefined : openConnectModal,
   }),
 }));
 jest.mock('next-auth/react', () => ({
@@ -65,7 +82,7 @@ describe('useLogIn with a wallet', () => {
 
   it('lets the user pick a wallet instead of signing with one left connected', async () => {
     address = '0xPrevious';
-    const { result, rerender } = renderHook(() => useLogIn(), { wrapper });
+    const { result } = renderHook(() => useLogIn(), { wrapper });
 
     await act(async () => result.current.signIn('web3-wallet'));
 
@@ -74,8 +91,7 @@ describe('useLogIn with a wallet', () => {
     expect(signMessageAsync).not.toHaveBeenCalled();
 
     // the user connects another wallet in the modal
-    address = '0xChosen';
-    await act(async () => rerender());
+    await act(async () => setAddress('0xChosen'));
 
     expect(signMessageAsync).toHaveBeenCalledWith({
       message: 'sign in as 0xChosen',
