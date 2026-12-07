@@ -56,6 +56,8 @@ const getUploadStatus = async (cid: string): Promise<ObjectUploadState> => {
     rootCid: cid,
   })
 
+  // Archived is not enough: a node archived without a recorded block keeps its
+  // data, so publishing recovery can still give it a later block.
   const isFullyUploaded = publishedCount === totalCount
 
   const maximumBlockDepth = isFullyUploaded ? maxPublishedBlock : null

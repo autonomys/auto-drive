@@ -547,11 +547,28 @@ describe('Nodes Repository', () => {
   })
 
   it('should report no published block range when nothing is published', async () => {
-    const count = await nodesRepository.getNodeCount({
-      rootCid: 'test-root-cid-with-no-nodes',
+    const rootCid = 'test-root-cid-nothing-published'
+    const node = (cid: string): Node => ({
+      cid,
+      root_cid: rootCid,
+      head_cid: 'test-head-cid-nothing-published',
+      type: 'file',
+      encoded_node: `encoded-${cid}`,
+      piece_index: null,
+      piece_offset: null,
+      block_published_on: null,
+      tx_published_on: null,
     })
 
-    expect(count.totalCount).toBe(0)
+    await nodesRepository.saveNodes([
+      node('test-cid-nothing-published-1'),
+      node('test-cid-nothing-published-2'),
+    ])
+
+    const count = await nodesRepository.getNodeCount({ rootCid })
+
+    expect(count.totalCount).toBe(2)
+    expect(count.publishedCount).toBe(0)
     expect(count.minPublishedBlock).toBeNull()
     expect(count.maxPublishedBlock).toBeNull()
   })
