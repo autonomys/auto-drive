@@ -401,7 +401,10 @@ describe('createTransactionManager — submission reroute and error recovery', (
     // Outdated nonce must not mark wallet unfunded
     expect(mockAccountManager.markUnfunded).not.toHaveBeenCalled()
     // Nonce must be resynced to recover
-    expect(mockAccountManager.resyncAccount).toHaveBeenCalledWith(alice.address)
+    expect(mockAccountManager.resyncAccount).toHaveBeenCalledWith(
+      alice.address,
+      1,
+    )
   })
 
   it('resyncs nonce and keeps wallet when encountering transient network failure (WS error)', async () => {
@@ -452,7 +455,10 @@ describe('createTransactionManager — submission reroute and error recovery', (
     expect(results[0].success).toBe(false)
     expect(results[0].status).toBe('Failed')
     expect(mockAccountManager.markUnfunded).not.toHaveBeenCalled()
-    expect(mockAccountManager.resyncAccount).toHaveBeenCalledWith(alice.address)
+    expect(mockAccountManager.resyncAccount).toHaveBeenCalledWith(
+      alice.address,
+      1,
+    )
   })
 
   it('keeps a wallet in rotation, with its nonce resynced, when the node reports its transaction Invalid', async () => {

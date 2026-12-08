@@ -523,9 +523,11 @@ export const submitTransaction = (
             }
           } else if (status.isInvalid) {
             // The node only reports Invalid for a transaction it had already
-            // accepted, so the key and nonce were good at submission. It was
-            // invalidated afterwards, typically by a reorg dropping the block
-            // it was signed against, and never consumed its nonce.
+            // accepted, so the key and nonce were good at submission. Its pool
+            // rejected it later: the block it was signed against was reorged
+            // out, another transaction used its nonce, the wallet can no
+            // longer pay the fee, or an earlier transaction of the wallet was
+            // rejected.
             resolveOnce({
               success: false,
               txHash,
@@ -729,7 +731,7 @@ export const createTransactionManager = (
 
         if (!result.success && result.status !== 'InsufficientFunds') {
           try {
-            await activeAccountManager.resyncAccount(account.address)
+            await activeAccountManager.resyncAccount(account.address, nonce)
           } catch (recoveryError) {
             logger.error(
               recoveryError as Error,
