@@ -15,11 +15,15 @@ const ORDINARY: Record<string, string> = {
   gradient: `<svg ${XMLNS} width="10" height="10"><defs><linearGradient id="g"><stop offset="0" stop-color="#f00"/><stop offset="1" stop-color="#00f"/></linearGradient></defs><rect width="10" height="10" fill="url(#g)"/></svg>`,
   style: `<svg ${XMLNS}><style><![CDATA[g > .a { fill: #0f0 }]]></style><g><rect class="a" width="1" height="1"/></g></svg>`,
   effects: `<svg ${XMLNS}><defs><clipPath id="c"><circle r="4"/></clipPath><mask id="m"><rect width="9" height="9" fill="#fff"/></mask><filter id="f"><feGaussianBlur stdDeviation="1"/></filter></defs><rect width="9" height="9" clip-path="url(#c)" mask="url(#m)" filter="url(#f)"/></svg>`,
+  propertyNameIds: `<svg ${XMLNS}><defs><filter id="blur"><feGaussianBlur stdDeviation="2"/></filter><circle id="body" r="2"/></defs><rect width="9" height="9" filter="url(#blur)"/><use href="#body"/></svg>`,
   rasterImage: `<svg ${XMLNS} ${XMLNS_XLINK}><image width="1" height="1" href="${PNG}"/><image width="1" height="1" xlink:href="${PNG}"/></svg>`,
   use: `<svg ${XMLNS} ${XMLNS_XLINK}><defs><circle id="dot" r="2"/></defs><use href="#dot"/><use xlink:href="#dot" x="5"/></svg>`,
   prologAndDoctype: `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">\n<svg ${XMLNS}><rect width="1" height="1"/></svg>\n`,
   doctypeWithEntities: `<?xml version="1.0" encoding="utf-8"?>\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd" [\n\t<!ENTITY ns_extend "http://ns.adobe.com/Extensibility/1.0/">\n\t<!ENTITY ns_ai "http://ns.adobe.com/AdobeIllustrator/10.0/">\n]>\n<svg xmlns:x="&ns_extend;" xmlns:i="&ns_ai;" ${XMLNS}><rect width="1" height="1"/></svg>\n`,
   nonBreakingSpace: `<svg ${XMLNS}><text font-family="Fira\u00a0Sans" y="9">a\u00a0b&#160;c</text></svg>`,
+  entityValues: `<?xml version="1.0"?>\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd" [\n\t<!ENTITY color "red">\n\t<!ENTITY st0 "fill:#FF0000;">\n\t<!ENTITY label "Total sales">\n]>\n<svg ${XMLNS}><rect width="9" height="9" fill="&color;"/><path style="&st0;" d="M0 0h9v9z"/><text y="9">&label;</text></svg>\n`,
+  entityNamespaces: `<?xml version="1.0" encoding="utf-8"?>\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd" [\n\t<!ENTITY ns_svg "${SVG_NS}">\n\t<!ENTITY ns_xlink "${XLINK_NS}">\n]>\n<svg version="1.1" xmlns="&ns_svg;" xmlns:xlink="&ns_xlink;"><defs><circle id="dot" r="2"/></defs><use xlink:href="#dot"/></svg>\n`,
+  editorNamespaces: `<svg ${XMLNS} xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd" inkscape:version="1.3"><sodipodi:namedview pagecolor="#ffffff"><inkscape:grid type="xygrid"/></sodipodi:namedview><g inkscape:label="Layer 1" inkscape:groupmode="layer"><rect width="1" height="1"/></g></svg>`,
 };
 
 const ACTIVE: Record<string, string> = {
@@ -32,6 +36,8 @@ const ACTIVE: Record<string, string> = {
   'a script element in the XHTML namespace': `<svg ${XMLNS}><x:script xmlns:x="http://www.w3.org/1999/xhtml">window.ran = true</x:script><script xmlns="http://www.w3.org/1999/xhtml">window.ran = true</script></svg>`,
   'a script element in a DOCTYPE entity': `<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY e "<script xmlns='${SVG_NS}'>window.ran = true</script>">]><svg ${XMLNS}>&e;<rect width="1" height="1"/></svg>`,
   'a javascript: link': `<svg ${XMLNS} ${XMLNS_XLINK}><a href="javascript:window.ran = true"><rect width="1" height="1"/></a><a xlink:href="javascript:window.ran = true"><rect width="1" height="1"/></a></svg>`,
+  'a javascript: link written as a DOCTYPE entity': `<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY u "javascript:window.ran = true">]><svg ${XMLNS} ${XMLNS_XLINK}><a href="&u;"><rect width="1" height="1"/></a><a xlink:href="&u;"><rect width="1" height="1"/></a></svg>`,
+  'a stylesheet processing instruction': `<?xml version="1.0"?><?xml-stylesheet type="text/xsl" href="data:text/xsl,x"?><svg ${XMLNS}><?xml-stylesheet type="text/css" href="https://example.com/a.css"?><rect width="1" height="1"/></svg>`,
 };
 
 const parseSVG = (text: string): Document => {
@@ -66,7 +72,7 @@ describe('sanitizeSVG', () => {
         )
         .map(({ name }) => name),
     ).toEqual([]);
-    expect(sanitizeSVG(svg)).not.toMatch(/<script|javascript:/i);
+    expect(sanitizeSVG(svg)).not.toMatch(/<script|javascript:|<\?/i);
   });
 
   it('keeps a use reference only when it points into the same file', () => {
@@ -131,6 +137,13 @@ describe('sanitizeSVG', () => {
     expect(clipped?.getAttribute('filter')).toBe('url(#f)');
   });
 
+  it('keeps ids that are also DOM property names', () => {
+    const document = sanitized(ORDINARY.propertyNameIds);
+
+    expect(document.querySelector('filter#blur')).not.toBeNull();
+    expect(document.querySelector('circle#body')).not.toBeNull();
+  });
+
   it('keeps a style element and its rules', () => {
     const document = sanitized(ORDINARY.style);
 
@@ -161,8 +174,34 @@ describe('sanitizeSVG', () => {
     expect(text?.getAttribute('font-family')).toBe('Fira\u00a0Sans');
   });
 
+  it('resolves entities declared in the DOCTYPE', () => {
+    const values = sanitized(ORDINARY.entityValues);
+    const [use] = Array.from(
+      sanitized(ORDINARY.entityNamespaces).getElementsByTagName('use'),
+    );
+
+    expect(values.querySelector('rect')?.getAttribute('fill')).toBe('red');
+    expect(values.querySelector('path')?.getAttribute('style')).toBe(
+      'fill:#FF0000;',
+    );
+    expect(values.querySelector('text')?.textContent).toBe('Total sales');
+    expect(use.getAttributeNS(XLINK_NS, 'href')).toBe('#dot');
+  });
+
+  it('keeps the drawing of a file that carries editor namespaces', () => {
+    const document = sanitized(ORDINARY.editorNamespaces);
+
+    expect(document.querySelector('svg > g > rect')).not.toBeNull();
+  });
+
   it('returns an empty string when there is no svg element', () => {
     expect(sanitizeSVG('<?xml version="1.0"?><note>text</note>')).toBe('');
+  });
+
+  it('returns an empty string for input that is not well-formed XML', () => {
+    expect(sanitizeSVG(`<svg ${XMLNS}><rect width="1" height="1"></svg>`)).toBe(
+      '',
+    );
   });
 
   it('leaves no hook behind on the DOMPurify instance sanitizeHTML uses', () => {

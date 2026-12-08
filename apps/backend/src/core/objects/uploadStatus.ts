@@ -46,41 +46,37 @@ const getUploadStatus = async (cid: string): Promise<ObjectUploadState> => {
   }
 
   logger.trace('Fetching node counts and upload status (cid=%s)', cid)
-  const { totalCount, publishedCount, archivedCount } =
-    await nodesRepository.getNodeCount({
-      rootCid: cid,
-    })
-  const uploadedNodes = await nodesRepository.getUploadedNodesByRootCid(cid)
+  const {
+    totalCount,
+    publishedCount,
+    archivedCount,
+    minPublishedBlock,
+    maxPublishedBlock,
+  } = await nodesRepository.getNodeCount({
+    rootCid: cid,
+  })
 
-  const minimumBlockDepth = uploadedNodes
-    .filter((e) => e.block_published_on)
-    .map((e) => e.block_published_on!)
-    .reduce((a, b) => (a === null ? b : Math.min(a, b)), null as number | null)
+  // Archived is not enough: a node archived without a recorded block keeps its
+  // data, so publishing recovery can still give it a later block.
+  const isFullyUploaded = publishedCount === totalCount
 
-  const maxSeenBlockDepth = uploadedNodes
-    .filter((e) => e.block_published_on)
-    .map((e) => e.block_published_on!)
-    .reduce((a, b) => (a === null ? b : Math.max(a, b)), null as number | null)
-
-  const isFullyUploaded = uploadedNodes.length === publishedCount
-
-  const maximumBlockDepth = isFullyUploaded ? maxSeenBlockDepth : null
+  const maximumBlockDepth = isFullyUploaded ? maxPublishedBlock : null
 
   logger.debug(
     'Upload status details (cid=%s, uploaded=%d, total=%d, archived=%d, minDepth=%s, maxDepth=%s)',
     cid,
-    uploadedNodes.length,
+    publishedCount,
     totalCount,
     archivedCount,
-    minimumBlockDepth ?? 'null',
+    minPublishedBlock ?? 'null',
     maximumBlockDepth ?? 'null',
   )
 
   return {
-    uploadedNodes: uploadedNodes.length,
+    uploadedNodes: publishedCount,
     totalNodes: totalCount,
     archivedNodes: archivedCount,
-    minimumBlockDepth,
+    minimumBlockDepth: minPublishedBlock,
     maximumBlockDepth,
   }
 }

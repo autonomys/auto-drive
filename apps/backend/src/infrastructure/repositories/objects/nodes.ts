@@ -149,7 +149,7 @@ const getNodeCount = async ({
   const db = await getDatabase()
 
   let query =
-    'SELECT count(block_published_on) as published_count, count(piece_index) as archived_count, count(*) as total_count FROM nodes'
+    'SELECT count(block_published_on) as published_count, count(piece_index) as archived_count, count(*) as total_count, min(block_published_on) as min_published_block, max(block_published_on) as max_published_block FROM nodes'
   const params = []
   const conditions = []
 
@@ -182,6 +182,8 @@ const getNodeCount = async ({
       published_count: string
       archived_count: string
       total_count: string
+      min_published_block: number | null
+      max_published_block: number | null
     }>({
       text: query,
       values: params,
@@ -190,6 +192,8 @@ const getNodeCount = async ({
       totalCount: Number(e.rows[0].total_count),
       publishedCount: Number(e.rows[0].published_count),
       archivedCount: Number(e.rows[0].archived_count),
+      minPublishedBlock: e.rows[0].min_published_block,
+      maxPublishedBlock: e.rows[0].max_published_block,
     }))
 }
 
@@ -273,17 +277,6 @@ const updateNodePublishedOn = async (
            WHERE cid = $3`,
     values: [blockPublishedOn, txPublishedOn, cid],
   })
-}
-
-const getUploadedNodesByRootCid = async (rootCid: string) => {
-  const db = await getDatabase()
-
-  return db
-    .query<Node>({
-      text: 'SELECT * FROM nodes WHERE root_cid = $1 AND block_published_on IS NOT NULL',
-      values: [rootCid],
-    })
-    .then((e) => e.rows)
 }
 
 const getUnreconciledNodes = async (limit: number) => {
@@ -671,7 +664,6 @@ export const nodesRepository = {
   removeNodeDataByRootCid,
   getNodesByCids,
   updateNodePublishedOn,
-  getUploadedNodesByRootCid,
   getLastArchivedPieceNode,
   removeNodeByRootCid,
   getNodesCountWithoutDataByRootCid,
