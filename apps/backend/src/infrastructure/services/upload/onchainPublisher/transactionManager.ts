@@ -13,7 +13,6 @@ import { createLogger } from '../../../drivers/logger.js'
 import { createAccountManager, NoFundedSignerError } from './accounts.js'
 import {
   hasReachedConfirmationDepth,
-  isAccountFault,
   isInsufficientFundsError,
   isStillCanonical,
 } from './confirmation.js'
@@ -132,12 +131,11 @@ export const submitTransaction = (
     }
 
     // The publish task's overall timeout (config.publishing.taskTimeoutMs) aborts
-    // this signal when it fires. Settle as a non-fault failure so the account is
-    // resynced (not evicted, see isAccountFault) and — the reason for honoring
-    // the signal — cleanup() tears down the signAndSend / new-heads
-    // subscriptions. Without this the confirmation watch keeps running after the
-    // task has already been retried, and the orphaned watches multiply across
-    // retries.
+    // this signal when it fires. Settle as a failure so the account is resynced
+    // and — the reason for honoring the signal — cleanup() tears down the
+    // signAndSend / new-heads subscriptions. Without this the confirmation watch
+    // keeps running after the task has already been retried, and the orphaned
+    // watches multiply across retries.
     const onAbort = () => {
       logger.warn(
         'Transaction aborted before confirmation (task timeout). Tx hash: %s',
@@ -159,9 +157,9 @@ export const submitTransaction = (
     const armTimeout = () => {
       clearTimeout(timeoutHandle)
       timeoutHandle = setTimeout(() => {
-        // A timeout is transient (congestion / not yet confirmed), not an
-        // account fault. Resolve as a failure with a distinct status so the
-        // caller can resync the account's nonce rather than evict it.
+        // A timeout is transient (congestion / not yet confirmed). Resolve as a
+        // failure with a distinct status so the caller resyncs the account's
+        // nonce.
         logger.error(`Transaction timed out. Tx hash: ${txHash}`)
         resolveOnce({
           success: false,
@@ -408,6 +406,9 @@ export const submitTransaction = (
         keyPair,
         {
           nonce,
+          // Immortal, so the signature commits to the genesis hash rather
+          // than a recent block that a reorg could orphan
+          era: 0,
         },
         async (result: SubmittableResultValue) => {
           const { status, dispatchError } = result
@@ -514,8 +515,8 @@ export const submitTransaction = (
               }
               // The transaction is already in a block (nonce consumed on-chain),
               // so a failed lookup here is transient: settle with a status that
-              // resyncs the account instead of evicting it, and let the node
-              // re-enter publishing rather than hang until the overall timeout.
+              // resyncs the account, and let the node re-enter publishing
+              // rather than hang until the overall timeout.
               resolveOnce({
                 success: false,
                 txHash,
@@ -524,6 +525,11 @@ export const submitTransaction = (
               })
             }
           } else if (status.isInvalid) {
+            // The node only reports Invalid for a transaction it had already
+            // accepted, so the key and nonce were good at submission. Its pool
+            // rejected it later: another transaction used its nonce, the
+            // wallet can no longer pay the fee, or an earlier transaction of
+            // the wallet was rejected.
             resolveOnce({
               success: false,
               txHash,
@@ -532,13 +538,20 @@ export const submitTransaction = (
             })
           } else if (status.isUsurped) {
             // Usurped = replaced by another transaction at the same nonce.
-            // Transient and not an account fault; resolve as a failure with a
-            // distinct status so the caller resyncs rather than evicts.
+            // Transient; resolve as a failure with a distinct status so the
+            // caller resyncs the nonce.
             resolveOnce({
               success: false,
               txHash,
               status: 'Usurped',
               error: 'Transaction usurped',
+            })
+          } else if (status.isDropped) {
+            resolveOnce({
+              success: false,
+              txHash,
+              status: 'Dropped',
+              error: 'Transaction dropped from the pool',
             })
           }
         },
@@ -727,11 +740,7 @@ export const createTransactionManager = (
 
         if (!result.success && result.status !== 'InsufficientFunds') {
           try {
-            if (isAccountFault(result.status)) {
-              await activeAccountManager.removeAccount(account.address)
-            } else {
-              await activeAccountManager.resyncAccount(account.address)
-            }
+            await activeAccountManager.resyncAccount(account.address, nonce)
           } catch (recoveryError) {
             logger.error(
               recoveryError as Error,
