@@ -605,22 +605,22 @@ const createSubmissionPacer = (perHead: number) => {
     fallbackTimer.unref()
   }
 
-  const acquire = (signal?: AbortSignal): Promise<void> => {
-    if (signal?.aborted) return Promise.resolve()
+  // Resolves false, without using allowance, when the task is aborted
+  const acquire = (signal?: AbortSignal): Promise<boolean> => {
+    if (signal?.aborted) return Promise.resolve(false)
     if (allowance > 0) {
       allowance--
-      return Promise.resolve()
+      return Promise.resolve(true)
     }
     return new Promise((resolve) => {
-      // An aborted task submits nothing, so it leaves the queue at once
       const onAbort = () => {
         const index = waiters.indexOf(admit)
         if (index !== -1) waiters.splice(index, 1)
-        resolve()
+        resolve(false)
       }
       const admit = () => {
         signal?.removeEventListener('abort', onAbort)
-        resolve()
+        resolve(true)
       }
       waiters.push(admit)
       signal?.addEventListener('abort', onAbort, { once: true })
@@ -842,8 +842,14 @@ export const createTransactionManager = (
     const promises = transactions.map((transaction) =>
       pLimitted(async () => {
         const slotAcquiredAt = Date.now()
-        if (pacer) await pacer.acquire(signal)
-        const result = await executeTransaction(transaction)
+        const admitted = pacer ? await pacer.acquire(signal) : true
+        const result: TransactionResult = admitted
+          ? await executeTransaction(transaction)
+          : {
+              success: false,
+              status: 'Aborted',
+              error: 'Publishing task aborted before submission',
+            }
 
         // The slot is released when this callback returns, so the hold
         // is measured here, after any recovery above

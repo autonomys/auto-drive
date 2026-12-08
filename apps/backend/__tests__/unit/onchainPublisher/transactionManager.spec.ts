@@ -371,7 +371,7 @@ describe('createTransactionManager submission pacing', () => {
       await settle()
     }
 
-    return { api, signAndSend, submit, pushHead, failSubmitted }
+    return { api, accountManager, signAndSend, submit, pushHead, failSubmitted }
   }
 
   it.each([4, 3])(
@@ -475,8 +475,8 @@ describe('createTransactionManager submission pacing', () => {
     await results
   })
 
-  it('lets transactions of an aborted task leave the queue without using up the allowance', async () => {
-    const { signAndSend, submit, pushHead } = createManager(1)
+  it('lets transactions of an aborted task leave the queue without using up the allowance or a nonce', async () => {
+    const { accountManager, signAndSend, submit, pushHead } = createManager(1)
     const aborted = submit(3)
     await settle()
     const waiting = submit(1)
@@ -488,6 +488,8 @@ describe('createTransactionManager submission pacing', () => {
       Array(3).fill(expect.objectContaining({ status: 'Aborted' })),
     )
     expect(signAndSend).toHaveBeenCalledTimes(1)
+    expect(accountManager.registerTransaction).toHaveBeenCalledTimes(1)
+    expect(accountManager.resyncAccount).toHaveBeenCalledTimes(1)
 
     await pushHead()
     expect(signAndSend).toHaveBeenCalledTimes(2)
