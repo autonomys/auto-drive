@@ -60,7 +60,7 @@ export const createAccountManager = async (
   const accountStates: Map<string, AccountState> = new Map()
 
   // All account operations are serialized through this single limiter
-  // to avoid race conditions with concurrent registrations, removals, and reroutes.
+  // to avoid race conditions with concurrent registrations, resyncs, and reroutes.
   const uniqueExec = pLimit(1)
   let trxCounter = 0
   let lastAllUnfundedAlertTime = 0
@@ -136,12 +136,10 @@ export const createAccountManager = async (
     const now = Date.now()
 
     for (const { account, nonce, freeBalance } of results) {
-      const existing = accountStates.get(account.address)
-      let unfundedUntil = existing?.unfundedUntil
+      let unfundedUntil: number | undefined
 
       // If initial balance is known to be below minSignerBalance, start cooldown
       if (
-        unfundedUntil === undefined &&
         freeBalance !== undefined &&
         freeBalance < config.chain.minSignerBalance
       ) {
@@ -168,13 +166,6 @@ export const createAccountManager = async (
     let hasExpiredCooldown = false
     try {
       return await uniqueExec(async () => {
-        if (accountStates.size === 0) {
-          logger.warn(
-            'No accounts available, reinitializing before registration',
-          )
-          await initAccounts()
-        }
-
         const now = Date.now()
 
         const canQueryBalances =
@@ -262,38 +253,25 @@ export const createAccountManager = async (
       }
     })
 
-  const removeAccount = (address: string) =>
+  const resyncAccount = (address: string, failedNonce: number) =>
     uniqueExec(async () => {
-      accountStates.delete(address)
-      logger.warn(
-        'Removed account %s from pool (%d remaining)',
-        address,
-        accountStates.size,
-      )
+      const state = accountStates.get(address)
+      if (!state) return
 
-      if (accountStates.size === 0) {
-        logger.warn('All accounts removed, reinitializing')
-        await initAccounts()
+      // A transaction registered here but still on its way to the node is not
+      // in the node's next index, so that index can be below a nonce already
+      // taken. This failure frees nothing below its own nonce.
+      const reusableFrom = Math.min(state.nonce, failedNonce)
+      try {
+        state.nonce = Math.max(
+          await getOnChainNonce(api, address),
+          reusableFrom,
+        )
+      } catch (error) {
+        state.nonce = reusableFrom
+        throw error
       }
-    })
-
-  const resyncAccount = (address: string) =>
-    uniqueExec(async () => {
-      let state = accountStates.get(address)
-      if (!state) {
-        const fresh = accountsProvider()
-        const pair = fresh.find((a) => a.address === address)
-        if (pair) {
-          state = { pair, nonce: 0 }
-          accountStates.set(address, state)
-        }
-      }
-
-      if (state) {
-        const nonce = await getOnChainNonce(api, address)
-        state.nonce = nonce
-        logger.info('Resynced account %s to on-chain nonce %d', address, nonce)
-      }
+      logger.info('Resynced account %s to nonce %d', address, state.nonce)
     })
 
   // Concurrent callers (each registration that sees an expired cooldown, plus
@@ -385,7 +363,6 @@ export const createAccountManager = async (
 
   return {
     registerTransaction,
-    removeAccount,
     resyncAccount,
     markUnfunded,
     refreshBalances,

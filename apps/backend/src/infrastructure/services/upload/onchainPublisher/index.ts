@@ -68,8 +68,11 @@ const publishNodes = async (cids: string[], signal?: AbortSignal) => {
   // Summarise the batch by success + status so the reason a publish attempt
   // failed is visible in one line rather than by correlating N per-tx traces:
   // e.g. all `fail:Timeout` points at the confirmation-depth livelock (target
-  // never reached before timeout), `fail:Reorged` at chain instability, and
-  // `fail:Invalid` at a signer/balance fault. Objects stay in "publishing"
+  // never reached before timeout), `fail:Reorged` at chain instability,
+  // `fail:Dropped` at the node's pool discarding transactions it had accepted
+  // (most often because it was full), and `fail:Invalid` at transactions the
+  // node accepted and later rejected: another transaction used the nonce, or
+  // the wallet could no longer pay the fee. Objects stay in "publishing"
   // whenever this batch throws, so this is the breadcrumb that explains it.
   const statusBreakdown = results.reduce<Record<string, number>>((acc, r) => {
     const key = `${r.success ? 'ok' : 'fail'}:${r.status}`
