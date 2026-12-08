@@ -33,6 +33,10 @@ export const sanitizeSVG = (svg: string): string => {
     const sanitized = DOMPurify.sanitize(parsed.documentElement, {
       USE_PROFILES: { svg: true, svgFilters: true },
       ADD_TAGS: ['use'],
+      // Keeps ids that match DOM property names ("blur", "title"), which
+      // DOMPurify drops by default. The result must stay an image source and
+      // not be inserted into the page.
+      SANITIZE_DOM: false,
       RETURN_DOM_FRAGMENT: true,
     });
     const root = sanitized.querySelector('svg');

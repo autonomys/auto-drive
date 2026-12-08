@@ -15,6 +15,7 @@ const ORDINARY: Record<string, string> = {
   gradient: `<svg ${XMLNS} width="10" height="10"><defs><linearGradient id="g"><stop offset="0" stop-color="#f00"/><stop offset="1" stop-color="#00f"/></linearGradient></defs><rect width="10" height="10" fill="url(#g)"/></svg>`,
   style: `<svg ${XMLNS}><style><![CDATA[g > .a { fill: #0f0 }]]></style><g><rect class="a" width="1" height="1"/></g></svg>`,
   effects: `<svg ${XMLNS}><defs><clipPath id="c"><circle r="4"/></clipPath><mask id="m"><rect width="9" height="9" fill="#fff"/></mask><filter id="f"><feGaussianBlur stdDeviation="1"/></filter></defs><rect width="9" height="9" clip-path="url(#c)" mask="url(#m)" filter="url(#f)"/></svg>`,
+  propertyNameIds: `<svg ${XMLNS}><defs><filter id="blur"><feGaussianBlur stdDeviation="2"/></filter><circle id="body" r="2"/></defs><rect width="9" height="9" filter="url(#blur)"/><use href="#body"/></svg>`,
   rasterImage: `<svg ${XMLNS} ${XMLNS_XLINK}><image width="1" height="1" href="${PNG}"/><image width="1" height="1" xlink:href="${PNG}"/></svg>`,
   use: `<svg ${XMLNS} ${XMLNS_XLINK}><defs><circle id="dot" r="2"/></defs><use href="#dot"/><use xlink:href="#dot" x="5"/></svg>`,
   prologAndDoctype: `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">\n<svg ${XMLNS}><rect width="1" height="1"/></svg>\n`,
@@ -134,6 +135,13 @@ describe('sanitizeSVG', () => {
     expect(clipped?.getAttribute('clip-path')).toBe('url(#c)');
     expect(clipped?.getAttribute('mask')).toBe('url(#m)');
     expect(clipped?.getAttribute('filter')).toBe('url(#f)');
+  });
+
+  it('keeps ids that are also DOM property names', () => {
+    const document = sanitized(ORDINARY.propertyNameIds);
+
+    expect(document.querySelector('filter#blur')).not.toBeNull();
+    expect(document.querySelector('circle#body')).not.toBeNull();
   });
 
   it('keeps a style element and its rules', () => {
