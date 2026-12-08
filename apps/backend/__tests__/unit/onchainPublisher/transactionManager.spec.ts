@@ -11,6 +11,7 @@ import {
   NoFundedSignerError,
 } from '../../../src/infrastructure/services/upload/onchainPublisher/accounts.js'
 import { config } from '../../../src/config.js'
+import { slackNotifier } from '../../../src/infrastructure/services/slack/index.js'
 
 /**
  * Unit tests for the confirmation watch in `submitTransaction`, focused on the
@@ -300,6 +301,7 @@ describe('createTransactionManager — submission reroute and error recovery', (
         )
         return reg
       }),
+      releaseNonce: jest.fn(),
       markUnfunded: jest.fn(async () => {}),
       resyncAccount: jest.fn(async () => {}),
       refreshBalances: jest.fn(async () => {}),
@@ -374,6 +376,7 @@ describe('createTransactionManager — submission reroute and error recovery', (
 
     const mockAccountManager = {
       registerTransaction: jest.fn(async () => ({ account: alice, nonce: 1 })),
+      releaseNonce: jest.fn(),
       markUnfunded: jest.fn(async () => {}),
       resyncAccount: jest.fn(async () => {}),
       refreshBalances: jest.fn(async () => {}),
@@ -430,6 +433,7 @@ describe('createTransactionManager — submission reroute and error recovery', (
 
     const mockAccountManager = {
       registerTransaction: jest.fn(async () => ({ account: alice, nonce: 1 })),
+      releaseNonce: jest.fn(),
       markUnfunded: jest.fn(async () => {}),
       resyncAccount: jest.fn(async () => {}),
       refreshBalances: jest.fn(async () => {}),
@@ -606,6 +610,7 @@ describe('createTransactionManager — submission reroute and error recovery', (
         }
         throw new NoFundedSignerError('No funded signer accounts available')
       }),
+      releaseNonce: jest.fn(),
       markUnfunded: jest.fn(async () => {}),
       resyncAccount: jest.fn(async () => {}),
       refreshBalances: jest.fn(async () => {}),
@@ -637,5 +642,245 @@ describe('createTransactionManager — submission reroute and error recovery', (
     expect(results[0].status).toBe('InBlock')
     expect(results[1].success).toBe(false)
     expect(results[1].status).toBe('InsufficientFunds')
+  })
+})
+
+describe('createTransactionManager - nonces held by unsettled transactions', () => {
+  const alice = {
+    address: '5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY',
+  } as KeyringPair
+  const bob = {
+    address: '5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty',
+  } as KeyringPair
+
+  type StatusCallback = (result: unknown) => unknown
+  type SignAndSend = (
+    pair: KeyringPair,
+    options: { nonce: number },
+    callback: StatusCallback,
+  ) => Promise<() => void>
+
+  const report = (type: string) => ({
+    status: {
+      isInBlock: type === 'InBlock',
+      isInvalid: type === 'Invalid',
+      isUsurped: type === 'Usurped',
+      type,
+      asInBlock: { toString: (): string => INCLUSION_HASH },
+    },
+  })
+
+  const makeChain = (signAndSendImpl: SignAndSend) => {
+    const nextIndex: Record<string, number> = {
+      [alice.address]: 10,
+      [bob.address]: 20,
+    }
+    const signAndSend = jest.fn(signAndSendImpl)
+    const remark = jest.fn(() => ({
+      hash: { toString: (): string => TX_HASH },
+      signAndSend,
+    }))
+    const api = {
+      tx: { system: { remark } },
+      registry: {
+        findMetaError: () => ({ section: 'x', name: 'y', docs: ['z'] }),
+      },
+      rpc: {
+        system: {
+          accountNextIndex: jest.fn(async (address: string) => ({
+            toNumber: () => nextIndex[address],
+          })),
+        },
+        chain: {
+          getBlock: jest.fn(async () => ({
+            block: { header: { number: { toNumber: () => INCLUSION_NUMBER } } },
+          })),
+          subscribeNewHeads: jest.fn(async (cb: HeadHandler) => {
+            setTimeout(() => cb({ number: { toNumber: () => HEAD_AT_DEPTH } }))
+            return () => {}
+          }),
+          getHeader: jest.fn(async () => ({
+            number: { toNumber: () => HEAD_AT_DEPTH },
+          })),
+          getBlockHash: jest.fn(async () => ({
+            toString: (): string => INCLUSION_HASH,
+          })),
+        },
+      },
+      query: {
+        system: {
+          account: jest.fn(async () => ({
+            data: { free: { toString: (): string => (10n ** 19n).toString() } },
+          })),
+        },
+      },
+      once: jest.fn(),
+      off: jest.fn(),
+    } as unknown as ApiPromise
+    return { api, nextIndex, signAndSend, remark }
+  }
+
+  const remarks = (count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      module: 'system',
+      method: 'remark',
+      params: [`tx-${i}`],
+    }))
+
+  const settle = async () => {
+    for (let i = 0; i < 20; i++) {
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+  }
+
+  it('skips a nonce still on its way to the node when a resync rewinds below it', async () => {
+    const chain = makeChain(async () => () => {})
+    const accountManager = await createAccountManager(chain.api, () => [alice])
+    const txManager = createTransactionManager(chain.api, accountManager)
+    const sent = () => chain.signAndSend.mock.calls
+    const nonces = () => sent().map(([, { nonce }]) => nonce)
+    const invalidate = async (...indices: number[]) => {
+      for (const i of indices) await sent()[i][2](report('Invalid'))
+      await settle()
+    }
+
+    const batches: Promise<unknown>[] = []
+    try {
+      await txManager.submit([])
+
+      batches.push(txManager.submit(remarks(4)))
+      await settle()
+      expect(nonces()).toEqual([10, 11, 12, 13])
+
+      // The node keeps 10 and 11 and rejects 12 and 13
+      chain.nextIndex[alice.address] = 12
+      await invalidate(2, 3)
+
+      // A new transaction takes 12 and has not reached the node yet
+      batches.push(txManager.submit(remarks(1)))
+      await settle()
+      expect(nonces().slice(4)).toEqual([12])
+
+      // The node then rejects 10 and 11 as well
+      chain.nextIndex[alice.address] = 10
+      await invalidate(0, 1)
+
+      batches.push(txManager.submit(remarks(3)))
+      await settle()
+      expect(nonces().slice(5)).toEqual([10, 11, 13])
+    } finally {
+      for (const [, , callback] of sent()) await callback(report('Invalid'))
+      await Promise.all(batches)
+      accountManager.stop()
+    }
+  })
+
+  const heldNonces = (
+    accountManager: Awaited<ReturnType<typeof createAccountManager>>,
+  ) =>
+    [...accountManager.getAccountStates().values()].flatMap((state) => [
+      ...state.inFlightNonces,
+    ])
+
+  const reportLater =
+    (type: string): SignAndSend =>
+    async (_pair, _options, callback) => {
+      setTimeout(() => callback(report(type)))
+      return () => {}
+    }
+
+  const cannotPay = () =>
+    Promise.reject(
+      new Error('1010: Invalid Transaction: Inability to pay some fees'),
+    )
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+  })
+
+  it.each<[string, SignAndSend, string, number]>([
+    ['confirmed', reportLater('InBlock'), 'InBlock', 1],
+    ['reported Invalid', reportLater('Invalid'), 'Invalid', 1],
+    ['reported Usurped', reportLater('Usurped'), 'Usurped', 1],
+    [
+      'refused at submission',
+      () => Promise.reject(new Error('WebSocket is not connected')),
+      'Failed',
+      1,
+    ],
+    [
+      'rerouted after InsufficientFunds',
+      (pair, options, callback) =>
+        pair.address === alice.address
+          ? cannotPay()
+          : reportLater('InBlock')(pair, options, callback),
+      'InBlock',
+      2,
+    ],
+    ['with no funded wallet left', cannotPay, 'InsufficientFunds', 2],
+  ])(
+    'releases every nonce of a transaction %s',
+    async (_path, signAndSend, status, sends) => {
+      jest.spyOn(slackNotifier, 'send').mockResolvedValue(true)
+      const chain = makeChain(signAndSend)
+      const accountManager = await createAccountManager(chain.api, () => [
+        alice,
+        bob,
+      ])
+
+      try {
+        const [result] = await createTransactionManager(
+          chain.api,
+          accountManager,
+        ).submit(remarks(1))
+
+        expect(result.status).toBe(status)
+        expect(chain.signAndSend).toHaveBeenCalledTimes(sends)
+        expect(heldNonces(accountManager)).toEqual([])
+      } finally {
+        accountManager.stop()
+      }
+    },
+  )
+
+  it('releases the nonce of a transaction aborted by the task timeout', async () => {
+    const chain = makeChain(async () => () => {})
+    const accountManager = await createAccountManager(chain.api, () => [alice])
+    const txManager = createTransactionManager(chain.api, accountManager)
+    const controller = new AbortController()
+
+    try {
+      await txManager.submit([])
+      const batch = txManager.submit(remarks(1), controller.signal)
+      await settle()
+      expect(heldNonces(accountManager)).toEqual([10])
+
+      controller.abort()
+
+      expect((await batch)[0].status).toBe('Aborted')
+      expect(heldNonces(accountManager)).toEqual([])
+    } finally {
+      accountManager.stop()
+    }
+  })
+
+  it('releases the nonce of a transaction whose extrinsic cannot be built', async () => {
+    const chain = makeChain(reportLater('InBlock'))
+    chain.remark.mockImplementationOnce(() => {
+      throw new Error('Unable to encode the call')
+    })
+    const accountManager = await createAccountManager(chain.api, () => [alice])
+
+    try {
+      const [result] = await createTransactionManager(
+        chain.api,
+        accountManager,
+      ).submit(remarks(1))
+
+      expect(result.status).toBe('Failed')
+      expect(heldNonces(accountManager)).toEqual([])
+    } finally {
+      accountManager.stop()
+    }
   })
 })

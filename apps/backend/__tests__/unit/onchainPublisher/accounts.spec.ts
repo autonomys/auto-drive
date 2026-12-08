@@ -120,23 +120,32 @@ describe('createAccountManager — wallet health and cooldown', () => {
     manager.stop()
   })
 
-  it('does not rewind past the failed nonce while a later registration is on its way to the node', async () => {
+  // What the transaction manager does when a transaction fails
+  const fail = (
+    manager: Awaited<ReturnType<typeof createAccountManager>>,
+    nonce: number,
+  ) => {
+    manager.releaseNonce(alice.address, nonce)
+    return manager.resyncAccount(alice.address, nonce)
+  }
+
+  it('does not reissue a nonce still on its way to the node after a resync', async () => {
     const api = makeMockApi()
     const manager = await createAccountManager(api, () => [alice])
 
     // 10, 11 and 12 are registered and all three fail
     for (let i = 0; i < 3; i++) await manager.registerTransaction()
 
-    await manager.resyncAccount(alice.address, 10)
+    await fail(manager, 10)
     // The retry takes 10 and has not reached the node, which still reports 10
     expect((await manager.registerTransaction()).nonce).toBe(10)
 
-    await manager.resyncAccount(alice.address, 11)
+    await fail(manager, 11)
     expect((await manager.registerTransaction()).nonce).toBe(11)
 
     // A chain that has moved further on still wins
     nonces[alice.address] = 20
-    await manager.resyncAccount(alice.address, 12)
+    await fail(manager, 12)
     expect((await manager.registerTransaction()).nonce).toBe(20)
 
     manager.stop()
@@ -153,10 +162,29 @@ describe('createAccountManager — wallet health and cooldown', () => {
     >
     nextIndex.mockRejectedValue(new Error('RPC unavailable'))
     for (const failedNonce of [12, 10, 11]) {
-      await expect(
-        manager.resyncAccount(alice.address, failedNonce),
-      ).rejects.toThrow('RPC unavailable')
+      await expect(fail(manager, failedNonce)).rejects.toThrow(
+        'RPC unavailable',
+      )
     }
+
+    expect((await manager.registerTransaction()).nonce).toBe(10)
+
+    manager.stop()
+  })
+
+  it('rewinds to the next index the node reports when it falls below a nonce no longer held', async () => {
+    const api = makeMockApi()
+    const manager = await createAccountManager(api, () => [alice])
+
+    for (let i = 0; i < 4; i++) await manager.registerTransaction()
+
+    // 10 times out here while the node still holds all four
+    nonces[alice.address] = 14
+    await fail(manager, 10)
+
+    // The node then drops all four
+    nonces[alice.address] = 10
+    for (const nonce of [11, 12, 13]) await fail(manager, nonce)
 
     expect((await manager.registerTransaction()).nonce).toBe(10)
 

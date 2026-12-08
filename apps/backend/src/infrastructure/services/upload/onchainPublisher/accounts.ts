@@ -18,6 +18,7 @@ export class NoFundedSignerError extends Error {
 export type AccountState = {
   pair: KeyringPair
   nonce: number
+  inFlightNonces: Set<number>
   unfundedUntil?: number // epoch ms; excluded from selection while set and in the future
   lastKnownFree?: bigint
 }
@@ -156,6 +157,7 @@ export const createAccountManager = async (
       accountStates.set(account.address, {
         pair: account,
         nonce,
+        inFlightNonces: new Set(),
         unfundedUntil,
         lastKnownFree: freeBalance,
       })
@@ -201,7 +203,11 @@ export const createAccountManager = async (
 
         const selected = eligible[trxCounter % eligible.length]
         trxCounter++
-        const nonce = selected.nonce
+        // The node's next index does not count a transaction still on its way
+        // to the node, so a resync can rewind below a nonce that is still held
+        let nonce = selected.nonce
+        while (selected.inFlightNonces.has(nonce)) nonce++
+        selected.inFlightNonces.add(nonce)
         selected.nonce = nonce + 1
         return { account: selected.pair, nonce }
       })
@@ -253,22 +259,19 @@ export const createAccountManager = async (
       }
     })
 
+  const releaseNonce = (address: string, nonce: number) => {
+    accountStates.get(address)?.inFlightNonces.delete(nonce)
+  }
+
   const resyncAccount = (address: string, failedNonce: number) =>
     uniqueExec(async () => {
       const state = accountStates.get(address)
       if (!state) return
 
-      // A transaction registered here but still on its way to the node is not
-      // in the node's next index, so that index can be below a nonce already
-      // taken. This failure frees nothing below its own nonce.
-      const reusableFrom = Math.min(state.nonce, failedNonce)
       try {
-        state.nonce = Math.max(
-          await getOnChainNonce(api, address),
-          reusableFrom,
-        )
+        state.nonce = await getOnChainNonce(api, address)
       } catch (error) {
-        state.nonce = reusableFrom
+        state.nonce = Math.min(state.nonce, failedNonce)
         throw error
       }
       logger.info('Resynced account %s to nonce %d', address, state.nonce)
@@ -363,6 +366,7 @@ export const createAccountManager = async (
 
   return {
     registerTransaction,
+    releaseNonce,
     resyncAccount,
     markUnfunded,
     refreshBalances,
