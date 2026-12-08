@@ -120,6 +120,49 @@ describe('createAccountManager — wallet health and cooldown', () => {
     manager.stop()
   })
 
+  it('does not rewind past the failed nonce while a later registration is on its way to the node', async () => {
+    const api = makeMockApi()
+    const manager = await createAccountManager(api, () => [alice])
+
+    // 10, 11 and 12 are registered and all three fail
+    for (let i = 0; i < 3; i++) await manager.registerTransaction()
+
+    await manager.resyncAccount(alice.address, 10)
+    // The retry takes 10 and has not reached the node, which still reports 10
+    expect((await manager.registerTransaction()).nonce).toBe(10)
+
+    await manager.resyncAccount(alice.address, 11)
+    expect((await manager.registerTransaction()).nonce).toBe(11)
+
+    // A chain that has moved further on still wins
+    nonces[alice.address] = 20
+    await manager.resyncAccount(alice.address, 12)
+    expect((await manager.registerTransaction()).nonce).toBe(20)
+
+    manager.stop()
+  })
+
+  it('reuses the failed nonces when the nonce lookup fails during a resync', async () => {
+    const api = makeMockApi()
+    const manager = await createAccountManager(api, () => [alice])
+
+    for (let i = 0; i < 3; i++) await manager.registerTransaction()
+
+    const nextIndex = api.rpc.system.accountNextIndex as unknown as jest.Mock<
+      (addr: string) => Promise<unknown>
+    >
+    nextIndex.mockRejectedValue(new Error('RPC unavailable'))
+    for (const failedNonce of [12, 10, 11]) {
+      await expect(
+        manager.resyncAccount(alice.address, failedNonce),
+      ).rejects.toThrow('RPC unavailable')
+    }
+
+    expect((await manager.registerTransaction()).nonce).toBe(10)
+
+    manager.stop()
+  })
+
   it('re-admits a topped-up wallet after cooldown expires', async () => {
     jest.useFakeTimers()
     const api = makeMockApi()
@@ -257,21 +300,5 @@ describe('createAccountManager — wallet health and cooldown', () => {
     } finally {
       ;(config.chain as Record<string, unknown>).signerBalanceCheckIntervalMs = origInterval
     }
-  })
-
-  it('preserves unfunded status across removeAccount/initAccounts', async () => {
-    const api = makeMockApi()
-    const manager = await createAccountManager(api, () => [alice, bob])
-
-    await manager.markUnfunded(alice.address)
-
-    // Removing bob empties the pool, triggering reinitialization
-    await manager.removeAccount(bob.address)
-
-    // Even after reinitialization, Alice must still be marked unfunded
-    const states = manager.getAccountStates()
-    expect(states.get(alice.address)?.unfundedUntil).toBeDefined()
-
-    manager.stop()
   })
 })

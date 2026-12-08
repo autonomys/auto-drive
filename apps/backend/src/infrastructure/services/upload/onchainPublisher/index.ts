@@ -69,8 +69,11 @@ const publishNodes = async (cids: string[], signal?: AbortSignal) => {
   // failed is visible in one line rather than by correlating N per-tx traces:
   // e.g. all `fail:Timeout` points at the confirmation-depth livelock (target
   // never reached before timeout), `fail:Reorged` at chain instability, and
-  // `fail:Invalid` at a signer/balance fault. Objects stay in "publishing"
-  // whenever this batch throws, so this is the breadcrumb that explains it.
+  // `fail:Invalid` at transactions the node accepted and later rejected: the
+  // block they were signed against was reorged out, another transaction used
+  // the nonce, or the wallet could no longer pay the fee. Objects stay in
+  // "publishing" whenever this batch throws, so this is the breadcrumb that
+  // explains it.
   const statusBreakdown = results.reduce<Record<string, number>>((acc, r) => {
     const key = `${r.success ? 'ok' : 'fail'}:${r.status}`
     acc[key] = (acc[key] ?? 0) + 1
