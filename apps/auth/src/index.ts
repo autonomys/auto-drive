@@ -4,12 +4,16 @@ import { userController } from './controllers/user.js'
 import { config } from './config.js'
 import { createLogger } from './drivers/logger.js'
 import express, { Request, Response, NextFunction } from 'express'
-import { organizationController } from './controllers/organization.js'
+import {
+  enrollmentBodyParser,
+  organizationController,
+} from './controllers/organization.js'
 
 const logger = createLogger('auth:server')
 
 const app = express()
 
+app.post('/organizations/:organizationId/end-users', enrollmentBodyParser)
 app.use(express.json())
 app.use(express.urlencoded({ extended: true }))
 app.use((req: Request, res: Response, next: NextFunction) => {

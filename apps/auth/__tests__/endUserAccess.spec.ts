@@ -21,6 +21,10 @@ import { userController } from '../src/controllers/user.js'
 import { organizationController } from '../src/controllers/organization.js'
 import { dbMigration } from './utils/dbMigrate.js'
 import { createUnonboardedUser } from './utils/mocks.js'
+import {
+  addPartnerOrigin,
+  signEnrollmentProof,
+} from './utils/enrollmentProof.js'
 
 const WALLET = 'web3-wallet'
 const EXCHANGE = 'POST /users/@me/accessToken'
@@ -106,11 +110,20 @@ describe('Partner end user access', () => {
 
   beforeEach(async () => {
     partnerId = (await OrganizationsUseCases.createOrganization('Partner')).id
-    const address = Wallet.createRandom().address
+    const wallet = Wallet.createRandom()
+    const { address } = wallet
     await OrganizationsUseCases.enrollEndUsers({
       organizationId: partnerId,
       endUsers: [
-        { address, customerReference: 'customer-1', uploadQuotaBytes: 1024 },
+        {
+          address,
+          customerReference: 'customer-1',
+          uploadQuotaBytes: 1024,
+          enrollmentProof: await signEnrollmentProof(
+            wallet,
+            await addPartnerOrigin(partnerId),
+          ),
+        },
       ],
       maxEndUsers: 100,
       actor: 'test',
