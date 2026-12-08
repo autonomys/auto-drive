@@ -28,6 +28,9 @@ jest.mock('../../../src/contexts/network', () => ({
 }));
 
 const BINARY = 'application/octet-stream';
+const BINARY_OR_SVG = expect.stringMatching(
+  /^(application\/octet-stream|image\/svg\+xml)$/,
+);
 
 const file = (
   name?: string,
@@ -72,9 +75,10 @@ const viewerIn = (container: HTMLElement): Viewer => {
   return 'none';
 };
 
-const typeShownBy: Record<Viewer, (detected: string) => string> = {
+const typeShownBy: Record<Viewer, (detected: string) => unknown> = {
   pdf: () => 'application/pdf',
-  image: (detected) => (detected.startsWith('image/') ? detected : BINARY),
+  image: (detected) =>
+    detected.startsWith('image/') ? detected : BINARY_OR_SVG,
   media: (detected) => (/^(video|audio)\//.test(detected) ? detected : BINARY),
   none: () => BINARY,
 };
@@ -93,6 +97,8 @@ const DECLARED_TYPES = [
   'APPLICATION/PDF',
   'image/png',
   'image/svg+xml',
+  'Image/SVG+XML',
+  'image/svg+xml; charset=utf-8',
   'video/mp4',
   'audio/mpeg',
   'text/plain',

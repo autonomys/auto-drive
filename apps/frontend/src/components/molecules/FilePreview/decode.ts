@@ -62,7 +62,12 @@ export const previewBlobType = (
     'mimeType' in metadata ? (metadata.mimeType?.toLowerCase() ?? '') : '';
 
   if (mimeType.startsWith('image/') || IMAGE_EXTENSIONS.includes(extension)) {
-    return detectedType.startsWith('image/') ? detectedType : BINARY_TYPE;
+    if (detectedType.startsWith('image/')) {
+      return detectedType;
+    }
+    return mimeType.split(';')[0].trim() === SVG_TYPE || extension === 'svg'
+      ? SVG_TYPE
+      : BINARY_TYPE;
   }
   if (mimeType === 'application/pdf' || extension === 'pdf') {
     return 'application/pdf';
@@ -77,8 +82,10 @@ export const previewBlobType = (
   return BINARY_TYPE;
 };
 
-// An SVG is rebuilt from its sanitised text. Sanitising runs on the main
-// thread, so above the cap the file is typed as binary and not displayed.
+// An SVG is rebuilt from its sanitised text, and bytes that give no SVG, such
+// as a raster image under an SVG name, are kept as binary. Sanitising runs on
+// the main thread, so above the cap the file is typed as binary and not
+// displayed.
 export const previewBlob = (
   metadata: OffchainMetadata,
   bytes: ArrayBuffer,
@@ -91,7 +98,10 @@ export const previewBlob = (
   if (bytes.byteLength > MAX_SANITIZED_SVG_BYTES) {
     return new Blob([bytes], { type: BINARY_TYPE });
   }
-  return new Blob([sanitizeSVG(new TextDecoder().decode(bytes))], { type });
+  const sanitized = sanitizeSVG(new TextDecoder().decode(bytes));
+  return sanitized
+    ? new Blob([sanitized], { type })
+    : new Blob([bytes], { type: BINARY_TYPE });
 };
 
 // Collect a download stream into a single contiguous byte array, bailing out

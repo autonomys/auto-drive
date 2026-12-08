@@ -32,6 +32,13 @@ const SVG = 'image/svg+xml';
 const BINARY = 'application/octet-stream';
 const XMLNS = 'xmlns="http://www.w3.org/2000/svg"';
 const SVG_WITH_SCRIPT = `<svg ${XMLNS} onload="window.ran = true"><script>window.ran = true</script><rect width="4" height="4"/></svg>`;
+const WEBP = Buffer.from(
+  'UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==',
+  'base64',
+);
+const JPEG_APP13 = Buffer.from([
+  0xff, 0xd8, 0xff, 0xed, 0x00, 0x02, 0xff, 0xd9,
+]);
 
 const compressedFile = (name: string, mimeType?: string): OffchainMetadata => ({
   type: 'file',
@@ -115,6 +122,46 @@ describe('preview blob of an SVG image', () => {
     },
   );
 
+  it.each([
+    ['named SVG', compressedFile('drawing.svg')],
+    ['declared SVG', compressedFile('drawing', SVG)],
+  ])(
+    'is built from the sanitised text for a compressed file %s whose bytes are not detected as an image',
+    async (_, metadata) => {
+      const stored = Buffer.from(`\n  ${SVG_WITH_SCRIPT}`);
+      const blob = await imageBlob(metadata, BINARY, stored);
+      const text = await read<string>(blob, 'readAsText');
+
+      expect(blob.type).toBe(SVG);
+      expect(text).not.toContain('<script');
+      expect(text).toBe(`<svg ${XMLNS}><rect width="4" height="4"/></svg>`);
+    },
+  );
+
+  it.each([
+    ['a byte order mark', '\uFEFF'],
+    ['a comment', '<!-- drawing -->\n'],
+    [
+      'a document type declaration',
+      '<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">\n',
+    ],
+  ])(
+    'is built from the sanitised text for a compressed SVG that opens with %s',
+    async (_, prefix) => {
+      const stored = Buffer.from(prefix + SVG_WITH_SCRIPT);
+      const blob = await imageBlob(
+        compressedFile('drawing.svg'),
+        BINARY,
+        stored,
+      );
+
+      expect(blob.type).toBe(SVG);
+      expect(await read<string>(blob, 'readAsText')).toBe(
+        `<svg ${XMLNS}><rect width="4" height="4"/></svg>`,
+      );
+    },
+  );
+
   it('is still sanitised at the size cap', async () => {
     const stored = svgOfSize(MAX_SANITIZED_SVG_BYTES);
     const blob = await imageBlob(
@@ -139,9 +186,32 @@ describe('preview blob of an SVG image', () => {
     expect(blob.type).toBe(BINARY);
     expect(blob.size).toBe(stored.length);
   });
+
+  it('is typed as binary above the size cap when only its name says SVG', async () => {
+    const stored = svgOfSize(MAX_SANITIZED_SVG_BYTES + 1);
+    const blob = await imageBlob(compressedFile('drawing.svg'), BINARY, stored);
+
+    expect(blob.type).toBe(BINARY);
+    expect(blob.size).toBe(stored.length);
+  });
 });
 
 describe('preview blob of a raster image', () => {
+  it.each([
+    ['a WebP named SVG', compressedFile('logo.svg'), WEBP, 'audio/wav'],
+    ['a WebP declared SVG', compressedFile('logo', SVG), WEBP, 'audio/wav'],
+    ['a JPEG named SVG', compressedFile('logo.svg'), JPEG_APP13, BINARY],
+  ])(
+    'holds the stored bytes as binary for %s whose format is not detected as an image',
+    async (_, metadata, stored, detected) => {
+      const blob = await imageBlob(metadata, detected, stored);
+      const bytes = await read<ArrayBuffer>(blob, 'readAsArrayBuffer');
+
+      expect(blob.type).toBe(BINARY);
+      expect(Buffer.from(bytes).equals(stored)).toBe(true);
+    },
+  );
+
   it('holds the stored bytes unchanged', async () => {
     const stored = Buffer.from([
       ...[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
