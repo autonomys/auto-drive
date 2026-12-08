@@ -653,7 +653,7 @@ export const organizations = {
         type: 'string',
         enum: ['files', 'end_user_enrollment', 'end_user_removal', 'usage'],
         description:
-          '`files`: /uploads, /objects, /downloads and /s3. `usage`: the usage report routes. `end_user_enrollment`: enrolling and listing the end users of the organization. `end_user_removal`: listing and removing them.',
+          '`files`: /uploads, /objects, /downloads and /s3. `usage`: the usage report routes. `end_user_enrollment`: enrolling and listing the end users of the organization, and changing their quotas. `end_user_removal`: listing and removing them.',
       },
     },
   },
