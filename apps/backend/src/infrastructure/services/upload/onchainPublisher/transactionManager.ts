@@ -21,6 +21,10 @@ import { config } from '../../../../config.js'
 
 const logger = createLogger('upload:transactionManager')
 
+// `included` is set when the extrinsic reached a block at some point, so its
+// nonce can be spent even though the transaction did not succeed
+export type SubmissionResult = TransactionResult & { included?: boolean }
+
 /**
  * Submits a transaction and resolves only once it is durably published.
  *
@@ -43,7 +47,7 @@ export const submitTransaction = (
   transaction: SubmittableExtrinsic<'promise'>,
   nonce: number,
   signal?: AbortSignal,
-): Promise<TransactionResult> => {
+): Promise<SubmissionResult> => {
   return new Promise((resolve, reject) => {
     const txHash = transaction.hash.toString()
     // Diagnostic: record the confirmation contract we are about to enforce for
@@ -62,6 +66,7 @@ export const submitTransaction = (
     let extrinsicUnsub: (() => void) | undefined
     let headsUnsub: (() => void) | undefined
     let isResolved = false
+    let included = false
     // The block the transaction is currently included in. A reorg can retract
     // the first inclusion block and re-include the extrinsic in a different
     // block, which surfaces as a fresh `isInBlock` event — so this is updated on
@@ -120,7 +125,7 @@ export const submitTransaction = (
         result.status,
         result.blockNumber !== undefined ? ` block=#${result.blockNumber}` : '',
       )
-      resolve(result)
+      resolve({ ...result, included })
     }
 
     const rejectOnce = (error: Error) => {
@@ -413,6 +418,7 @@ export const submitTransaction = (
           logger.debug('Current status: %s, Tx hash: %s', status.type, txHash)
 
           if (status.isInBlock) {
+            included = true
             // Inclusion reached (possibly a re-inclusion after a reorg): give
             // the confirmation phase its own full timeout budget, independent of
             // however long inclusion took.
@@ -674,7 +680,7 @@ export const createTransactionManager = (
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         const { account, nonce } = registration
 
-        let result: TransactionResult | undefined
+        let result: SubmissionResult | undefined
         try {
           const trx = activeApi.tx[transaction.module][transaction.method](
             ...transaction.params,
@@ -705,7 +711,11 @@ export const createTransactionManager = (
           await activeAccountManager.releaseNonce(
             account.address,
             nonce,
-            result?.success === true,
+            result?.success
+              ? 'confirmed'
+              : result?.included
+                ? 'included'
+                : 'unused',
           )
         }
 

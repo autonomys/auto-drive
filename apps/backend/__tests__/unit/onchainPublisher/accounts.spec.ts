@@ -125,7 +125,7 @@ describe('createAccountManager — wallet health and cooldown', () => {
     manager: Awaited<ReturnType<typeof createAccountManager>>,
     nonce: number,
   ) => {
-    await manager.releaseNonce(alice.address, nonce, false)
+    await manager.releaseNonce(alice.address, nonce, 'unused')
     return manager.resyncAccount(alice.address, nonce)
   }
 
@@ -191,6 +191,22 @@ describe('createAccountManager — wallet health and cooldown', () => {
     manager.stop()
   })
 
+  it('rewinds below a nonce whose transaction reached a block but did not confirm', async () => {
+    const api = makeMockApi()
+    const manager = await createAccountManager(api, () => [alice])
+
+    for (let i = 0; i < 2; i++) await manager.registerTransaction()
+
+    // 10 is reorged out and dropped, and 11 never reaches the node
+    await manager.releaseNonce(alice.address, 10, 'included')
+    await manager.resyncAccount(alice.address, 10)
+    await fail(manager, 11)
+
+    expect((await manager.registerTransaction()).nonce).toBe(10)
+
+    manager.stop()
+  })
+
   it('moves past a used nonce even when a resync in progress reads an older index', async () => {
     const api = makeMockApi()
     const manager = await createAccountManager(api, () => [alice])
@@ -209,12 +225,12 @@ describe('createAccountManager — wallet health and cooldown', () => {
       await answered
       return { toNumber: () => 10 }
     })
-    await manager.releaseNonce(alice.address, 11, false)
+    await manager.releaseNonce(alice.address, 11, 'unused')
     const resync = manager.resyncAccount(alice.address, 11)
 
     // 10 is confirmed before that answer arrives
     nonces[alice.address] = 11
-    const confirmed = manager.releaseNonce(alice.address, 10, true)
+    const confirmed = manager.releaseNonce(alice.address, 10, 'confirmed')
     answer()
     await Promise.all([resync, confirmed])
 
@@ -358,7 +374,8 @@ describe('createAccountManager — wallet health and cooldown', () => {
 
       manager.stop()
     } finally {
-      ;(config.chain as Record<string, unknown>).signerBalanceCheckIntervalMs = origInterval
+      ;(config.chain as Record<string, unknown>).signerBalanceCheckIntervalMs =
+        origInterval
     }
   })
 })

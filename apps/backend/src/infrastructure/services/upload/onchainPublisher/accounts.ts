@@ -15,10 +15,15 @@ export class NoFundedSignerError extends Error {
   }
 }
 
+export type NonceOutcome = 'unused' | 'included' | 'confirmed'
+
 export type AccountState = {
   pair: KeyringPair
   nonce: number
   inFlightNonces: Set<number>
+  // Past the last nonce confirmed here. The node a resync asks can be behind
+  // the one that reported the confirmation.
+  confirmedUpTo: number
   unfundedUntil?: number // epoch ms; excluded from selection while set and in the future
   lastKnownFree?: bigint
 }
@@ -158,6 +163,7 @@ export const createAccountManager = async (
         pair: account,
         nonce,
         inFlightNonces: new Set(),
+        confirmedUpTo: 0,
         unfundedUntil,
         lastKnownFree: freeBalance,
       })
@@ -260,13 +266,23 @@ export const createAccountManager = async (
     })
 
   // Serialized so that a resync already waiting on the node, whose index can
-  // predate this transaction, cannot undo the move past a used nonce
-  const releaseNonce = (address: string, nonce: number, used: boolean) =>
+  // predate this transaction, cannot undo the move past a used nonce. Only a
+  // confirmed nonce raises the floor, since an included one can be reorged out
+  // and dropped.
+  const releaseNonce = (
+    address: string,
+    nonce: number,
+    outcome: NonceOutcome,
+  ) =>
     uniqueExec(async () => {
       const state = accountStates.get(address)
       if (!state) return
       state.inFlightNonces.delete(nonce)
-      if (used) state.nonce = Math.max(state.nonce, nonce + 1)
+      if (outcome === 'unused') return
+      state.nonce = Math.max(state.nonce, nonce + 1)
+      if (outcome === 'confirmed') {
+        state.confirmedUpTo = Math.max(state.confirmedUpTo, nonce + 1)
+      }
     })
 
   const resyncAccount = (address: string, failedNonce: number) =>
@@ -275,7 +291,8 @@ export const createAccountManager = async (
       if (!state) return
 
       try {
-        state.nonce = await getOnChainNonce(api, address)
+        const onChainNonce = await getOnChainNonce(api, address)
+        state.nonce = Math.max(onChainNonce, state.confirmedUpTo)
       } catch (error) {
         state.nonce = Math.min(state.nonce, failedNonce)
         throw error

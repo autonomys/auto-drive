@@ -680,21 +680,21 @@ describe('createTransactionManager - nonces held by unsettled transactions', () 
       hash: { toString: (): string => TX_HASH },
       signAndSend,
     }))
+    const accountNextIndex = jest.fn(async (address: string) => ({
+      toNumber: () => nextIndex[address],
+    }))
+    const getBlock = jest.fn(async () => ({
+      block: { header: { number: { toNumber: () => INCLUSION_NUMBER } } },
+    }))
     const api = {
       tx: { system: { remark } },
       registry: {
         findMetaError: () => ({ section: 'x', name: 'y', docs: ['z'] }),
       },
       rpc: {
-        system: {
-          accountNextIndex: jest.fn(async (address: string) => ({
-            toNumber: () => nextIndex[address],
-          })),
-        },
+        system: { accountNextIndex },
         chain: {
-          getBlock: jest.fn(async () => ({
-            block: { header: { number: { toNumber: () => INCLUSION_NUMBER } } },
-          })),
+          getBlock,
           subscribeNewHeads: jest.fn(async (cb: HeadHandler) => {
             setTimeout(() => cb({ number: { toNumber: () => HEAD_AT_DEPTH } }))
             return () => {}
@@ -717,7 +717,7 @@ describe('createTransactionManager - nonces held by unsettled transactions', () 
       once: jest.fn(),
       off: jest.fn(),
     } as unknown as ApiPromise
-    return { api, nextIndex, signAndSend, remark }
+    return { api, nextIndex, signAndSend, remark, accountNextIndex, getBlock }
   }
 
   const remarks = (count: number) =>
@@ -775,12 +775,109 @@ describe('createTransactionManager - nonces held by unsettled transactions', () 
     }
   })
 
-  it('moves past the nonce of a held transaction that confirms after a resync rewound below it', async () => {
+  type Landing = (
+    callback: StatusCallback,
+    chain: ReturnType<typeof makeChain>,
+    controller: AbortController,
+  ) => unknown
+
+  it.each<[string, string, Landing]>([
+    ['confirms', 'InBlock', (callback) => callback(report('InBlock'))],
+    [
+      'fails in its block',
+      'InBlock',
+      (callback) =>
+        callback({
+          ...report('InBlock'),
+          dispatchError: {
+            isModule: false,
+            toString: (): string => 'BadOrigin',
+          },
+        }),
+    ],
+    [
+      'cannot be looked up in its block',
+      'ConfirmationError',
+      (callback, chain) => {
+        chain.getBlock.mockRejectedValueOnce(new Error('RPC unavailable'))
+        return callback(report('InBlock'))
+      },
+    ],
+    [
+      'is aborted while waiting for confirmations',
+      'Aborted',
+      (callback, _chain, controller) => {
+        const reported = callback(report('InBlock'))
+        controller.abort()
+        return reported
+      },
+    ],
+  ])(
+    'moves past the nonce of a held transaction that %s after a resync rewound below it',
+    async (_label, status, land) => {
+      const chain = makeChain(async () => () => {})
+      chain.signAndSend
+        .mockImplementationOnce(async () => () => {})
+        .mockImplementationOnce(() =>
+          Promise.reject(new Error('1014: Priority is too low')),
+        )
+      const accountManager = await createAccountManager(chain.api, () => [
+        alice,
+      ])
+      const txManager = createTransactionManager(chain.api, accountManager)
+      const controller = new AbortController()
+      const sent = () => chain.signAndSend.mock.calls
+
+      // The resync after 11 is refused asks the node before 10 reaches it
+      let answer!: () => void
+      const answered = new Promise<void>((resolve) => {
+        answer = resolve
+      })
+      chain.accountNextIndex.mockImplementationOnce(async () => {
+        await answered
+        return { toNumber: () => 10 }
+      })
+
+      const batches: Promise<unknown>[] = []
+      try {
+        await txManager.submit([])
+        const first = txManager.submit(remarks(2), controller.signal)
+        batches.push(first)
+        await settle()
+
+        // 10 lands and settles, and another transaction registers, while
+        // that resync is still waiting
+        chain.nextIndex[alice.address] = 11
+        await land(sent()[0][2], chain, controller)
+        await new Promise((resolve) => setTimeout(resolve))
+        await settle()
+        batches.push(txManager.submit(remarks(1)))
+        await settle()
+        answer()
+
+        expect((await first).map((result) => result.status)).toEqual([
+          status,
+          'Failed',
+        ])
+        await settle()
+        expect(sent()[2][1].nonce).toBe(11)
+      } finally {
+        for (const [, , callback] of sent()) await callback(report('Invalid'))
+        await Promise.all(batches)
+        accountManager.stop()
+      }
+    },
+  )
+
+  it('does not rewind below a confirmed nonce when the node a resync asks is behind', async () => {
     const chain = makeChain(async () => () => {})
     chain.signAndSend
-      .mockImplementationOnce(async () => () => {})
+      .mockImplementationOnce(async (_pair, _options, callback) => {
+        setTimeout(() => callback(report('InBlock')))
+        return () => {}
+      })
       .mockImplementationOnce(() =>
-        Promise.reject(new Error('1014: Priority is too low')),
+        Promise.reject(new Error('WebSocket is not connected')),
       )
     const accountManager = await createAccountManager(chain.api, () => [alice])
     const txManager = createTransactionManager(chain.api, accountManager)
@@ -788,19 +885,10 @@ describe('createTransactionManager - nonces held by unsettled transactions', () 
 
     const batches: Promise<unknown>[] = []
     try {
-      await txManager.submit([])
-
-      // 11 is refused before 10 reaches the node, so the resync goes back to 10
-      const first = txManager.submit(remarks(2))
-      batches.push(first)
-      await settle()
-
-      chain.nextIndex[alice.address] = 11
-      await sent()[0][2](report('InBlock'))
-      expect((await first).map(({ status }) => status)).toEqual([
-        'InBlock',
-        'Failed',
-      ])
+      // The node keeps answering 10, as one that has not caught up with the
+      // block 10 confirmed in
+      expect((await txManager.submit(remarks(1)))[0].status).toBe('InBlock')
+      expect((await txManager.submit(remarks(1)))[0].status).toBe('Failed')
 
       batches.push(txManager.submit(remarks(1)))
       await settle()
