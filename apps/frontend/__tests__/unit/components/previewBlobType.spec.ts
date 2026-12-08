@@ -52,6 +52,10 @@ describe('previewBlobType', () => {
       'an extension that outranks a declared video type',
       file('poster.png', 'video/mp4'),
     ],
+    [
+      'a declared type that only begins like an SVG',
+      file('logo', 'image/svg+xml-compressed'),
+    ],
   ])('keeps only image types for a raster image by %s', (_, metadata) => {
     expect(previewBlobType(metadata, 'image/png')).toBe('image/png');
     expect(previewBlobType(metadata, 'image/svg+xml')).toBe('image/svg+xml');
@@ -67,6 +71,14 @@ describe('previewBlobType', () => {
     ['an upper-case extension', file('LOGO.SVG')],
     ['its declared type', file('logo', 'image/svg+xml')],
     ['an upper-case declared type', file('logo', 'Image/SVG+XML')],
+    [
+      'a declared type with parameters',
+      file('logo', 'image/svg+xml; charset=utf-8'),
+    ],
+    [
+      'a declared type with spaced parameters',
+      file('logo', 'Image/SVG+XML ;Charset=UTF-8'),
+    ],
     [
       'its extension under a declared raster type',
       file('logo.svg', 'image/png'),

@@ -32,6 +32,13 @@ const SVG = 'image/svg+xml';
 const BINARY = 'application/octet-stream';
 const XMLNS = 'xmlns="http://www.w3.org/2000/svg"';
 const SVG_WITH_SCRIPT = `<svg ${XMLNS} onload="window.ran = true"><script>window.ran = true</script><rect width="4" height="4"/></svg>`;
+const WEBP = Buffer.from(
+  'UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==',
+  'base64',
+);
+const JPEG_APP13 = Buffer.from([
+  0xff, 0xd8, 0xff, 0xed, 0x00, 0x02, 0xff, 0xd9,
+]);
 
 const compressedFile = (name: string, mimeType?: string): OffchainMetadata => ({
   type: 'file',
@@ -190,6 +197,21 @@ describe('preview blob of an SVG image', () => {
 });
 
 describe('preview blob of a raster image', () => {
+  it.each([
+    ['a WebP named SVG', compressedFile('logo.svg'), WEBP, 'audio/wav'],
+    ['a WebP declared SVG', compressedFile('logo', SVG), WEBP, 'audio/wav'],
+    ['a JPEG named SVG', compressedFile('logo.svg'), JPEG_APP13, BINARY],
+  ])(
+    'holds the stored bytes as binary for %s whose format is not detected as an image',
+    async (_, metadata, stored, detected) => {
+      const blob = await imageBlob(metadata, detected, stored);
+      const bytes = await read<ArrayBuffer>(blob, 'readAsArrayBuffer');
+
+      expect(blob.type).toBe(BINARY);
+      expect(Buffer.from(bytes).equals(stored)).toBe(true);
+    },
+  );
+
   it('holds the stored bytes unchanged', async () => {
     const stored = Buffer.from([
       ...[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
