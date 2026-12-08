@@ -1,13 +1,14 @@
 import { useConnectModal } from '@rainbow-me/rainbowkit';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useAccount, useSignMessage } from 'wagmi';
+import { useAccount, useDisconnect, useSignMessage } from 'wagmi';
 import { useQueryClient } from '@tanstack/react-query';
 import { getMessageToSign } from '../app/api/auth/[...nextauth]/web3';
-import { signIn as nextAuthSignIn, signOut as nextAuthSignOut } from 'next-auth/react';
+import {
+  signIn as nextAuthSignIn,
+  signOut as nextAuthSignOut,
+} from 'next-auth/react';
 import { defaultNetworkId } from '@auto-drive/ui';
-import { clearSessionCache } from '@/utils/auth';
-import { useUserStore } from '@/globalStates/user';
-import { useEncryptionStore } from '@/globalStates/encryption';
+import { resetUserScopedState, setCacheOwner } from '@/utils/sessionScope';
 
 export type AuthProvider = 'google' | 'discord' | 'web3-wallet' | 'github';
 
@@ -23,26 +24,53 @@ interface UseAuth {
 export const useLogIn = (): UseAuth => {
   const { openConnectModal } = useConnectModal();
   const { address } = useAccount();
+  const { disconnectAsync } = useDisconnect();
   const { signMessageAsync } = useSignMessage();
   const [isClicked, setIsClicked] = useState<AuthProvider>();
   // The wallet sign-in completes asynchronously (connect, then sign), so the
   // requested return target is held until signInWithWallet runs.
   const walletCallbackUrl = useRef<string>();
+  const openModalWhenDisconnected = useRef(false);
+  // Read through refs so signIn keeps its identity: useAutomaticLogin calls it
+  // from an effect that re-runs when it changes, and re-running on connect
+  // would disconnect the wallet the user just picked.
+  const addressRef = useRef(address);
+  addressRef.current = address;
+  const openConnectModalRef = useRef(openConnectModal);
+  openConnectModalRef.current = openConnectModal;
 
   const signIn = useCallback(
-    (provider: AuthProvider, options?: SignInOptions) => {
-      setIsClicked(provider);
+    async (provider: AuthProvider, options?: SignInOptions) => {
       if (provider === 'web3-wallet') {
         walletCallbackUrl.current = options?.callbackUrl;
-        if (openConnectModal) openConnectModal();
+        if (addressRef.current) {
+          // A wallet still connected (a previous sign-in, a purchase) would be
+          // signed with at once, and RainbowKit offers no connect modal while
+          // one is: disconnect so the user picks the wallet to sign in with.
+          // Set before the await: wagmi re-renders, and the modal becomes
+          // available, before disconnectAsync resolves.
+          openModalWhenDisconnected.current = true;
+          await disconnectAsync().catch(() => {
+            openModalWhenDisconnected.current = false;
+          });
+        } else if (openConnectModalRef.current) {
+          openConnectModalRef.current();
+        }
       } else {
         nextAuthSignIn(provider, {
           callbackUrl: options?.callbackUrl ?? `/${defaultNetworkId}/drive`,
         });
       }
+      setIsClicked(provider);
     },
-    [openConnectModal],
+    [disconnectAsync],
   );
+
+  useEffect(() => {
+    if (!openModalWhenDisconnected.current || !openConnectModal) return;
+    openModalWhenDisconnected.current = false;
+    openConnectModal();
+  }, [openConnectModal]);
 
   const signInWithWallet = useCallback(async () => {
     if (!address) return;
@@ -75,35 +103,30 @@ interface SignOutOptions {
 }
 
 export const useLogOut = () => {
-  const clearUser = useUserStore((state) => state.clearUser);
-  const clearPassword = useEncryptionStore((state) => state.clearPassword);
   const queryClient = useQueryClient();
+  const { disconnectAsync } = useDisconnect();
 
   const logOut = useCallback(
     async (options?: SignOutOptions) => {
-      clearSessionCache();
-      clearUser();
-      // The default encryption password is persisted to localStorage and
-      // pre-fills upload/download modals — clear it so it doesn't leak to
-      // whoever uses this browser next.
-      clearPassword();
-
       const callbackUrl = options?.callbackUrl ?? window.location.href;
       let redirectUrl = callbackUrl;
       try {
         // Invalidate the session server-side (and sync next-auth's client
-        // state) BEFORE wiping the query cache. Doing this in the other
-        // order leaves the session valid while the cache is cleared, so any
-        // mounted `enabled: !!session?.data` query can immediately refetch
-        // and repopulate the very cache we're clearing.
+        // state) BEFORE wiping the cache. Doing this in the other order leaves
+        // the session valid while the cache is cleared, so any mounted
+        // `enabled: !!session?.data` query can immediately refetch and
+        // repopulate the very cache we're clearing.
         const result = await nextAuthSignOut({ callbackUrl, redirect: false });
         redirectUrl = result?.url ?? callbackUrl;
       } finally {
-        // Drop every cached query (account/features/creditSummary/expiring
-        // batches, etc.) — otherwise the persisted (localStorage) cache keeps
-        // serving the previous account's data to `enabled: !!session` queries
-        // after sign-out, since disabling a query doesn't clear its cached data.
-        queryClient.clear();
+        // Queries, the user store, banners and the default encryption password
+        // (persisted, it pre-fills upload/download modals) all belong to the
+        // account signing out, not to whoever uses this browser next.
+        resetUserScopedState(queryClient);
+        setCacheOwner(queryClient, '');
+        // Awaited: a disconnect still settling when the page unloads is undone
+        // by the reconnect on the next load.
+        await disconnectAsync().catch(() => undefined);
       }
 
       window.location.href = redirectUrl;
@@ -111,7 +134,7 @@ export const useLogOut = () => {
       // own — mirror next-auth's own redirect:true behavior and force it.
       if (redirectUrl.includes('#')) window.location.reload();
     },
-    [clearUser, clearPassword, queryClient],
+    [queryClient, disconnectAsync],
   );
 
   return { logOut };
