@@ -280,8 +280,13 @@ describe('createTransactionManager submission pacing', () => {
 
   // Submitted transactions never reach a block, so each one holds its slot
   // until its task is aborted
-  const createManager = (maxSubmissionsPerBlock: number) => {
+  const createManager = (
+    maxSubmissionsPerBlock: number,
+    { sendCurrentHeadOnSubscribe = true } = {},
+  ) => {
     config.publishing.maxSubmissionsPerBlock = maxSubmissionsPerBlock
+    let headNumber = 0
+    const header = (number: number) => ({ number: { toNumber: () => number } })
     const headCallbacks: HeadHandler[] = []
     const statusCallbacks: Array<(result: unknown) => unknown> = []
     const signAndSend = jest.fn(
@@ -307,6 +312,10 @@ describe('createTransactionManager submission pacing', () => {
         chain: {
           subscribeNewHeads: jest.fn(async (cb: HeadHandler) => {
             headCallbacks.push(cb)
+            // A node first sends the head that is already current
+            if (sendCurrentHeadOnSubscribe) {
+              void Promise.resolve().then(() => cb(header(headNumber)))
+            }
             return () => {}
           }),
         },
@@ -320,7 +329,9 @@ describe('createTransactionManager submission pacing', () => {
         account: signer,
         nonce: nextNonce++,
       })),
-      releaseNonce: jest.fn(async () => {}),
+      releaseNonce: jest.fn<
+        (address: string, nonce: number, outcome: string) => Promise<void>
+      >(async () => {}),
       markUnfunded: jest.fn(async () => {}),
       resyncAccount: jest.fn(async () => {}),
       refreshBalances: jest.fn(async () => {}),
@@ -347,12 +358,9 @@ describe('createTransactionManager submission pacing', () => {
       return { controller, results }
     }
 
-    let headNumber = 0
-    const pushHead = async () => {
-      headNumber++
-      for (const cb of headCallbacks) {
-        cb({ number: { toNumber: () => headNumber } })
-      }
+    const pushHead = async (number = headNumber + 1) => {
+      headNumber = number
+      for (const cb of headCallbacks) cb(header(number))
       await settle()
     }
 
@@ -433,6 +441,52 @@ describe('createTransactionManager submission pacing', () => {
     await results
   })
 
+  it('releases no round for a head it has already seen, such as the current one sent on subscribing', async () => {
+    const { signAndSend, submit, pushHead } = createManager(4, {
+      sendCurrentHeadOnSubscribe: false,
+    })
+    const { controller, results } = submit(12)
+    await settle()
+    expect(signAndSend).toHaveBeenCalledTimes(4)
+
+    // The current head, arriving after the starting allowance is spent
+    await pushHead(0)
+    expect(signAndSend).toHaveBeenCalledTimes(4)
+    // The same head again, as after resubscribing
+    await pushHead(0)
+    expect(signAndSend).toHaveBeenCalledTimes(4)
+
+    await pushHead()
+    expect(signAndSend).toHaveBeenCalledTimes(8)
+
+    controller.abort()
+    await results
+  })
+
+  it('submits only K for a head that arrives while nonce registration is held up', async () => {
+    const { accountManager, signAndSend, submit, pushHead } = createManager(4)
+    let resume!: () => void
+    const held = new Promise<void>((resolve) => (resume = resolve))
+    const register = accountManager.registerTransaction.getMockImplementation()!
+    accountManager.registerTransaction.mockImplementation(async () => {
+      await held
+      return register()
+    })
+    const { controller, results } = submit(12)
+    await settle()
+    await pushHead()
+
+    resume()
+    await settle()
+    expect(signAndSend).toHaveBeenCalledTimes(4)
+
+    await pushHead()
+    expect(signAndSend).toHaveBeenCalledTimes(8)
+
+    controller.abort()
+    await results
+  })
+
   it('submits all 40 at once and opens no head subscription when K is 0', async () => {
     const { api, signAndSend, submit } = createManager(0)
     const { controller, results } = submit(40)
@@ -475,7 +529,7 @@ describe('createTransactionManager submission pacing', () => {
     await results
   })
 
-  it('lets transactions of an aborted task leave the queue without using up the allowance or a nonce', async () => {
+  it('lets transactions of an aborted task leave the queue without using up the allowance, releasing their nonces', async () => {
     const { accountManager, signAndSend, submit, pushHead } = createManager(1)
     const aborted = submit(3)
     await settle()
@@ -488,8 +542,10 @@ describe('createTransactionManager submission pacing', () => {
       Array(3).fill(expect.objectContaining({ status: 'Aborted' })),
     )
     expect(signAndSend).toHaveBeenCalledTimes(1)
-    expect(accountManager.registerTransaction).toHaveBeenCalledTimes(1)
-    expect(accountManager.resyncAccount).toHaveBeenCalledTimes(1)
+    expect(
+      accountManager.releaseNonce.mock.calls.map(([, , outcome]) => outcome),
+    ).toEqual(['unused', 'unused', 'unused'])
+    expect(accountManager.resyncAccount).toHaveBeenCalledTimes(3)
 
     await pushHead()
     expect(signAndSend).toHaveBeenCalledTimes(2)

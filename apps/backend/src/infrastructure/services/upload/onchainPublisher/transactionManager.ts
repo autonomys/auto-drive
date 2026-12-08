@@ -591,6 +591,7 @@ const PACING_FALLBACK_MS = 30_000
 // idle spell is spread out too.
 const createSubmissionPacer = (perHead: number) => {
   let allowance = perHead
+  let highestHead: number | undefined
   const waiters: Array<() => void> = []
   let fallbackTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -605,22 +606,30 @@ const createSubmissionPacer = (perHead: number) => {
     fallbackTimer.unref()
   }
 
-  // Resolves false, without using allowance, when the task is aborted
-  const acquire = (signal?: AbortSignal): Promise<boolean> => {
-    if (signal?.aborted) return Promise.resolve(false)
+  // A head subscription first sends the block that is already current, which
+  // the starting allowance covers, and sends it again when it resubscribes
+  const onHead = (headNumber: number) => {
+    const isNewHead = highestHead !== undefined && headNumber > highestHead
+    highestHead = Math.max(highestHead ?? headNumber, headNumber)
+    if (isNewHead) refill()
+  }
+
+  const acquire = (signal?: AbortSignal): Promise<void> => {
+    if (signal?.aborted) return Promise.resolve()
     if (allowance > 0) {
       allowance--
-      return Promise.resolve(true)
+      return Promise.resolve()
     }
     return new Promise((resolve) => {
+      // An aborted task submits nothing, so it leaves the queue at once
       const onAbort = () => {
         const index = waiters.indexOf(admit)
         if (index !== -1) waiters.splice(index, 1)
-        resolve(false)
+        resolve()
       }
       const admit = () => {
         signal?.removeEventListener('abort', onAbort)
-        resolve(true)
+        resolve()
       }
       waiters.push(admit)
       signal?.addEventListener('abort', onAbort, { once: true })
@@ -628,7 +637,7 @@ const createSubmissionPacer = (perHead: number) => {
   }
 
   refill()
-  return { acquire, onHead: refill }
+  return { acquire, onHead }
 }
 
 export const createTransactionManager = (
@@ -708,7 +717,9 @@ export const createTransactionManager = (
           maxSubmissionsPerBlock,
         )
         api.rpc.chain
-          .subscribeNewHeads(() => activePacer.onHead())
+          .subscribeNewHeads((header) =>
+            activePacer.onHead(header.number.toNumber()),
+          )
           .catch((error) => {
             logger.warn(
               error as Error,
@@ -752,6 +763,10 @@ export const createTransactionManager = (
               : 'Failed',
         }
       }
+
+      // Not before registering: registration can wait behind nonce resyncs,
+      // and allowances from several heads would then be submitted together
+      if (pacer) await pacer.acquire(signal)
 
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         const { account, nonce } = registration
@@ -842,14 +857,7 @@ export const createTransactionManager = (
     const promises = transactions.map((transaction) =>
       pLimitted(async () => {
         const slotAcquiredAt = Date.now()
-        const admitted = pacer ? await pacer.acquire(signal) : true
-        const result: TransactionResult = admitted
-          ? await executeTransaction(transaction)
-          : {
-              success: false,
-              status: 'Aborted',
-              error: 'Publishing task aborted before submission',
-            }
+        const result = await executeTransaction(transaction)
 
         // The slot is released when this callback returns, so the hold
         // is measured here, after any recovery above
