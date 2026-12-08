@@ -25,10 +25,17 @@ import {
   UserRole,
   UserWithOrganization,
 } from '@auto-drive/models'
-import { organizationsController } from '../../../src/app/controllers/organizations.js'
+import {
+  enrollmentBodyParser,
+  organizationsController,
+} from '../../../src/app/controllers/organizations.js'
 import { accountsRepository } from '../../../src/infrastructure/repositories/users/accounts.js'
 import { AuthManager } from '../../../src/infrastructure/services/auth/index.js'
-import { ConflictError, NotFoundError } from '../../../src/errors/index.js'
+import {
+  ConflictError,
+  EnrollmentProofRefusedError,
+  NotFoundError,
+} from '../../../src/errors/index.js'
 import { config } from '../../../src/config.js'
 import { createMockUser } from '../../utils/mocks.js'
 
@@ -73,6 +80,8 @@ describe('End users', () => {
 
   beforeAll(async () => {
     const app = express()
+    // As the frontend API mounts them.
+    app.post('/organizations/:organizationId/end-users', enrollmentBodyParser)
     app.use(express.json())
     app.use('/organizations', organizationsController)
     server = app.listen(0)
@@ -137,7 +146,9 @@ describe('End users', () => {
       .mockImplementation(async (_id, endUsers) =>
         ok(
           endUsers.map((endUser) => ({
-            ...endUser,
+            address: endUser.address,
+            customerReference: endUser.customerReference,
+            uploadQuotaBytes: endUser.uploadQuotaBytes,
             publicId: `pub-${endUser.address}`,
             createdAt: CREATED_AT,
             removedAt: null,
@@ -289,6 +300,8 @@ describe('End users', () => {
   it('enrolls end users in auth under their checksummed addresses, with the cap', async () => {
     caller = orgAdmin()
     const [first, second] = [newAddress(), newAddress()]
+    // Auth checks what it says.
+    const enrollmentProof = { message: 'signed message', signature: '0x12' }
 
     const response = await enroll([
       { address: first.input, customerReference: 'customer-1' },
@@ -296,6 +309,7 @@ describe('End users', () => {
         address: second.input,
         customerReference: 'customer:2',
         uploadQuotaBytes: 1024,
+        enrollmentProof,
       },
     ])
 
@@ -305,11 +319,13 @@ describe('End users', () => {
         address: first.address,
         customerReference: 'customer-1',
         uploadQuotaBytes: null,
+        enrollmentProof: null,
       },
       {
         address: second.address,
         customerReference: 'customer:2',
         uploadQuotaBytes: 1024,
+        enrollmentProof,
       },
     ]
     expect(enrollInAuth).toHaveBeenCalledWith(
@@ -321,7 +337,9 @@ describe('End users', () => {
     )
     expect(await response.json()).toEqual({
       endUsers: requested.map((r) => ({
-        ...r,
+        address: r.address,
+        customerReference: r.customerReference,
+        uploadQuotaBytes: r.uploadQuotaBytes,
         publicId: `pub-${r.address}`,
         createdAt: CREATED_AT,
         removedAt: null,
@@ -350,6 +368,24 @@ describe('End users', () => {
     }
   })
 
+  it('takes 100 entries with enrolment proofs at the largest sizes', async () => {
+    const endUsers = Array.from({ length: 100 }, (_, i) => ({
+      address: newAddress().input,
+      customerReference: `${i}`.padStart(128, '0'),
+      uploadQuotaBytes: MAX_QUOTA,
+      enrollmentProof: {
+        message: 'm'.repeat(1024),
+        signature: `0x${'s'.repeat(130)}`,
+      },
+    }))
+    expect(JSON.stringify({ endUsers }).length).toBeGreaterThan(100 * 1024)
+
+    const response = await enroll(endUsers)
+
+    expect(response.status).toBe(201)
+    expect(enrollInAuth.mock.calls[0][1]).toHaveLength(100)
+  })
+
   it('validates the request before calling auth', async () => {
     const { input } = newAddress()
     const valid = { address: input, customerReference: 'customer-1' }
@@ -368,6 +404,21 @@ describe('End users', () => {
       [{ ...valid, uploadQuotaBytes: 1.5 }],
       [{ ...valid, uploadQuotaBytes: '1024' }],
       [{ ...valid, address: '0x1234' }],
+      [{ ...valid, enrollmentProof: 'proof' }],
+      [{ ...valid, enrollmentProof: { message: 'm' } }],
+      [{ ...valid, enrollmentProof: { message: 'm', signature: 1 } }],
+      [
+        {
+          ...valid,
+          enrollmentProof: { message: 'm'.repeat(1025), signature: '0x' },
+        },
+      ],
+      [
+        {
+          ...valid,
+          enrollmentProof: { message: 'm', signature: 's'.repeat(201) },
+        },
+      ],
       // From EIP-55, with the case of its last letter changed.
       [{ ...valid, address: '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAeD' }],
       // The same address twice, once checksummed.
@@ -394,6 +445,26 @@ describe('End users', () => {
       expect(refused.status).toBe(409)
       expect(await refused.json()).toEqual({ error: message })
     }
+
+    // A refused proof names the entry and why.
+    enrollInAuth.mockResolvedValueOnce(
+      err(
+        new EnrollmentProofRefusedError(
+          'An enrolment proof from the address is required',
+          'enrollment_proof_missing',
+          0,
+        ),
+      ),
+    )
+    const refused = await enroll([
+      { address: input, customerReference: 'customer-1' },
+    ])
+    expect(refused.status).toBe(400)
+    expect(await refused.json()).toEqual({
+      error: 'An enrolment proof from the address is required',
+      reason: 'enrollment_proof_missing',
+      index: 0,
+    })
 
     listInAuth.mockResolvedValueOnce(
       err(new NotFoundError('Organization not found')),

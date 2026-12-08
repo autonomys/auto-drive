@@ -21,6 +21,7 @@ import { DeletionUseCases } from '../src/useCases/deletion.js'
 import { User } from '@auto-drive/models'
 import { dbMigration } from './utils/dbMigrate.js'
 import { createUnonboardedUser } from './utils/mocks.js'
+import { signEnrollmentProof } from './utils/enrollmentProof.js'
 
 const ORIGIN = 'https://explorer.ai3.storage'
 const PARTNER_ORIGIN = 'https://app.partner.example'
@@ -238,7 +239,11 @@ describe('Web3Auth', () => {
       uri: origin,
     })
 
-    const enroll = async (wallet: HDNodeWallet, organizationId = partnerId) =>
+    const enroll = async (
+      wallet: HDNodeWallet,
+      organizationId = partnerId,
+      origin = PARTNER_ORIGIN,
+    ) =>
       OrganizationsUseCases.enrollEndUsers({
         organizationId,
         endUsers: [
@@ -246,6 +251,7 @@ describe('Web3Auth', () => {
             address: wallet.address,
             customerReference: wallet.address,
             uploadQuotaBytes: null,
+            enrollmentProof: await signEnrollmentProof(wallet, origin),
           },
         ],
         maxEndUsers: 100,
@@ -368,7 +374,7 @@ describe('Web3Auth', () => {
         actor: 'test',
       })
       const wallet = Wallet.createRandom()
-      await enroll(wallet, archivedId)
+      await enroll(wallet, archivedId, origin)
       const db = await getDatabase()
       await db.query(
         'UPDATE users.organizations SET archived_at = NOW() WHERE id = $1',
@@ -482,6 +488,64 @@ describe('Web3Auth', () => {
         })
         await expectRefused(token, 'chain_not_allowed')
       }
+    })
+
+    it('accepts only the sign-in statement at a partner origin', async () => {
+      const wallet = Wallet.createRandom()
+      await enroll(wallet)
+      const { nonce } = Web3Auth.createNonce()
+      const signWith = async (statement?: string) => {
+        const message = createMessage(wallet.address, nonce, {
+          ...forOrigin(PARTNER_ORIGIN),
+          statement,
+        })
+        return encodeProof({
+          address: wallet.address,
+          message,
+          signature: await wallet.signMessage(message),
+        })
+      }
+
+      for (const statement of [
+        'Enrol as a partner end user on Auto Drive.',
+        'Sign in to Auto Drive. ',
+        'Sign in to the partner app.',
+        undefined,
+      ]) {
+        await expectRefused(await signWith(statement), 'statement_not_allowed')
+      }
+      // An enrolment proof is never a session.
+      const { message, signature } = await signEnrollmentProof(
+        wallet,
+        PARTNER_ORIGIN,
+      )
+      await expectRefused(
+        encodeProof({ address: wallet.address, message, signature }),
+        'statement_not_allowed',
+      )
+
+      // None of them used up the nonce.
+      await expect(
+        Web3Auth.getUserFromAccessToken(
+          await signWith('Sign in to Auto Drive.'),
+        ),
+      ).resolves.toMatchObject({ id: wallet.address })
+    })
+
+    it('refuses an enrolment proof at the explorer', async () => {
+      const wallet = Wallet.createRandom()
+      const { message, signature } = await signEnrollmentProof(wallet, ORIGIN)
+
+      await expectRefused(
+        encodeProof({ address: wallet.address, message, signature }),
+        'statement_not_allowed',
+      )
+      // Other statements are accepted there for now.
+      await expect(
+        Web3Auth.getUserFromAccessToken(
+          await signProof(wallet, { statement: 'Sign in with Ethereum.' }),
+        ),
+      ).resolves.toMatchObject({ id: wallet.address })
     })
 
     it('does not use up the nonce of a refused sign-in', async () => {
