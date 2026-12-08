@@ -83,7 +83,7 @@ Environment variables:
 - `AUTH_PORT`: Server port (default: 3000)
 - `LOG_LEVEL`: Logging level (default: info)
 - `DATABASE_URL`: PostgreSQL connection string
-- `CORS_ALLOWED_ORIGINS`: Comma-separated list of allowed origins. A single origin, `*` included, is always sent; with several, a request's `Origin` is sent back when it is one of them
+- `CORS_ALLOWED_ORIGINS`: Comma-separated list of allowed origins, matched without trailing slashes and ignoring case. A single origin is always sent, and `*` anywhere in the list allows every origin; with several, a request's `Origin` is sent back when it is one of them. Behind API Gateway, as in production, the gateway's CORS settings (`cors_configuration` in `auth.tf`, currently `*`) apply instead of this variable. If that `*` is ever replaced by a list, every browser origin that calls auth must be on it
 - `JWT_SECRET`: Base64-encoded JWT secret
 - `JWT_SECRET_ALGORITHM`: JWT algorithm (default: RS256)
 - `API_SECRET`: Secret for admin API authentication

@@ -16,14 +16,16 @@ export const env = (key: string, defaultValue?: string) => {
 }
 
 /**
- * The cors `origin` for a comma-separated list. One origin, '*' included, is
- * kept as it is and always sent; with several, the request's Origin is sent
- * back when it is one of them.
+ * The cors `origin` for a comma-separated list. cors compares a browser's
+ * Origin exactly, so entries lose trailing slashes and are lowercased. One
+ * origin is always sent, and '*' anywhere allows every origin; with several,
+ * the request's Origin is sent back when it is one of them.
  */
 export const corsOrigin = (value: string | undefined) => {
   const origins = (value ?? '')
     .split(',')
-    .map((origin) => origin.trim())
+    .map((origin) => origin.trim().replace(/\/+$/, '').toLowerCase())
     .filter(Boolean)
+  if (origins.includes('*')) return '*'
   return origins.length > 1 ? origins : origins[0]
 }
