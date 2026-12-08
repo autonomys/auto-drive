@@ -14,20 +14,23 @@ export const DeletionWarningBanner = () => {
     (state) => state.setDeletionRequest,
   );
 
-  const fetchStatus = useCallback(async () => {
-    try {
-      const status = await AuthService.getDeletionStatus();
-      setDeletionRequest(status);
-    } catch {
-      // User may not be authenticated yet
-    }
-  }, [setDeletionRequest]);
-
   useEffect(() => {
-    if (user) {
-      fetchStatus();
+    if (!user) {
+      setDeletionRequest(null);
+      return;
     }
-  }, [user, fetchStatus]);
+
+    // Drop a reply for a user who has since signed out or switched.
+    let current = true;
+    AuthService.getDeletionStatus()
+      .then((status) => current && setDeletionRequest(status))
+      .catch(() => {
+        // User may not be authenticated yet
+      });
+    return () => {
+      current = false;
+    };
+  }, [user, setDeletionRequest]);
 
   const handleCancel = useCallback(async () => {
     setIsCancelling(true);

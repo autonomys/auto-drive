@@ -18,6 +18,7 @@ import {
 } from '@auto-drive/ui';
 import { http } from 'viem';
 import { useNetwork } from './network';
+import { QUERY_CACHE_STORAGE_KEY } from '@/utils/sessionScope';
 
 export const Web3Provider: FC<{ children: ReactNode }> = ({ children }) => {
   const [queryClient] = useState(() => new QueryClient({}));
@@ -56,7 +57,10 @@ export const Web3Provider: FC<{ children: ReactNode }> = ({ children }) => {
       <PersistQueryClientProvider
         client={queryClient}
         persistOptions={{
-          persister: createAsyncStoragePersister({ storage: localStorage }),
+          persister: createAsyncStoragePersister({
+            storage: localStorage,
+            key: QUERY_CACHE_STORAGE_KEY,
+          }),
         }}
       >
         <RainbowKitProvider
