@@ -1,5 +1,6 @@
 import type { OffchainMetadata } from '@autonomys/auto-dag-data';
 import type { Api } from '../../../services/api';
+import { sanitizeSVG } from '../../../utils/sanitizeSVG';
 
 // Marks a failure that originated specifically from the client-side decryption
 // step (missing password, wrong password, corrupt ciphertext / failed auth
@@ -43,6 +44,9 @@ const MEDIA_EXTENSIONS = [
   'aac',
 ];
 const BINARY_TYPE = 'application/octet-stream';
+const SVG_TYPE = 'image/svg+xml';
+
+export const MAX_SANITIZED_SVG_BYTES = 5 * 1024 * 1024;
 
 // The type a preview blob carries is the one its viewer displays, so the
 // checks below repeat, in the same order, how FilePreview in
@@ -71,6 +75,23 @@ export const previewBlobType = (
     return /^(video|audio)\//.test(detectedType) ? detectedType : BINARY_TYPE;
   }
   return BINARY_TYPE;
+};
+
+// An SVG is rebuilt from its sanitised text. Sanitising runs on the main
+// thread, so above the cap the file is typed as binary and not displayed.
+export const previewBlob = (
+  metadata: OffchainMetadata,
+  bytes: ArrayBuffer,
+  detectedType: string,
+): Blob => {
+  const type = previewBlobType(metadata, detectedType);
+  if (type !== SVG_TYPE) {
+    return new Blob([bytes], { type });
+  }
+  if (bytes.byteLength > MAX_SANITIZED_SVG_BYTES) {
+    return new Blob([bytes], { type: BINARY_TYPE });
+  }
+  return new Blob([sanitizeSVG(new TextDecoder().decode(bytes))], { type });
 };
 
 // Collect a download stream into a single contiguous byte array, bailing out
