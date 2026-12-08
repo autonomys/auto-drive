@@ -213,6 +213,31 @@ describe('submitTransaction — confirmation watch', () => {
   })
 })
 
+describe('submitTransaction signing options', () => {
+  it('signs an immortal transaction with the registered nonce', async () => {
+    const api = makeApi({ subscribe: async () => () => {}, headNumber: 0 })
+    const { tx } = makeTransaction()
+    const controller = new AbortController()
+
+    const result = submitTransaction(
+      api as unknown as ApiPromise,
+      KEYPAIR,
+      tx as unknown as SubmittableExtrinsic<'promise'>,
+      7,
+      controller.signal,
+    )
+
+    expect(tx.signAndSend).toHaveBeenCalledWith(
+      KEYPAIR,
+      { nonce: 7, era: 0 },
+      expect.any(Function),
+    )
+
+    controller.abort()
+    await expect(result).resolves.toMatchObject({ status: 'Aborted' })
+  })
+})
+
 describe('createTransactionManager — submission reroute and error recovery', () => {
   const alice = {
     address: '5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY',
@@ -540,6 +565,75 @@ describe('createTransactionManager — submission reroute and error recovery', (
     } finally {
       accountManager.stop()
     }
+  })
+
+  it('fails a Dropped transaction and resyncs its wallet with the failed nonce', async () => {
+    const mockExtrinsic = {
+      hash: { toString: (): string => '0xtx' },
+      signAndSend: jest.fn(
+        (_pair: KeyringPair, _opts: unknown, cb: (res: unknown) => unknown) => {
+          setTimeout(() => {
+            cb({
+              status: {
+                isInBlock: false,
+                isInvalid: false,
+                isUsurped: false,
+                isDropped: true,
+                type: 'Dropped',
+              },
+            })
+          }, 0)
+          return Promise.resolve(() => {})
+        },
+      ),
+    }
+
+    const mockApi = {
+      tx: {
+        system: {
+          remark: jest.fn(() => mockExtrinsic),
+        },
+      },
+      once: jest.fn(),
+      off: jest.fn(),
+    } as unknown as ApiPromise
+
+    const mockAccountManager = {
+      registerTransaction: jest.fn(async () => ({ account: alice, nonce: 5 })),
+      markUnfunded: jest.fn(async () => {}),
+      resyncAccount: jest.fn(async () => {}),
+      refreshBalances: jest.fn(async () => {}),
+      getAccountStates: jest.fn(() => new Map()),
+      stop: jest.fn(),
+    }
+
+    const txManager = createTransactionManager(
+      mockApi,
+      mockAccountManager as unknown as Awaited<
+        ReturnType<typeof createAccountManager>
+      >,
+    )
+    const results = await txManager.submit([
+      {
+        module: 'system',
+        method: 'remark',
+        params: ['tx-1'],
+      },
+    ])
+
+    expect(results).toEqual([
+      {
+        success: false,
+        txHash: '0xtx',
+        status: 'Dropped',
+        error: 'Transaction dropped from the pool',
+      },
+    ])
+    expect(mockAccountManager.markUnfunded).not.toHaveBeenCalled()
+    expect(mockAccountManager.resyncAccount).toHaveBeenCalledWith(
+      alice.address,
+      5,
+    )
   })
 
   it('returns InsufficientFunds result instead of rejecting Promise.all when initial registerTransaction throws NoFundedSignerError', async () => {
