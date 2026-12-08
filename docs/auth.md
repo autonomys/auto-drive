@@ -27,6 +27,8 @@ aws lambda update-function-code \
 
 Lambda configuration (runtime, memory, env vars, IAM, API Gateway) is managed in Terraform. See `resources/terraform/auto-drive-production/auth.tf` in the `infra` repo.
 
+**CORS in production is set in Terraform, not in this repo.** The auth API Gateway answers CORS itself (`cors_configuration`) and ignores the CORS headers the Lambda sends, so `CORS_ALLOWED_ORIGINS` changes nothing there. To change which browser origins may call auth, edit `auth_cors_allowed_origins` in `auth.tf` (currently `*`) and apply Terraform. It is comma-separated and sets both the gateway and the Lambda's `CORS_ALLOWED_ORIGINS`. If it becomes a list, every browser origin that calls auth (the explorer and any partner web app) must be on it.
+
 > **Cutover note:** During the v1→v2 migration, the old `auto-drive-auth` Lambda continues to serve traffic. Once v2 is validated in production, update `AUTH_SERVICE_URL` in the backend and frontend configs to point to the new API Gateway URL (available as the `auth_api_gateway_url` Terraform output), then decommission the old Lambda and its us-east-1 API Gateway.
 
 ### Authentication Providers
@@ -83,7 +85,7 @@ Environment variables:
 - `AUTH_PORT`: Server port (default: 3000)
 - `LOG_LEVEL`: Logging level (default: info)
 - `DATABASE_URL`: PostgreSQL connection string
-- `CORS_ALLOWED_ORIGINS`: Comma-separated list of allowed origins, matched without trailing slashes and ignoring case. A single origin is always sent, and `*` anywhere in the list allows every origin; with several, a request's `Origin` is sent back when it is one of them. Behind API Gateway, as in production, the gateway's CORS settings (`cors_configuration` in `auth.tf`, currently `*`) apply instead of this variable. If that `*` is ever replaced by a list, every browser origin that calls auth must be on it
+- `CORS_ALLOWED_ORIGINS`: Comma-separated list of allowed origins, matched without trailing slashes and ignoring case. A single origin is always sent, and `*` anywhere in the list allows every origin; with several, a request's `Origin` is sent back when it is one of them. Behind API Gateway, as in production, the gateway's CORS settings apply instead: see [Infrastructure changes](#infrastructure-changes)
 - `JWT_SECRET`: Base64-encoded JWT secret
 - `JWT_SECRET_ALGORITHM`: JWT algorithm (default: RS256)
 - `API_SECRET`: Secret for admin API authentication
