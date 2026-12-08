@@ -406,6 +406,9 @@ export const submitTransaction = (
         keyPair,
         {
           nonce,
+          // Immortal, so the signature commits to the genesis hash rather
+          // than a recent block that a reorg could orphan
+          era: 0,
         },
         async (result: SubmittableResultValue) => {
           const { status, dispatchError } = result
@@ -524,10 +527,9 @@ export const submitTransaction = (
           } else if (status.isInvalid) {
             // The node only reports Invalid for a transaction it had already
             // accepted, so the key and nonce were good at submission. Its pool
-            // rejected it later: the block it was signed against was reorged
-            // out, another transaction used its nonce, the wallet can no
-            // longer pay the fee, or an earlier transaction of the wallet was
-            // rejected.
+            // rejected it later: another transaction used its nonce, the
+            // wallet can no longer pay the fee, or an earlier transaction of
+            // the wallet was rejected.
             resolveOnce({
               success: false,
               txHash,
@@ -543,6 +545,13 @@ export const submitTransaction = (
               txHash,
               status: 'Usurped',
               error: 'Transaction usurped',
+            })
+          } else if (status.isDropped) {
+            resolveOnce({
+              success: false,
+              txHash,
+              status: 'Dropped',
+              error: 'Transaction dropped from the pool',
             })
           }
         },
