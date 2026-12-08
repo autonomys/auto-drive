@@ -1,7 +1,16 @@
-import { afterEach, describe, expect, it, jest } from '@jest/globals'
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  jest,
+} from '@jest/globals'
 import type { ApiPromise } from '@polkadot/api'
 import type { SubmittableExtrinsic } from '@polkadot/api/types'
 import type { KeyringPair } from '@polkadot/keyring/types'
+import { cryptoWaitReady } from '../../../src/shared/utils/polkadot.js'
 import {
   submitTransaction,
   createTransactionManager,
@@ -236,6 +245,255 @@ describe('submitTransaction signing options', () => {
 
     controller.abort()
     await expect(result).resolves.toMatchObject({ status: 'Aborted' })
+  })
+})
+
+describe('createTransactionManager submission pacing', () => {
+  const signer = {
+    address: '5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY',
+  } as KeyringPair
+  const originalMaxSubmissionsPerBlock =
+    config.publishing.maxSubmissionsPerBlock
+  const originalMaxConcurrentUploads = config.params.maxConcurrentUploads
+  // Captured before fake timers replace it, to let promise chains settle
+  const realSetImmediate = setImmediate
+  const settle = async () => {
+    for (let i = 0; i < 5; i++) {
+      await new Promise((resolve) => realSetImmediate(resolve))
+    }
+  }
+
+  beforeAll(async () => {
+    await cryptoWaitReady()
+  })
+
+  beforeEach(() => {
+    jest.useFakeTimers()
+    config.params.maxConcurrentUploads = 40
+  })
+
+  afterEach(() => {
+    jest.useRealTimers()
+    config.publishing.maxSubmissionsPerBlock = originalMaxSubmissionsPerBlock
+    config.params.maxConcurrentUploads = originalMaxConcurrentUploads
+  })
+
+  // Submitted transactions never reach a block, so each one holds its slot
+  // until its task is aborted
+  const createManager = (maxSubmissionsPerBlock: number) => {
+    config.publishing.maxSubmissionsPerBlock = maxSubmissionsPerBlock
+    const headCallbacks: HeadHandler[] = []
+    const statusCallbacks: Array<(result: unknown) => unknown> = []
+    const signAndSend = jest.fn(
+      async (
+        _keyPair: unknown,
+        _opts: unknown,
+        cb: (result: unknown) => unknown,
+      ) => {
+        statusCallbacks.push(cb)
+        return () => {}
+      },
+    )
+    const api = {
+      tx: {
+        system: {
+          remark: jest.fn(() => ({
+            hash: { toString: () => TX_HASH },
+            signAndSend,
+          })),
+        },
+      },
+      rpc: {
+        chain: {
+          subscribeNewHeads: jest.fn(async (cb: HeadHandler) => {
+            headCallbacks.push(cb)
+            return () => {}
+          }),
+        },
+      },
+      once: jest.fn(),
+      off: jest.fn(),
+    }
+    let nextNonce = 0
+    const accountManager = {
+      registerTransaction: jest.fn(async () => ({
+        account: signer,
+        nonce: nextNonce++,
+      })),
+      releaseNonce: jest.fn(async () => {}),
+      markUnfunded: jest.fn(async () => {}),
+      resyncAccount: jest.fn(async () => {}),
+      refreshBalances: jest.fn(async () => {}),
+      getAccountStates: jest.fn(() => new Map()),
+      stop: jest.fn(),
+    }
+    const txManager = createTransactionManager(
+      api as unknown as ApiPromise,
+      accountManager as unknown as Awaited<
+        ReturnType<typeof createAccountManager>
+      >,
+    )
+
+    const submit = (count: number) => {
+      const controller = new AbortController()
+      const results = txManager.submit(
+        Array.from({ length: count }, (_, i) => ({
+          module: 'system',
+          method: 'remark',
+          params: [`tx-${i}`],
+        })),
+        controller.signal,
+      )
+      return { controller, results }
+    }
+
+    let headNumber = 0
+    const pushHead = async () => {
+      headNumber++
+      for (const cb of headCallbacks) {
+        cb({ number: { toNumber: () => headNumber } })
+      }
+      await settle()
+    }
+
+    // Settles every submitted transaction at once, freeing their slots together
+    const failSubmitted = async () => {
+      for (const cb of statusCallbacks.splice(0)) {
+        cb({
+          status: {
+            isInBlock: false,
+            isInvalid: true,
+            isUsurped: false,
+            type: 'Invalid',
+          },
+        })
+      }
+      await settle()
+    }
+
+    return { api, signAndSend, submit, pushHead, failSubmitted }
+  }
+
+  it.each([4, 3])(
+    'submits a burst of 40 in ceil(40 / K) rounds of K, one per new head (K=%d)',
+    async (perBlock) => {
+      const { signAndSend, submit, pushHead } = createManager(perBlock)
+      const { controller, results } = submit(40)
+      await settle()
+
+      const rounds = [signAndSend.mock.calls.length]
+      while (signAndSend.mock.calls.length < 40 && rounds.length < 50) {
+        const before = signAndSend.mock.calls.length
+        await pushHead()
+        rounds.push(signAndSend.mock.calls.length - before)
+      }
+
+      const expectedRounds = Math.ceil(40 / perBlock)
+      expect(rounds).toHaveLength(expectedRounds)
+      expect(rounds.slice(0, -1)).toEqual(
+        Array(expectedRounds - 1).fill(perBlock),
+      )
+      expect(rounds.at(-1)).toBe(40 - perBlock * (expectedRounds - 1))
+
+      controller.abort()
+      await results
+    },
+  )
+
+  it('still submits only K at once when a burst follows an idle spell of several heads', async () => {
+    const { signAndSend, submit, pushHead } = createManager(4)
+    const first = submit(1)
+    await settle()
+    for (let i = 0; i < 5; i++) await pushHead()
+
+    const burst = submit(40)
+    await settle()
+    expect(signAndSend).toHaveBeenCalledTimes(1 + 4)
+
+    first.controller.abort()
+    burst.controller.abort()
+    await Promise.all([first.results, burst.results])
+  })
+
+  it('spreads submissions when all slots free on the same head', async () => {
+    config.params.maxConcurrentUploads = 8
+    const { signAndSend, submit, pushHead, failSubmitted } = createManager(4)
+    const { controller, results } = submit(16)
+    await settle()
+    await pushHead()
+    expect(signAndSend).toHaveBeenCalledTimes(8)
+
+    await failSubmitted()
+    await pushHead()
+    expect(signAndSend).toHaveBeenCalledTimes(12)
+    await pushHead()
+    expect(signAndSend).toHaveBeenCalledTimes(16)
+
+    controller.abort()
+    await results
+  })
+
+  it('submits all 40 at once and opens no head subscription when K is 0', async () => {
+    const { api, signAndSend, submit } = createManager(0)
+    const { controller, results } = submit(40)
+    await settle()
+
+    expect(signAndSend).toHaveBeenCalledTimes(40)
+    expect(api.rpc.chain.subscribeNewHeads).not.toHaveBeenCalled()
+
+    controller.abort()
+    await results
+  })
+
+  it('releases the next round on the fallback timer when no head arrives, measured from the last head', async () => {
+    const { signAndSend, submit, pushHead } = createManager(4)
+    const { controller, results } = submit(16)
+    await settle()
+    expect(signAndSend).toHaveBeenCalledTimes(4)
+
+    await jest.advanceTimersByTimeAsync(29_999)
+    await settle()
+    expect(signAndSend).toHaveBeenCalledTimes(4)
+
+    await jest.advanceTimersByTimeAsync(1)
+    await settle()
+    expect(signAndSend).toHaveBeenCalledTimes(8)
+
+    await jest.advanceTimersByTimeAsync(15_000)
+    await pushHead()
+    expect(signAndSend).toHaveBeenCalledTimes(12)
+
+    await jest.advanceTimersByTimeAsync(15_000)
+    await settle()
+    expect(signAndSend).toHaveBeenCalledTimes(12)
+
+    await jest.advanceTimersByTimeAsync(15_000)
+    await settle()
+    expect(signAndSend).toHaveBeenCalledTimes(16)
+
+    controller.abort()
+    await results
+  })
+
+  it('lets transactions of an aborted task leave the queue without using up the allowance', async () => {
+    const { signAndSend, submit, pushHead } = createManager(1)
+    const aborted = submit(3)
+    await settle()
+    const waiting = submit(1)
+    await settle()
+    expect(signAndSend).toHaveBeenCalledTimes(1)
+
+    aborted.controller.abort()
+    await expect(aborted.results).resolves.toEqual(
+      Array(3).fill(expect.objectContaining({ status: 'Aborted' })),
+    )
+    expect(signAndSend).toHaveBeenCalledTimes(1)
+
+    await pushHead()
+    expect(signAndSend).toHaveBeenCalledTimes(2)
+
+    waiting.controller.abort()
+    await waiting.results
   })
 })
 

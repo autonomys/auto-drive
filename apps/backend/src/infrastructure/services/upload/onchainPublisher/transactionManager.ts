@@ -583,6 +583,54 @@ const CAPACITY_SUMMARY_INTERVAL_MS = 60_000
 const percentile = (sorted: number[], p: number) =>
   sorted[Math.max(0, Math.ceil((p / 100) * sorted.length) - 1)]
 
+const PACING_FALLBACK_MS = 30_000
+
+// Lets at most `perHead` submissions through per new head, or per
+// PACING_FALLBACK_MS without one so a silent head subscription cannot stop
+// publishing. The allowance is reset, not accumulated, so a burst after an
+// idle spell is spread out too.
+const createSubmissionPacer = (perHead: number) => {
+  let allowance = perHead
+  const waiters: Array<() => void> = []
+  let fallbackTimer: ReturnType<typeof setTimeout> | undefined
+
+  const refill = () => {
+    allowance = perHead
+    while (allowance > 0 && waiters.length > 0) {
+      allowance--
+      waiters.shift()!()
+    }
+    clearTimeout(fallbackTimer)
+    fallbackTimer = setTimeout(refill, PACING_FALLBACK_MS)
+    fallbackTimer.unref()
+  }
+
+  const acquire = (signal?: AbortSignal): Promise<void> => {
+    if (signal?.aborted) return Promise.resolve()
+    if (allowance > 0) {
+      allowance--
+      return Promise.resolve()
+    }
+    return new Promise((resolve) => {
+      // An aborted task submits nothing, so it leaves the queue at once
+      const onAbort = () => {
+        const index = waiters.indexOf(admit)
+        if (index !== -1) waiters.splice(index, 1)
+        resolve()
+      }
+      const admit = () => {
+        signal?.removeEventListener('abort', onAbort)
+        resolve()
+      }
+      waiters.push(admit)
+      signal?.addEventListener('abort', onAbort, { once: true })
+    })
+  }
+
+  refill()
+  return { acquire, onHead: refill }
+}
+
 export const createTransactionManager = (
   customApi?: ApiPromise,
   customAccountManager?: Awaited<ReturnType<typeof createAccountManager>>,
@@ -593,6 +641,8 @@ export const createTransactionManager = (
     | undefined = customAccountManager
 
   const pLimitted = pLimit(config.params.maxConcurrentUploads)
+  const maxSubmissionsPerBlock = config.publishing.maxSubmissionsPerBlock
+  let pacer: ReturnType<typeof createSubmissionPacer> | undefined
 
   // Publisher capacity at INFO, so throughput can be measured without DEBUG
   // tracing: how long each transaction held a pLimit slot (acquired until
@@ -649,6 +699,23 @@ export const createTransactionManager = (
           CAPACITY_SUMMARY_INTERVAL_MS,
         )
         summaryTimer.unref()
+      }
+      if (maxSubmissionsPerBlock > 0 && !pacer) {
+        const activePacer = createSubmissionPacer(maxSubmissionsPerBlock)
+        pacer = activePacer
+        logger.info(
+          'Publisher pacing on: at most %d new submissions per block',
+          maxSubmissionsPerBlock,
+        )
+        api.rpc.chain
+          .subscribeNewHeads(() => activePacer.onHead())
+          .catch((error) => {
+            logger.warn(
+              error as Error,
+              'Pacing head subscription failed to open; pacing every %dms instead',
+              PACING_FALLBACK_MS,
+            )
+          })
       }
     })
 
@@ -775,6 +842,7 @@ export const createTransactionManager = (
     const promises = transactions.map((transaction) =>
       pLimitted(async () => {
         const slotAcquiredAt = Date.now()
+        if (pacer) await pacer.acquire(signal)
         const result = await executeTransaction(transaction)
 
         // The slot is released when this callback returns, so the hold
