@@ -334,6 +334,36 @@ describe('SessionEnsurer', () => {
     expect(screen.getByText('app')).toBe(app);
   });
 
+  it("keeps the file table's fetcher when signing out under a mounted app", async () => {
+    const queryClient = newQueryClient();
+    storeOwner(OWNER_A);
+    // set once on mount, as the global feed does
+    const fetcher = jest.fn(async () => ({
+      objects: [{ id: 'public-file' } as never],
+      total: 1,
+    }));
+    useFileTableState.getState().setFetcher(fetcher);
+
+    const { rerender } = render(
+      tree(queryClient, { data: sessionA, status: 'authenticated' }),
+    );
+    await screen.findByText('app');
+    fetcher.mockClear();
+
+    rerender(tree(queryClient, { data: null, status: 'unauthenticated' }));
+    await waitFor(() => expect(storedOwner()).toBe(''));
+
+    // refetched for the signed-out view, and paging still queries
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(useFileTableState.getState().objects).toEqual([
+        { id: 'public-file' },
+      ]),
+    );
+    act(() => useFileTableState.getState().setPage(1));
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
   it('never shows nor restores again a persisted cache from another account', async () => {
     // The real provider and persister: what account A's page loads left behind.
     const persister = createAsyncStoragePersister({

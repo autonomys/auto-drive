@@ -45,6 +45,18 @@ jest.mock('@rainbow-me/rainbowkit', () => ({
 jest.mock('next-auth/react', () => ({
   signIn: (...args: unknown[]) => nextAuthSignIn(...args),
   signOut: (...args: unknown[]) => nextAuthSignOut(...(args as [])),
+  // signed out until the wallet's signature is sent
+  getSession: async () => null,
+}));
+// The landing page's "Sign in with wallet" link. Stable, as Next's router is.
+const router = { replace: jest.fn() };
+const searchParams = new URLSearchParams('provider=web3-wallet');
+jest.mock('next/navigation', () => ({
+  useRouter: () => router,
+  useSearchParams: () => searchParams,
+}));
+jest.mock('../../../src/contexts/network', () => ({
+  useNetwork: () => ({ network: { id: 'mainnet' } }),
 }));
 jest.mock('../../../src/app/api/auth/[...nextauth]/web3', () => ({
   getMessageToSign: async (signer: string) => `sign in as ${signer}`,
@@ -52,6 +64,7 @@ jest.mock('../../../src/app/api/auth/[...nextauth]/web3', () => ({
 jest.mock('../../../src/utils/auth', () => ({ clearSessionCache: jest.fn() }));
 
 import { useLogIn, useLogOut } from '../../../src/hooks/useAuth';
+import { useAutomaticLogin } from '../../../src/hooks/useAutomaticLogin';
 import { useEncryptionStore } from '../../../src/globalStates/encryption';
 import {
   CACHE_OWNER_STORAGE_KEY,
@@ -96,6 +109,48 @@ describe('useLogIn with a wallet', () => {
     expect(signMessageAsync).toHaveBeenCalledWith({
       message: 'sign in as 0xChosen',
     });
+    expect(nextAuthSignIn).toHaveBeenCalledWith(
+      'web3-wallet',
+      expect.objectContaining({ address: '0xChosen' }),
+    );
+  });
+});
+
+// Through useAutomaticLogin, whose effect calls signIn again whenever signIn
+// changes.
+describe('useAutomaticLogin with a wallet', () => {
+  const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
+
+  it('signs in with the wallet the user connects', async () => {
+    renderHook(() => useAutomaticLogin(), { wrapper });
+    await settle();
+    expect(openConnectModal).toHaveBeenCalledTimes(1);
+
+    await act(async () => setAddress('0xChosen'));
+    await settle();
+
+    expect(disconnectAsync).not.toHaveBeenCalled();
+    expect(openConnectModal).toHaveBeenCalledTimes(1);
+    expect(address).toBe('0xChosen');
+    expect(nextAuthSignIn).toHaveBeenCalledWith(
+      'web3-wallet',
+      expect.objectContaining({ address: '0xChosen' }),
+    );
+  });
+
+  it('lets the user pick a wallet instead of signing with one left connected', async () => {
+    address = '0xPrevious';
+    renderHook(() => useAutomaticLogin(), { wrapper });
+    await settle();
+    expect(disconnectAsync).toHaveBeenCalledTimes(1);
+    expect(openConnectModal).toHaveBeenCalledTimes(1);
+
+    await act(async () => setAddress('0xChosen'));
+    await settle();
+
+    expect(disconnectAsync).toHaveBeenCalledTimes(1);
+    expect(address).toBe('0xChosen');
+    expect(signMessageAsync).toHaveBeenCalledTimes(1);
     expect(nextAuthSignIn).toHaveBeenCalledWith(
       'web3-wallet',
       expect.objectContaining({ address: '0xChosen' }),

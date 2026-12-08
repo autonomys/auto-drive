@@ -71,7 +71,11 @@ export const resetUserScopedState = (
   useBannerStore.getState().setBanners([]);
   useTouStore.getState().setTouStatus(null);
   useDeletionStore.getState().setDeletionRequest(null);
-  useFileTableState.getState().resetState();
+  // Rows only: a signed-out app stays mounted, and views such as the global
+  // feed set their fetcher once on mount. On a switch the views remount and
+  // set their own, which discards this fetch.
+  useFileTableState.setState({ objects: null, total: 0 });
+  useFileTableState.getState().fetch();
   useUserAsyncDownloadsStore.setState({
     asyncDownloads: [],
     pendingAutoDownloads: [],

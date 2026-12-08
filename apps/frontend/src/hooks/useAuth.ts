@@ -31,12 +31,19 @@ export const useLogIn = (): UseAuth => {
   // requested return target is held until signInWithWallet runs.
   const walletCallbackUrl = useRef<string>();
   const openModalWhenDisconnected = useRef(false);
+  // Read through refs so signIn keeps its identity: useAutomaticLogin calls it
+  // from an effect that re-runs when it changes, and re-running on connect
+  // would disconnect the wallet the user just picked.
+  const addressRef = useRef(address);
+  addressRef.current = address;
+  const openConnectModalRef = useRef(openConnectModal);
+  openConnectModalRef.current = openConnectModal;
 
   const signIn = useCallback(
     async (provider: AuthProvider, options?: SignInOptions) => {
       if (provider === 'web3-wallet') {
         walletCallbackUrl.current = options?.callbackUrl;
-        if (address) {
+        if (addressRef.current) {
           // A wallet still connected (a previous sign-in, a purchase) would be
           // signed with at once, and RainbowKit offers no connect modal while
           // one is: disconnect so the user picks the wallet to sign in with.
@@ -46,8 +53,8 @@ export const useLogIn = (): UseAuth => {
           await disconnectAsync().catch(() => {
             openModalWhenDisconnected.current = false;
           });
-        } else if (openConnectModal) {
-          openConnectModal();
+        } else if (openConnectModalRef.current) {
+          openConnectModalRef.current();
         }
       } else {
         nextAuthSignIn(provider, {
@@ -56,7 +63,7 @@ export const useLogIn = (): UseAuth => {
       }
       setIsClicked(provider);
     },
-    [address, disconnectAsync, openConnectModal],
+    [disconnectAsync],
   );
 
   useEffect(() => {
