@@ -775,6 +775,43 @@ describe('createTransactionManager - nonces held by unsettled transactions', () 
     }
   })
 
+  it('moves past the nonce of a held transaction that confirms after a resync rewound below it', async () => {
+    const chain = makeChain(async () => () => {})
+    chain.signAndSend
+      .mockImplementationOnce(async () => () => {})
+      .mockImplementationOnce(() =>
+        Promise.reject(new Error('1014: Priority is too low')),
+      )
+    const accountManager = await createAccountManager(chain.api, () => [alice])
+    const txManager = createTransactionManager(chain.api, accountManager)
+    const sent = () => chain.signAndSend.mock.calls
+
+    const batches: Promise<unknown>[] = []
+    try {
+      await txManager.submit([])
+
+      // 11 is refused before 10 reaches the node, so the resync goes back to 10
+      const first = txManager.submit(remarks(2))
+      batches.push(first)
+      await settle()
+
+      chain.nextIndex[alice.address] = 11
+      await sent()[0][2](report('InBlock'))
+      expect((await first).map(({ status }) => status)).toEqual([
+        'InBlock',
+        'Failed',
+      ])
+
+      batches.push(txManager.submit(remarks(1)))
+      await settle()
+      expect(sent()[2][1].nonce).toBe(11)
+    } finally {
+      for (const [, , callback] of sent()) await callback(report('Invalid'))
+      await Promise.all(batches)
+      accountManager.stop()
+    }
+  })
+
   const heldNonces = (
     accountManager: Awaited<ReturnType<typeof createAccountManager>>,
   ) =>

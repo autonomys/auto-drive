@@ -674,7 +674,7 @@ export const createTransactionManager = (
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         const { account, nonce } = registration
 
-        let result: TransactionResult
+        let result: TransactionResult | undefined
         try {
           const trx = activeApi.tx[transaction.module][transaction.method](
             ...transaction.params,
@@ -702,7 +702,11 @@ export const createTransactionManager = (
             }
           }
         } finally {
-          activeAccountManager.releaseNonce(account.address, nonce)
+          await activeAccountManager.releaseNonce(
+            account.address,
+            nonce,
+            result?.success === true,
+          )
         }
 
         if (result.status === 'InsufficientFunds') {

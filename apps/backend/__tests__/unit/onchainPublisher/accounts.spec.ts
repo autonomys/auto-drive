@@ -121,11 +121,11 @@ describe('createAccountManager — wallet health and cooldown', () => {
   })
 
   // What the transaction manager does when a transaction fails
-  const fail = (
+  const fail = async (
     manager: Awaited<ReturnType<typeof createAccountManager>>,
     nonce: number,
   ) => {
-    manager.releaseNonce(alice.address, nonce)
+    await manager.releaseNonce(alice.address, nonce, false)
     return manager.resyncAccount(alice.address, nonce)
   }
 
@@ -187,6 +187,38 @@ describe('createAccountManager — wallet health and cooldown', () => {
     for (const nonce of [11, 12, 13]) await fail(manager, nonce)
 
     expect((await manager.registerTransaction()).nonce).toBe(10)
+
+    manager.stop()
+  })
+
+  it('moves past a used nonce even when a resync in progress reads an older index', async () => {
+    const api = makeMockApi()
+    const manager = await createAccountManager(api, () => [alice])
+
+    for (let i = 0; i < 2; i++) await manager.registerTransaction()
+
+    // 11 fails, and its resync asks the node before 10 has reached it
+    let answer!: () => void
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    const nextIndex = api.rpc.system.accountNextIndex as unknown as jest.Mock<
+      (addr: string) => Promise<unknown>
+    >
+    nextIndex.mockImplementationOnce(async () => {
+      await answered
+      return { toNumber: () => 10 }
+    })
+    await manager.releaseNonce(alice.address, 11, false)
+    const resync = manager.resyncAccount(alice.address, 11)
+
+    // 10 is confirmed before that answer arrives
+    nonces[alice.address] = 11
+    const confirmed = manager.releaseNonce(alice.address, 10, true)
+    answer()
+    await Promise.all([resync, confirmed])
+
+    expect((await manager.registerTransaction()).nonce).toBe(11)
 
     manager.stop()
   })

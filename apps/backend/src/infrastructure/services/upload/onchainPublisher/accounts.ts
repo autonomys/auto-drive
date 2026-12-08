@@ -259,9 +259,15 @@ export const createAccountManager = async (
       }
     })
 
-  const releaseNonce = (address: string, nonce: number) => {
-    accountStates.get(address)?.inFlightNonces.delete(nonce)
-  }
+  // Serialized so that a resync already waiting on the node, whose index can
+  // predate this transaction, cannot undo the move past a used nonce
+  const releaseNonce = (address: string, nonce: number, used: boolean) =>
+    uniqueExec(async () => {
+      const state = accountStates.get(address)
+      if (!state) return
+      state.inFlightNonces.delete(nonce)
+      if (used) state.nonce = Math.max(state.nonce, nonce + 1)
+    })
 
   const resyncAccount = (address: string, failedNonce: number) =>
     uniqueExec(async () => {
