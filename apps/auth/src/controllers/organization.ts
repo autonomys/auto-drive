@@ -482,8 +482,6 @@ organizationController.post(
   },
 )
 
-// The origin is a query parameter: proxies in front of the backend decode
-// "%2F" in a path, which would split it.
 organizationController.delete(
   '/:organizationId/partner-origins',
   async (req: Request, res: Response) => {
