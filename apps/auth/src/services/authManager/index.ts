@@ -1,6 +1,6 @@
 import { OAuthUser } from '@auto-drive/models'
 import { ApiKeyAuth } from './providers/apikey.js'
-import { CustomJWTAuth } from './providers/custom.js'
+import { CUSTOM_JWT_PROVIDER, CustomJWTAuth } from './providers/custom.js'
 import {
   DiscordAuth,
   GitHubAuth,
@@ -19,7 +19,7 @@ const getUserFromAccessToken = async (
       return DiscordAuth.getUserFromAccessToken(accessToken)
     case 'apikey':
       return ApiKeyAuth.getUserFromApiKey(accessToken)
-    case 'custom-jwt':
+    case CUSTOM_JWT_PROVIDER:
       return CustomJWTAuth.getUserFromAccessToken(accessToken)
     case 'github':
       return GitHubAuth.getUserFromAccessToken(accessToken)

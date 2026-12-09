@@ -5,7 +5,9 @@ import { AddressInfo } from 'net'
 import jwt from 'jsonwebtoken'
 import { v4 } from 'uuid'
 import { CustomAccessTokenPayload } from '@auto-drive/models'
+import { config } from '../src/config.js'
 import { closeDatabase, getDatabase } from '../src/drivers/pg.js'
+import { jwtTokenRegistry } from '../src/repositories/jwt.js'
 import { AuthManager } from '../src/services/authManager/index.js'
 import { UsersUseCases } from '../src/useCases/index.js'
 import { userController } from '../src/controllers/user.js'
@@ -50,6 +52,30 @@ describe('Session exchange', () => {
         'x-auth-provider': 'custom-jwt',
       },
     })
+
+  const refresh = (refreshToken: string) =>
+    fetch(`${baseUrl}/users/@me/refreshToken`, {
+      method: 'POST',
+      headers: { cookie: `refreshToken=${refreshToken};` },
+    })
+
+  const invalidate = (token: string) =>
+    fetch(`${baseUrl}/users/@me/invalidateToken`, {
+      method: 'DELETE',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token }),
+    })
+
+  // The same token, signed by this service, that expired a minute ago.
+  const expired = (token: string) =>
+    jwt.sign(
+      {
+        ...(jwt.decode(token) as jwt.JwtPayload),
+        exp: Math.floor(Date.now() / 1000) - 60,
+      },
+      Buffer.from(config.jwtSecret, 'base64').toString('utf-8'),
+      { algorithm: config.jwtSecretAlgorithm as jwt.Algorithm },
+    )
 
   const refreshCookie = (response: Response) =>
     response.headers.get('set-cookie')?.match(/refreshToken=([^;]+)/)?.[1]
@@ -126,10 +152,7 @@ describe('Session exchange', () => {
     expect(asMember.status).toBe(200)
     expect(await asMember.json()).toMatchObject({ publicId: user.publicId })
 
-    const refreshed = await fetch(`${baseUrl}/users/@me/refreshToken`, {
-      method: 'POST',
-      headers: { cookie: `refreshToken=${refreshToken};` },
-    })
+    const refreshed = await refresh(refreshToken)
     expect(refreshed.status).toBe(200)
     const { accessToken: refreshedToken } = await refreshed.json()
     const decoded = jwt.decode(refreshedToken) as CustomAccessTokenPayload
@@ -138,13 +161,46 @@ describe('Session exchange', () => {
     )
     expect((await me(refreshedToken)).status).toBe(200)
 
-    const invalidated = await fetch(`${baseUrl}/users/@me/invalidateToken`, {
-      method: 'DELETE',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ token: refreshToken }),
-    })
-    expect(invalidated.status).toBe(200)
+    expect((await invalidate(refreshToken)).status).toBe(200)
+    expect((await refresh(refreshToken)).status).toBe(401)
     expect((await me(accessToken)).status).toBe(401)
     expect((await me(refreshedToken)).status).toBe(401)
+  })
+
+  it('refuses an expired or malformed token without ending the session', async () => {
+    const { refreshToken } = await signInAsMember()
+
+    for (const token of [expired(refreshToken), 'not-a-token']) {
+      const refreshed = await refresh(token)
+      expect(refreshed.status).toBe(401)
+      expect(await refreshed.json()).toEqual({ error: 'Unauthorized' })
+
+      const invalidated = await invalidate(token)
+      expect(invalidated.status).toBe(400)
+      expect(await invalidated.json()).toEqual({ error: 'Invalid token' })
+    }
+    expect((await refresh(refreshToken)).status).toBe(200)
+  })
+
+  it('answers 500 when the session store fails', async () => {
+    const { refreshToken } = await signInAsMember()
+    const failure = new Error('connection terminated')
+
+    jest
+      .spyOn(jwtTokenRegistry, 'addTokenToRegistry')
+      .mockRejectedValueOnce(failure)
+    const { response } = await signIn('google', v4())
+    expect(response.status).toBe(500)
+
+    jest
+      .spyOn(jwtTokenRegistry, 'isPresentOnRegistry')
+      .mockRejectedValueOnce(failure)
+    expect((await refresh(refreshToken)).status).toBe(500)
+
+    jest
+      .spyOn(jwtTokenRegistry, 'removeTokenFromRegistry')
+      .mockRejectedValueOnce(failure)
+    expect((await invalidate(refreshToken)).status).toBe(500)
+    expect((await refresh(refreshToken)).status).toBe(200)
   })
 })
