@@ -187,6 +187,11 @@ describe('S3 DeleteObject racing a write of the same content', () => {
     const writing = put(KEY_B, content)
     await settledOrBlocked(writing)
     const waitingSince = await databaseNow()
+    // Both times reach the test in whole milliseconds, so the clock has to
+    // leave waitingSince's millisecond before the write may run.
+    while ((await databaseNow()).getTime() <= waitingSince.getTime()) {
+      await new Promise((resolve) => setTimeout(resolve, 1))
+    }
     hold.release()
     await Promise.all([deleting, writing])
 
