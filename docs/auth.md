@@ -177,7 +177,7 @@ yarn workspace auth lambda:build
 
 #### `POST /users/@me/onboard`: Onboards a new user (marks as onboarded and creates organization)
 
-#### `POST /users/@me/accessToken`: Creates JWT session tokens for a signed-in user. Answers 403 for any API key, personal or organization
+#### `POST /users/@me/accessToken`: Creates JWT session tokens for a signed-in user. Answers 403 for any API key, personal or organization, and for a session token
 
 #### `POST /users/@me/refreshToken`: Refreshes access token using refresh token. Partner end users get none: 403 for one issued to them earlier
 
