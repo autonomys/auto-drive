@@ -15,9 +15,15 @@ export class NoFundedSignerError extends Error {
   }
 }
 
+export type NonceOutcome = 'unused' | 'included' | 'confirmed'
+
 export type AccountState = {
   pair: KeyringPair
   nonce: number
+  inFlightNonces: Set<number>
+  // Past the last nonce confirmed here. The node a resync asks can be behind
+  // the one that reported the confirmation.
+  confirmedUpTo: number
   unfundedUntil?: number // epoch ms; excluded from selection while set and in the future
   lastKnownFree?: bigint
 }
@@ -156,6 +162,8 @@ export const createAccountManager = async (
       accountStates.set(account.address, {
         pair: account,
         nonce,
+        inFlightNonces: new Set(),
+        confirmedUpTo: 0,
         unfundedUntil,
         lastKnownFree: freeBalance,
       })
@@ -201,7 +209,11 @@ export const createAccountManager = async (
 
         const selected = eligible[trxCounter % eligible.length]
         trxCounter++
-        const nonce = selected.nonce
+        // The node's next index does not count a transaction still on its way
+        // to the node, so a resync can rewind below a nonce that is still held
+        let nonce = selected.nonce
+        while (selected.inFlightNonces.has(nonce)) nonce++
+        selected.inFlightNonces.add(nonce)
         selected.nonce = nonce + 1
         return { account: selected.pair, nonce }
       })
@@ -253,22 +265,36 @@ export const createAccountManager = async (
       }
     })
 
+  // Serialized so that a resync already waiting on the node, whose index can
+  // predate this transaction, cannot undo the move past a used nonce. Only a
+  // confirmed nonce raises the floor, since an included one can be reorged out
+  // and dropped.
+  const releaseNonce = (
+    address: string,
+    nonce: number,
+    outcome: NonceOutcome,
+  ) =>
+    uniqueExec(async () => {
+      const state = accountStates.get(address)
+      if (!state) return
+      state.inFlightNonces.delete(nonce)
+      if (outcome === 'unused') return
+      state.nonce = Math.max(state.nonce, nonce + 1)
+      if (outcome === 'confirmed') {
+        state.confirmedUpTo = Math.max(state.confirmedUpTo, nonce + 1)
+      }
+    })
+
   const resyncAccount = (address: string, failedNonce: number) =>
     uniqueExec(async () => {
       const state = accountStates.get(address)
       if (!state) return
 
-      // A transaction registered here but still on its way to the node is not
-      // in the node's next index, so that index can be below a nonce already
-      // taken. This failure frees nothing below its own nonce.
-      const reusableFrom = Math.min(state.nonce, failedNonce)
       try {
-        state.nonce = Math.max(
-          await getOnChainNonce(api, address),
-          reusableFrom,
-        )
+        const onChainNonce = await getOnChainNonce(api, address)
+        state.nonce = Math.max(onChainNonce, state.confirmedUpTo)
       } catch (error) {
-        state.nonce = reusableFrom
+        state.nonce = Math.min(state.nonce, failedNonce)
         throw error
       }
       logger.info('Resynced account %s to nonce %d', address, state.nonce)
@@ -363,6 +389,7 @@ export const createAccountManager = async (
 
   return {
     registerTransaction,
+    releaseNonce,
     resyncAccount,
     markUnfunded,
     refreshBalances,

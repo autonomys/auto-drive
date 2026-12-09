@@ -14,7 +14,7 @@ export const API_KEY_SCOPES: {
   {
     scope: ApiKeyScope.EndUserEnrollment,
     label: 'End-user enrollment',
-    description: 'Enroll end users and list them.',
+    description: 'Enroll end users, list them and change their quotas.',
   },
   {
     scope: ApiKeyScope.EndUserRemoval,
