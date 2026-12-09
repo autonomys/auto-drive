@@ -3,8 +3,8 @@ import { FilePreview as AutoFilePreview } from '@autonomys/auto-design-system';
 import {
   OffchainMetadata,
   canDisplayDirectly,
+  detectFileType,
   needsContentParsing,
-  processFileData,
 } from '@autonomys/auto-dag-data';
 import { useNetwork } from '../../../contexts/network';
 import { NetworkId as AutoUtilsNetworkId } from '@autonomys/auto-utils';
@@ -13,7 +13,7 @@ import {
   NetworkId as AutoDriveNetworkId,
 } from '@auto-drive/ui';
 import { sanitizeHTML } from '../../../utils/sanitizeHTML';
-import { loadPlaintextBytes, DecryptionError } from './decode';
+import { loadPlaintextBytes, DecryptionError, previewBlob } from './decode';
 
 const PREVIEW_FETCH_TIMEOUT_MS = 15_000;
 
@@ -84,12 +84,16 @@ export const FilePreview = ({ metadata }: { metadata: OffchainMetadata }) => {
   // gateway URL to the previewer for those files — it would render the broken
   // response instead of the decompressed blob we build below. The "View on
   // gateway" link is hidden along with it since it is broken in-browser too.
-  const previewGatewayUrl = isCompressed && !isEncrypted ? null : gatewayUrl;
+  // Encrypted files get no URL either: the gateway only has their ciphertext.
+  const previewGatewayUrl = isCompressed || isEncrypted ? null : gatewayUrl;
 
   const isPreviewable = useMemo(() => {
     if (metadata.type !== 'file') return false;
     if (metadata.totalSize > MAX_PREVIEW_SIZE) return false;
-    return canDisplayDirectly(metadata) || needsContentParsing(metadata) || !!metadata.uploadOptions?.encryption;
+    // canDisplayDirectly turns down every encrypted file, so judge by the
+    // declared name and type alone.
+    const declared = { ...metadata, uploadOptions: undefined };
+    return canDisplayDirectly(declared) || needsContentParsing(metadata);
   }, [metadata]);
 
   const fetchFile = useCallback(
@@ -164,15 +168,14 @@ export const FilePreview = ({ metadata }: { metadata: OffchainMetadata }) => {
           return;
         }
 
-        const blob = await processFileData({
-          dataArrayBuffer: bytes.buffer as ArrayBuffer,
-          name: metadata.name ?? '',
-          rawData: '',
-          uploadOptions: metadata.uploadOptions ?? {},
-          isEncrypted: false,
-        });
+        const buffer = bytes.buffer as ArrayBuffer;
+        const blob = previewBlob(
+          metadata,
+          buffer,
+          await detectFileType(buffer),
+        );
         // Re-check after every await: a file switch (which resets the ref) or a
-        // newer fetch can land while `processFileData`/`blob.text()` are pending.
+        // newer fetch can land while `detectFileType`/`blob.text()` are pending.
         // Without re-checking, a late success would commit this (now stale) blob
         // under the newly selected file's metadata.
         if (abortControllerRef.current !== controller) {
@@ -207,8 +210,13 @@ export const FilePreview = ({ metadata }: { metadata: OffchainMetadata }) => {
           return;
         }
         if (error instanceof DOMException && error.name === 'AbortError') {
-          // Our own timeout fired — hide the preview.
-          setIsFilePreview(false);
+          // Our own timeout fired. Hiding the preview of an encrypted file
+          // would bring back the password prompt, so say what happened.
+          if (isEncrypted) {
+            setError('Preview timed out');
+          } else {
+            setIsFilePreview(false);
+          }
           setLoading(false);
           return;
         }
@@ -244,8 +252,13 @@ export const FilePreview = ({ metadata }: { metadata: OffchainMetadata }) => {
     fetchFile();
     return () => {
       abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
     };
   }, [fetchFile]);
+
+  // The design system asks for a password until isDecrypted is set, and a
+  // file that cannot be previewed has nothing to decrypt for.
+  const skipPasswordPrompt = isDecrypted || !isPreviewable;
 
   return (
     <AutoFilePreview
@@ -255,6 +268,7 @@ export const FilePreview = ({ metadata }: { metadata: OffchainMetadata }) => {
       file={file}
       error={error}
       isAutoDrive
+      isDecrypted={skipPasswordPrompt}
       decryptionError={decryptionError}
       isFilePreview={isFilePreview}
       textContent={textContent}

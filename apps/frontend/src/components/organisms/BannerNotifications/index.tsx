@@ -18,7 +18,15 @@ export const BannerNotifications = () => {
       return;
     }
 
-    api.getActiveBanners().then(setBanners).catch(() => setBanners([]));
+    // Banners are per user (dismissals): drop a reply for an earlier one.
+    let current = true;
+    api
+      .getActiveBanners()
+      .then((banners) => current && setBanners(banners))
+      .catch(() => current && setBanners([]));
+    return () => {
+      current = false;
+    };
   }, [api, user, setBanners]);
 
   const handleInteract = useCallback(

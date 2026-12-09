@@ -1,17 +1,96 @@
 import { SessionContext } from 'next-auth/react';
-import { useContext, useEffect } from 'react';
+import { useContext, useEffect, useState } from 'react';
 import { useUserStore } from '../../globalStates/user';
 import { useTouStore } from '../../globalStates/tou';
 import { useNetwork } from '../../contexts/network';
 import { AuthService } from '../../services/auth/auth';
 import { useRouter } from 'next/navigation';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  useIsRestoring,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { CreditSummaryResponse } from '../../services/api';
 import { TouChangeType } from '@auto-drive/models';
 import { TouAcceptanceInterstitial } from '../views/TouAcceptance';
 import { CALLBACK_URL_PARAM } from '../../utils/callbackUrl';
+import {
+  confirmSignedOut,
+  getCacheOwner,
+  resetUserScopedState,
+  sessionIdentity,
+  setCacheOwner,
+} from '../../utils/sessionScope';
 
+/**
+ * Renders the app only once the cached user data belongs to the current
+ * session. The query cache and the user store are kept in localStorage under
+ * keys that don't name the user, so a session that ended without signing out
+ * (expiry, another tab) would otherwise show its credits, banners and account
+ * to the next one until a refetch replaced them, and for good if that refetch
+ * fails (as it can for a user just through onboarding).
+ */
 export const SessionEnsurer = ({ children }: { children: React.ReactNode }) => {
+  const session = useContext(SessionContext);
+  const queryClient = useQueryClient();
+  const isRestoring = useIsRestoring();
+  const { gql } = useNetwork();
+  // `data` is undefined only until next-auth's first session fetch.
+  const identity =
+    session?.data === undefined ? undefined : sessionIdentity(session.data);
+  // Whose data the cache was last confirmed to hold.
+  const [checked, setChecked] = useState<string>();
+
+  useEffect(() => {
+    // After the restore: clearing before it lets the restore put the previous
+    // user's cache straight back.
+    if (identity === undefined || isRestoring) return;
+    let current = true;
+    const owner = getCacheOwner(queryClient);
+    const adopt = () => {
+      if (owner !== identity) {
+        // No owner recorded: the cache predates this check. Its queries can be
+        // refetched, but a saved encryption password or a USDC purchase in
+        // flight can't be got back.
+        resetUserScopedState(queryClient, {
+          keepUnrecoverable: owner === null,
+        });
+        void gql.clearStore();
+      }
+      // Also when unchanged: it records the owner of this tab's memory.
+      setCacheOwner(queryClient, identity);
+      setChecked(identity);
+    };
+    if (owner && !identity) {
+      // A failed fetch looks like a sign-out: keep the data unless confirmed.
+      // Kept, it is still the owner's, so the owner's session coming back
+      // doesn't unmount the app.
+      confirmSignedOut().then((signedOut) => {
+        if (!current) return;
+        if (signedOut) adopt();
+        else setChecked(owner);
+      });
+    } else {
+      adopt();
+    }
+    return () => {
+      current = false;
+    };
+  }, [identity, isRestoring, queryClient, gql]);
+
+  // A new account waits for the check, so it never renders the previous one's
+  // data. Signing out doesn't unmount a running app (an upload in progress):
+  // the signed-out UI hides account data, and the check clears it after.
+  const ready =
+    checked !== undefined && (checked === identity || identity === '');
+  if (!ready) {
+    return <div>Loading...</div>;
+  }
+
+  return <ScopedSession>{children}</ScopedSession>;
+};
+
+const ScopedSession = ({ children }: { children: React.ReactNode }) => {
   const router = useRouter();
   const session = useContext(SessionContext);
   const setUser = useUserStore(({ setUser }) => setUser);
@@ -26,12 +105,14 @@ export const SessionEnsurer = ({ children }: { children: React.ReactNode }) => {
   useEffect(() => {
     if (session === undefined) return;
 
+    // A reply for a session that has since changed must not land in the store.
+    let current = true;
     if (session.data === null) {
       setUser(null);
-      setTouStatus(null);
     } else {
       AuthService.getMe()
         .then((user) => {
+          if (!current) return;
           if (user.onboarded) {
             setUser(user);
           } else {
@@ -45,10 +126,13 @@ export const SessionEnsurer = ({ children }: { children: React.ReactNode }) => {
           }
         })
         .catch(() => {
-          setUser(null);
+          if (current) setUser(null);
         });
     }
-  }, [api, router, session, session?.data, setAccount, setTouStatus, setUser]);
+    return () => {
+      current = false;
+    };
+  }, [api, router, session, session?.data, setAccount, setUser]);
 
   const { data: account } = useQuery({
     queryKey: ['account'],
@@ -77,8 +161,11 @@ export const SessionEnsurer = ({ children }: { children: React.ReactNode }) => {
   });
 
   useEffect(() => {
-    setTouStatus(touStatusData ?? null);
-  }, [touStatusData, setTouStatus]);
+    // Keyed on the session too: a failed session fetch reads as signed out and
+    // then recovers with the same cached `touStatusData`, which alone wouldn't
+    // re-run this and would leave a material Terms update unasked.
+    setTouStatus(session?.data ? (touStatusData ?? null) : null);
+  }, [session?.data, touStatusData, setTouStatus]);
 
   useEffect(() => {
     // Disabling a query (enabled: false) stops refetching but does not clear

@@ -1,5 +1,6 @@
 import type { OffchainMetadata } from '@autonomys/auto-dag-data';
 import type { Api } from '../../../services/api';
+import { sanitizeSVG } from '../../../utils/sanitizeSVG';
 
 // Marks a failure that originated specifically from the client-side decryption
 // step (missing password, wrong password, corrupt ciphertext / failed auth
@@ -16,6 +17,92 @@ export class DecryptionError extends Error {
     }
   }
 }
+
+const IMAGE_EXTENSIONS = [
+  'jpg',
+  'jpeg',
+  'png',
+  'gif',
+  'svg',
+  'webp',
+  'bmp',
+  'ico',
+];
+const MEDIA_EXTENSIONS = [
+  'mp4',
+  'webm',
+  'avi',
+  'mov',
+  'mkv',
+  'flv',
+  'wmv',
+  'mp3',
+  'wav',
+  'ogg',
+  'flac',
+  'm4a',
+  'aac',
+];
+const BINARY_TYPE = 'application/octet-stream';
+const SVG_TYPE = 'image/svg+xml';
+
+export const MAX_SANITIZED_SVG_BYTES = 5 * 1024 * 1024;
+
+// The type a preview blob carries is the one its viewer displays, so the
+// checks below repeat, in the same order, how FilePreview in
+// @autonomys/auto-design-system picks a viewer from the declared MIME type and
+// the name's extension. The type detected from the bytes is kept only where
+// that viewer can show it.
+export const previewBlobType = (
+  metadata: OffchainMetadata,
+  detectedType: string,
+): string => {
+  const extension = metadata.name?.split('.').pop()?.toLowerCase() ?? '';
+  const mimeType =
+    'mimeType' in metadata ? (metadata.mimeType?.toLowerCase() ?? '') : '';
+
+  if (mimeType.startsWith('image/') || IMAGE_EXTENSIONS.includes(extension)) {
+    if (detectedType.startsWith('image/')) {
+      return detectedType;
+    }
+    return mimeType.split(';')[0].trim() === SVG_TYPE || extension === 'svg'
+      ? SVG_TYPE
+      : BINARY_TYPE;
+  }
+  if (mimeType === 'application/pdf' || extension === 'pdf') {
+    return 'application/pdf';
+  }
+  if (
+    mimeType.startsWith('video/') ||
+    mimeType.startsWith('audio/') ||
+    MEDIA_EXTENSIONS.includes(extension)
+  ) {
+    return /^(video|audio)\//.test(detectedType) ? detectedType : BINARY_TYPE;
+  }
+  return BINARY_TYPE;
+};
+
+// An SVG is rebuilt from its sanitised text, and bytes that give no SVG, such
+// as a raster image under an SVG name, are kept as binary. Sanitising runs on
+// the main thread, so above the cap the file is typed as binary and not
+// displayed.
+export const previewBlob = (
+  metadata: OffchainMetadata,
+  bytes: ArrayBuffer,
+  detectedType: string,
+): Blob => {
+  const type = previewBlobType(metadata, detectedType);
+  if (type !== SVG_TYPE) {
+    return new Blob([bytes], { type });
+  }
+  if (bytes.byteLength > MAX_SANITIZED_SVG_BYTES) {
+    return new Blob([bytes], { type: BINARY_TYPE });
+  }
+  const sanitized = sanitizeSVG(new TextDecoder().decode(bytes));
+  return sanitized
+    ? new Blob([sanitized], { type })
+    : new Blob([bytes], { type: BINARY_TYPE });
+};
 
 // Collect a download stream into a single contiguous byte array, bailing out
 // promptly if the preview request has been superseded/aborted.

@@ -74,6 +74,10 @@ userController.post('/@me/accessToken', async (req: Request, res: Response) => {
       .json({ error: 'Partner end users sign in with a wallet signature' })
     return
   }
+  if (req.headers['x-auth-provider'] === 'custom-jwt') {
+    res.status(403).json({ error: 'Not available to session tokens' })
+    return
+  }
 
   const { accessToken, refreshToken } =
     await CustomJWTAuth.createSessionTokens(user)

@@ -23,9 +23,10 @@ const getOrganizationIdByOrigin = async (
 
 const getOriginsByOrganization = async (
   organizationId: string,
+  db?: pg.Client,
 ): Promise<DBPartnerOrigin[]> => {
-  const db = await getDatabase()
-  const result = await db.query<DBPartnerOrigin>(
+  const client = db ?? (await getDatabase())
+  const result = await client.query<DBPartnerOrigin>(
     `SELECT * FROM users.partner_origins
      WHERE organization_id = $1
      ORDER BY created_at, origin`,
