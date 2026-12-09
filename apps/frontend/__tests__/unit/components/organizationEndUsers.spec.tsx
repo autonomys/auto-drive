@@ -291,6 +291,14 @@ describe('organization end users', () => {
     );
   });
 
+  it('calls what is missing setup when the end users could not be counted', () => {
+    renderEndUsers(overview({ activeEndUserCount: null }));
+
+    expect(screen.getByRole('status').textContent).toMatch(
+      /^Before end users can upload, set:/,
+    );
+  });
+
   it("says why an amount can't be saved, and shows a refused save", async () => {
     setMaxEndUserQuota.mockRejectedValue(new Error('Refused by the backend'));
     renderEndUsers(overview());
@@ -321,5 +329,8 @@ describe('organization end users', () => {
     expect(screen.getByText('End users')).toBeTruthy();
     expect(screen.queryByText(/of at most/)).toBeNull();
     expect(screen.queryAllByRole('textbox')).toHaveLength(0);
+    expect(screen.getByRole('status').textContent).toMatch(
+      /^Before end users can upload/,
+    );
   });
 });

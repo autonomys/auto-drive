@@ -128,8 +128,10 @@ export const OrganizationEndUsers = ({
   // Allowed: lowering the maximum caps everyone, the default included.
   const defaultCapped =
     defaultQuota !== null && Number(defaultQuota) > Number(max);
-  // Before any end user is enrolled, what is missing is setup, not a problem.
-  const noEndUsersYet = overview.activeEndUserCount === 0;
+  // What is missing is a problem only once end users are known to be enrolled.
+  // Before that, or when the count is unknown (null, or an overview cached
+  // before it existed), it is setup.
+  const hasEndUsers = (overview.activeEndUserCount ?? 0) > 0;
 
   // Raising the maximum while no default is set gives it to everyone without a
   // quota of their own. At first setup the default can't go above a maximum
@@ -216,21 +218,21 @@ export const OrganizationEndUsers = ({
         <div
           role='status'
           className={
-            noEndUsersYet
-              ? 'flex gap-2 rounded-lg border border-gray-200 bg-gray-50 p-4 text-sm text-gray-700 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300'
-              : 'flex gap-2 rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-800 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200'
+            hasEndUsers
+              ? 'flex gap-2 rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-800 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200'
+              : 'flex gap-2 rounded-lg border border-gray-200 bg-gray-50 p-4 text-sm text-gray-700 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300'
           }
         >
-          {noEndUsersYet ? (
-            <Info className='mt-0.5 h-4 w-4 shrink-0' />
-          ) : (
+          {hasEndUsers ? (
             <TriangleAlert className='mt-0.5 h-4 w-4 shrink-0' />
+          ) : (
+            <Info className='mt-0.5 h-4 w-4 shrink-0' />
           )}
           <div>
             <p>
-              {noEndUsersYet
-                ? `Before end users can upload, ${canEdit ? 'set' : 'admins of the organization need to set'}:`
-                : `End users can't upload yet. ${canEdit ? 'Set' : 'Admins of the organization still need to set'}:`}
+              {hasEndUsers
+                ? `End users can't upload yet. ${canEdit ? 'Set' : 'Admins of the organization still need to set'}:`
+                : `Before end users can upload, ${canEdit ? 'set' : 'admins of the organization need to set'}:`}
             </p>
             <ul className='mt-1 list-disc pl-5'>
               {missing.map((item) => (
