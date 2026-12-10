@@ -170,7 +170,12 @@ describe('Session exchange', () => {
   it('refuses an expired or malformed token without ending the session', async () => {
     const { refreshToken } = await signInAsMember()
 
-    for (const token of [expired(refreshToken), 'not-a-token']) {
+    for (const token of [
+      expired(refreshToken),
+      'not-a-token',
+      // The header says JWT but the payload isn't JSON.
+      'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.YWJj.sig',
+    ]) {
       const refreshed = await refresh(token)
       expect(refreshed.status).toBe(401)
       expect(await refreshed.json()).toEqual({ error: 'Unauthorized' })

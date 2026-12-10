@@ -32,11 +32,9 @@ const verifyToken = (token: string, message: string): jwt.JwtPayload => {
     decoded = jwt.verify(token, JWT_SECRET, {
       algorithms: [JWT_SECRET_ALGORITHM],
     })
-  } catch (error) {
-    if (error instanceof jwt.JsonWebTokenError) {
-      throw new InvalidTokenError(message)
-    }
-    throw error
+  } catch {
+    // jwt.verify does no I/O, so whatever it throws is about the token.
+    throw new InvalidTokenError(message)
   }
   if (typeof decoded === 'string') {
     throw new InvalidTokenError(message)
