@@ -22,7 +22,9 @@ const readPrefix = (sourceStream: Readable, minBytes = 2): Promise<Buffer> =>
     }
 
     const onData = (chunk: Buffer | Uint8Array) => {
-      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+      // Always snapshot the chunk so a stream that reuses a pooled Buffer
+      // cannot overwrite the peeked bytes before ZLIB validation/inflation.
+      const buf = Buffer.from(chunk)
       chunks.push(buf)
       totalBytes += buf.length
       if (totalBytes >= minBytes) {

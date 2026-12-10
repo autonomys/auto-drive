@@ -310,6 +310,45 @@ describe('GET /objects/:id/public decompression handling', () => {
     })
   })
 
+  it('snapshots peeked bytes so reusing a pooled Buffer does not corrupt decompression', async () => {
+    const plain = Buffer.from('pooled-buffer-integrity-check-payload')
+    const compressed = deflateSync(plain)
+
+    mockPublicDownload(
+      baseMetadata({
+        name: 'pooled.txt',
+        mimeType: 'text/plain',
+        size: BigInt(compressed.length),
+      }),
+      async () => {
+        const pooled = Buffer.alloc(compressed.length)
+        let step = 0
+        return new Readable({
+          read() {
+            if (step === 0) {
+              step = 1
+              compressed.copy(pooled)
+              this.push(pooled)
+              // Simulate a pooled buffer being overwritten on the next tick
+              // after the consumer receives the 'data' event (before inflation).
+              process.nextTick(() => pooled.fill(0))
+            } else {
+              this.push(null)
+            }
+          },
+        })
+      },
+    )
+
+    const res = await rawGet(port, '/objects/pub-pooled/public', {
+      'sec-fetch-dest': 'empty',
+      'sec-fetch-mode': 'cors',
+    })
+
+    expect(res.status).toBe(200)
+    expect(res.body).toEqual(plain)
+  })
+
   it('validates RFC 1950 ZLIB headers accurately', () => {
     expect(isValidZlibHeader(Buffer.from([0x78, 0x9c]))).toBe(true)
     expect(isValidZlibHeader(Buffer.from([0x78, 0x01]))).toBe(true)
