@@ -399,7 +399,7 @@ describe('Partner end user access', () => {
     const member = await UsersUseCases.onboardUser(createUnonboardedUser())
     signedIn = member!
 
-    const signIn = await send(EXCHANGE, 'custom-jwt')
+    const signIn = await send(EXCHANGE, member!.oauthProvider)
     const cookie = signIn.headers.get('set-cookie')?.split(';')[0]
     expect(cookie).toMatch(/^refreshToken=/)
     const response = await fetch(`${baseUrl}/users/@me/refreshToken`, {
