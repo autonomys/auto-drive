@@ -1046,7 +1046,23 @@ describe('AWS S3 - SDK', () => {
       )
       expect(abort.$metadata.httpStatusCode).toBe(204)
 
-      // The aborted upload no longer exists — completing it must fail.
+      // The aborted upload no longer exists — uploading parts or completing it
+      // must return 404 NoSuchUpload (not 500 InternalError).
+      await expect(
+        s3Client.send(
+          new UploadPartCommand({
+            Bucket,
+            Key: AbortKey,
+            UploadId,
+            PartNumber: 2,
+            Body: Buffer.alloc(16 * 1024, 'y'),
+          }),
+        ),
+      ).rejects.toMatchObject({
+        name: 'NoSuchUpload',
+        $metadata: { httpStatusCode: 404 },
+      })
+
       await expect(
         s3Client.send(
           new CompleteMultipartUploadCommand({
@@ -1058,12 +1074,53 @@ describe('AWS S3 - SDK', () => {
             },
           }),
         ),
-      ).rejects.toThrow()
+      ).rejects.toMatchObject({
+        name: 'NoSuchUpload',
+        $metadata: { httpStatusCode: 404 },
+      })
 
       // And the object was never created.
       await expect(
         s3Client.send(new HeadObjectCommand({ Bucket, Key: AbortKey })),
       ).rejects.toMatchObject({ $metadata: { httpStatusCode: 404 } })
+    })
+
+    it('UploadPart and CompleteMultipartUpload return 404 NoSuchUpload for an unknown UploadId', async () => {
+      const UnknownKey = 'unknown-multipart.bin'
+      const unknownUploadId = '00000000-0000-0000-0000-000000000000'
+
+      await expect(
+        s3Client.send(
+          new UploadPartCommand({
+            Bucket,
+            Key: UnknownKey,
+            UploadId: unknownUploadId,
+            PartNumber: 1,
+            Body: Buffer.from('chunk'),
+          }),
+        ),
+      ).rejects.toMatchObject({
+        name: 'NoSuchUpload',
+        $metadata: { httpStatusCode: 404 },
+      })
+
+      await expect(
+        s3Client.send(
+          new CompleteMultipartUploadCommand({
+            Bucket,
+            Key: UnknownKey,
+            UploadId: unknownUploadId,
+            MultipartUpload: {
+              Parts: [
+                { ETag: '"d41d8cd98f00b204e9800998ecf8427e"', PartNumber: 1 },
+              ],
+            },
+          }),
+        ),
+      ).rejects.toMatchObject({
+        name: 'NoSuchUpload',
+        $metadata: { httpStatusCode: 404 },
+      })
     })
 
     // S3 clients issue Abort after a successful Complete on retry/cleanup. That

@@ -466,4 +466,48 @@ describe('Upload routes answer client errors with their own status', () => {
       expect(created.status).toBe(200)
     })
   })
+
+  describe('missing or invalid uploadId error responses', () => {
+    const missingUploadId = '00000000-0000-0000-0000-000000000000'
+
+    it('answers 404 for chunk upload with an unknown uploadId', async () => {
+      const response = await postChunk(missingUploadId, 0, Buffer.from('data'))
+      expect(response.status).toBe(404)
+      expect(await response.json()).toEqual({ error: 'Upload not found' })
+    })
+
+    it('answers 404 for complete upload with an unknown uploadId', async () => {
+      const response = await postComplete(missingUploadId)
+      expect(response.status).toBe(404)
+      expect(await response.json()).toEqual({ error: 'Upload not found' })
+    })
+
+    it('answers 404 for creating a file under an unknown folder uploadId', async () => {
+      const response = await postJson(
+        `/uploads/folder/${missingUploadId}/file`,
+        {
+          name: 'file.txt',
+          mimeType: 'text/plain',
+          relativeId: 'file',
+          uploadOptions: null,
+        },
+      )
+      expect(response.status).toBe(404)
+      expect(await response.json()).toEqual({ error: 'Upload not found' })
+    })
+
+    it('answers 400 for creating a file under a non-folder uploadId', async () => {
+      const upload = await createUpload()
+      const response = await postJson(`/uploads/folder/${upload.id}/file`, {
+        name: 'file.txt',
+        mimeType: 'text/plain',
+        relativeId: 'file',
+        uploadOptions: null,
+      })
+      expect(response.status).toBe(400)
+      expect(await response.json()).toEqual({
+        error: 'Upload is not a folder',
+      })
+    })
+  })
 })

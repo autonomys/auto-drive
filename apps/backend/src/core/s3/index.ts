@@ -602,12 +602,19 @@ const uploadPart = async (
   // AWS uses 1-indexed part numbers; we use 0-indexed internally.
   const zeroIndexedPartNumber = params.PartNumber - 1
 
-  await UploadsUseCases.uploadChunk(
-    user,
-    params.UploadId,
-    zeroIndexedPartNumber,
-    params.Body,
-  )
+  try {
+    await UploadsUseCases.uploadChunk(
+      user,
+      params.UploadId,
+      zeroIndexedPartNumber,
+      params.Body,
+    )
+  } catch (error) {
+    if (error instanceof ObjectNotFoundError) {
+      return err(error)
+    }
+    throw error
+  }
 
   // Return the MD5 of the part body as the ETag. The client echoes these back
   // in CompleteMultipartUpload so we can compute the composite ETag.
@@ -620,7 +627,15 @@ const completeMultipartUpload = async (
   user: UserWithOrganization,
   params: CompleteMultipartUploadParams,
 ): Promise<Result<CompleteMultipartUploadResult, ObjectNotFoundError>> => {
-  const cid = await UploadsUseCases.completeUpload(user, params.UploadId)
+  let cid: string
+  try {
+    cid = await UploadsUseCases.completeUpload(user, params.UploadId)
+  } catch (error) {
+    if (error instanceof ObjectNotFoundError) {
+      return err(error)
+    }
+    throw error
+  }
 
   // Compute the composite multipart ETag from the per-part MD5s the client
   // sent back in the request. If no parts were provided (e.g. old/broken
