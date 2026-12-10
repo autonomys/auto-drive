@@ -69,7 +69,7 @@ Your organization's admins also set a daily upload limit, signed in (\`PUT /orga
 Your organization's admins make these settings, signed in. No API key can make them, so a leaked key can't raise them. Until the first and third are done, every end-user upload answers 402 with a message that names what is still missing.
 
 1. The per-person maximum (\`PUT /organizations/{organizationId}/max-end-user-quota\`): the most any one end user may upload in total. It is 0 until set.
-2. Optionally, the per-person default (\`PUT /organizations/{organizationId}/default-end-user-quota\`): the quota of everyone you enroll without one, at most the maximum. Without it, they get the maximum. At first setup, set it after the maximum and before the daily upload limit: end users can't upload until the limit is set, so none of them gets the whole maximum in between. Later, set a default before raising the maximum, or everyone without a quota of their own gets the new maximum at once.
+2. Optionally, the per-person default (\`PUT /organizations/{organizationId}/default-end-user-quota\`): the quota of everyone you enroll without one, at most the maximum. Without it, they get the maximum. At first setup, set it after the maximum and before the daily upload limit: end users can't upload until the limit is set, so none of them gets the whole maximum in between. Once the limit is set or switched off, set a default before raising the maximum, or everyone without a quota of their own gets the new maximum at once. If the maximum is still 0 then, set the default to 0 first, then raise the maximum and the default.
 3. The daily upload limit (\`PUT /organizations/{organizationId}/daily-upload-limit\`), at several times your usual daily volume, or switch it off with the acknowledgement.
 4. An organization API key for your backend with the \`end_user_enrollment\` scope, to enroll end users and change their quotas.
 
@@ -81,7 +81,7 @@ Enrolling a new end user needs their consent: a message signed by their address,
 2. It signs an EIP-4361 message with the address's key (\`personal_sign\`, off-chain, so the key needs no tokens): your origin as \`uri\` and its host as \`domain\`, the statement "Enrol as a partner end user on Auto Drive.", chain ID 870 and the nonce.
 3. It sends the address, message and signature to your backend, which enrolls them with \`enrollmentProof: { message, signature }\` on their entry (\`POST /organizations/{organizationId}/end-users\`).
 
-Steps 1 to 3 must finish within the nonce's 10 minutes, so enroll people while they are onboarding in your app. The proof names the address and your origin only, not the customer reference or quota, which your backend sets. Retrying an enrollment that succeeded, and enrolling a removed end user again, need no proof. Someone who closed their own account (\`closedAt\` set) needs a fresh one. A refused request names the entry and the reason, and uses up none of its proofs. Your origin is only an identifier in the signed messages: it never needs to resolve, and it can stay the same if your domain changes.
+Steps 1 to 3 must finish within the nonce's 10 minutes, so enroll people while they are onboarding in your app. The proof names the address and your origin only, not the customer reference or quota, which your backend sets. Retrying an enrollment that succeeded, and enrolling a removed end user again, need no proof. Someone who closed their own account (\`closedAt\` set) needs a fresh one. A refused request names the entry and the reason, and uses up none of its proofs. Your origin is only an identifier in the signed messages: it never needs to resolve, and it can stay the same if your domain changes, as long as your app holds the key. A browser wallet warns when a message's \`domain\` isn't the host of the page asking it to sign.
 
 Give each person a pseudonymous customer reference, never personal data such as a name or an email address: it appears in usage reports and stays reserved after the person closes their account. It is permanent, so enroll a person again with the same one.
 
@@ -98,7 +98,7 @@ The device signs in with its own key. Your backend isn't involved.
 
 The access token lasts an hour. End users get no refresh token, and an access token can't be exchanged for a new one: when it expires, sign in again from step 1.
 
-A sign-in refused after its signature verifies answers 401 with a \`reason\` as well as the \`error\`. A signature that doesn't verify gets the 401 without one. A refused sign-in doesn't use up its nonce.
+A refused sign-in answers 401 with a \`reason\` as well as the \`error\`, except when its signature doesn't verify, its \`domain\` isn't the \`uri\`'s host or its \`address\` differs from the message's: those get the 401 without one. A refused sign-in doesn't use up its nonce.
 
 | \`reason\` | What to do |
 | --- | --- |
