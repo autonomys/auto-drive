@@ -81,15 +81,31 @@ const EconomicsCard = ({
 
 const OverCapPanel = ({
   intents,
+  isError,
   onReprocess,
   reprocessingId,
   isPending,
 }: {
   intents: OverCapIntent[];
+  isError: boolean;
   onReprocess: (id: string) => void;
   reprocessingId: string | null;
   isPending: boolean;
 }) => {
+  if (isError) {
+    return (
+      <div
+        role='alert'
+        className='flex items-center gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-400'
+      >
+        <AlertTriangle className='h-4 w-4 shrink-0' />
+        <span>
+          Failed to load over-cap intents. Please refresh or check backend logs.
+        </span>
+      </div>
+    );
+  }
+
   if (intents.length === 0) {
     return (
       <p className='text-sm text-muted-foreground'>
@@ -474,9 +490,11 @@ export const AdminCredits = () => {
     staleTime: 60_000,
   });
 
-  const { data: overCapIntents = [], isLoading: overCapLoading } = useQuery<
-    OverCapIntent[]
-  >({
+  const {
+    data: overCapIntents = [],
+    isLoading: overCapLoading,
+    isError: overCapError,
+  } = useQuery<OverCapIntent[]>({
     queryKey: ['adminOverCapIntents'],
     queryFn: () => api.getOverCapIntents(),
     staleTime: 30_000,
@@ -575,6 +593,7 @@ export const AdminCredits = () => {
         </p>
         <OverCapPanel
           intents={overCapIntents}
+          isError={overCapError}
           onReprocess={(id) => reprocess(id)}
           reprocessingId={reprocessingId ?? null}
           isPending={isReprocessing}

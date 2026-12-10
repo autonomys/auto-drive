@@ -18,7 +18,6 @@ import { paymentsController } from '../controllers/payments.js'
 import { touController } from '../controllers/tou.js'
 import { deletionController } from '../controllers/deletion.js'
 import { featuresController } from '../controllers/features.js'
-import { featureFlagMiddleware } from '../../core/featureFlags/express.js'
 import { IntentsUseCases } from '../../core/users/intents.js'
 import { asyncSafeHandler } from '../../shared/utils/express.js'
 import { handleInternalError } from '../../shared/utils/neverthrow.js'
@@ -96,7 +95,11 @@ export const createFrontendApp = () => {
       ],
     })
   })
-  app.use('/intents', featureFlagMiddleware('buyCredits'), intentsController)
+  // Not behind buyCredits at the router level: the buyer-facing routes inside
+  // intentsController apply featureFlagMiddleware('buyCredits') individually,
+  // leaving the admin-only reconciliation routes (/over-cap, /mispayments,
+  // /:id/reprocess) reachable when buying is off or for non-Google admins.
+  app.use('/intents', intentsController)
   // Not behind buyCredits, which gates buying: anyone signed in reads their own
   // credits, so a partner's members and past buyers still see them when buying
   // is off. The admin routes check the admin role in their use cases.

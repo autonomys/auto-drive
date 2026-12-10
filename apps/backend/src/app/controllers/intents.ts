@@ -5,6 +5,7 @@ import { IntentsUseCases } from '../../core/users/intents.js'
 import { handleInternalErrorResult } from '../../shared/utils/neverthrow.js'
 import { handleError } from '../../errors/index.js'
 import { config } from '../../config.js'
+import { featureFlagMiddleware } from '../../core/featureFlags/express.js'
 import { hasGoogleAuth } from '../../core/featureFlags/index.js'
 import { Intent, IntentMispayment } from '@auto-drive/models'
 
@@ -41,6 +42,7 @@ const serializeMispayment = (mispayment: IntentMispayment) => ({
 
 intentsController.post(
   '/',
+  featureFlagMiddleware('buyCredits'),
   asyncSafeHandler(async (req, res) => {
     const user = await handleAuth(req, res)
     if (!user) {
@@ -182,6 +184,7 @@ intentsController.get(
 
 intentsController.get(
   '/:id',
+  featureFlagMiddleware('buyCredits'),
   asyncSafeHandler(async (req, res) => {
     const user = await handleAuth(req, res)
     if (!user) {
@@ -213,6 +216,7 @@ const TX_HASH_PATTERN = /^0x[0-9a-f]{64}$/
 
 intentsController.post(
   '/:id/watch',
+  featureFlagMiddleware('buyCredits'),
   asyncSafeHandler(async (req, res) => {
     const user = await handleAuth(req, res)
     if (!user) {

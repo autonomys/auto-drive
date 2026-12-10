@@ -13,6 +13,7 @@ import {
   UserRole,
   type UserWithOrganization,
 } from '@auto-drive/models'
+import { ok } from 'neverthrow'
 import { getAddress } from 'viem'
 import { config } from '../../src/config.js'
 import { dbMigration } from '../utils/dbMigrate.js'
@@ -457,5 +458,100 @@ describe('USDC payment routes (integration)', () => {
     expect(body).toHaveProperty('manualGate')
     expect(body).toHaveProperty('treasury')
     expect(body).toHaveProperty('oracle')
+  })
+
+  // ── admin intent reconciliation outside buyCredits ────────────────────────
+
+  describe('admin intent reconciliation routes outside buyCredits', () => {
+    const githubAdmin = {
+      ...admin,
+      id: 'u-github-admin',
+      publicId: 'github-admin-routes-1',
+      oauthProvider: 'github',
+      oauthUsername: 'github-admin',
+    } as unknown as UserWithOrganization
+
+    it('keeps buyer routes gated by buyCredits while admin reconciliation stays reachable when buying is off', async () => {
+      buyCredits.active = false
+      buyCredits.staffOnly = false
+
+      const intentId = `0x${'f'.repeat(64)}`
+
+      // Buyer-facing routes stay gated behind buyCredits -> 404.
+      expect((await postJson('/intents', buyer, {})).status).toBe(404)
+      expect((await get(`/intents/${intentId}`, buyer)).status).toBe(404)
+      expect(
+        (
+          await postJson(`/intents/${intentId}/watch`, buyer, {
+            txHash: `0x${'a'.repeat(64)}`,
+          })
+        ).status,
+      ).toBe(404)
+
+      // Unauthenticated callers still get 401 and non-admins still get 403
+      // from the real use cases.
+      expect((await get('/intents/over-cap', null)).status).toBe(401)
+      expect((await get('/intents/mispayments', null)).status).toBe(401)
+      expect((await post(`/intents/${intentId}/reprocess`, null)).status).toBe(
+        401,
+      )
+
+      expect((await get('/intents/over-cap', buyer)).status).toBe(403)
+      expect((await get('/intents/mispayments', buyer)).status).toBe(403)
+      expect((await post(`/intents/${intentId}/reprocess`, buyer)).status).toBe(
+        403,
+      )
+
+      // Admin reconciliation routes remain reachable when buying is off.
+      const reprocessSpy = jest
+        .spyOn(IntentsUseCases, 'reprocessOverCapIntent')
+        .mockResolvedValue(ok(undefined))
+
+      expect((await get('/intents/over-cap', admin)).status).toBe(200)
+      expect((await get('/intents/mispayments', admin)).status).toBe(200)
+      expect((await post(`/intents/${intentId}/reprocess`, admin)).status).toBe(
+        204,
+      )
+      expect(reprocessSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ publicId: admin.publicId }),
+        intentId,
+      )
+    })
+
+    it('allows non-Google admins to use reconciliation routes when buyCredits is active', async () => {
+      buyCredits.active = true
+      buyCredits.staffOnly = false
+
+      jest
+        .spyOn(AuthManager, 'getUserFromAccessToken')
+        .mockImplementation(async (_provider, token) => {
+          if (token === `token-${githubAdmin.publicId}`) return githubAdmin
+          return admin
+        })
+
+      const intentId = `0x${'c'.repeat(64)}`
+      jest
+        .spyOn(IntentsUseCases, 'reprocessOverCapIntent')
+        .mockResolvedValue(ok(undefined))
+
+      const headers = {
+        Authorization: `Bearer token-${githubAdmin.publicId}`,
+        'X-Auth-Provider': 'github',
+      }
+      expect(
+        (await fetch(`${base}/intents/over-cap`, { headers })).status,
+      ).toBe(200)
+      expect(
+        (await fetch(`${base}/intents/mispayments`, { headers })).status,
+      ).toBe(200)
+      expect(
+        (
+          await fetch(`${base}/intents/${intentId}/reprocess`, {
+            method: 'POST',
+            headers,
+          })
+        ).status,
+      ).toBe(204)
+    })
   })
 })
