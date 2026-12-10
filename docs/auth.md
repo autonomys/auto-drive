@@ -269,6 +269,8 @@ The membership history (`users.organization_membership_changes`) records each en
 
 #### `GET /organizations/:organizationId/end-users`: Lists the organization's end users a page at a time (`?limit=1..500&offset=0..`, 100 and 0 by default), removed ones included, ordered by first enrollment. Returns `{ endUsers: [{ address, publicId, customerReference, uploadQuotaBytes, createdAt, removedAt, closedAt }], totalCount }`, where `createdAt` is when the membership row was created and `totalCount` counts removed end users too. 404 for an unknown organization
 
+#### `GET /organizations/:organizationId/end-users/count`: Returns `{ activeCount }`, the number of the organization's end users that are not removed, which is what `maxEndUsers` caps. Closed accounts are removed too, so they don't count. 404 for an unknown organization
+
 #### `DELETE /organizations/:organizationId/end-users/:address`: Removes an end user (`{ actor, actorApiKeyId? }`) by setting `end_user_removed_at`. They stay in the organization and keep their files. Answers 204, also when they were already removed, which changes nothing. 400 for an invalid address, 404 if the address is not an end user of this organization
 
 #### `PATCH /organizations/:organizationId/end-users/:address`: Sets an end user's upload quota (`{ uploadQuotaBytes, actor, actorApiKeyId? }`, `uploadQuotaBytes` a positive integer or null to follow the account's default) and records the change, in one transaction. Returns the end user. Setting the quota they have changes nothing and records nothing, so a retry is safe. 400 for an invalid body or address, 404 if the address is not an end user of this organization or is removed

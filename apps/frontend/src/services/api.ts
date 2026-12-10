@@ -604,6 +604,48 @@ export const createApiService = ({
     adminRequest(
       `${apiBaseUrl}/organizations/${encodeURIComponent(organizationId)}/overview`,
     ),
+  /** Organization admins, signed in: the most any one end user may upload. */
+  setMaxEndUserQuota: (
+    organizationId: string,
+    maxEndUserQuotaBytes: number,
+  ): Promise<{ maxEndUserQuotaBytes: number }> =>
+    adminRequest(
+      `${apiBaseUrl}/organizations/${encodeURIComponent(organizationId)}/max-end-user-quota`,
+      { method: 'PUT', body: { maxEndUserQuotaBytes } },
+    ),
+  /**
+   * Organization admins, signed in: the quota of end users with none of their
+   * own, or null to have them follow the maximum.
+   */
+  setDefaultEndUserQuota: (
+    organizationId: string,
+    defaultEndUserQuotaBytes: number | null,
+  ): Promise<{ defaultEndUserQuotaBytes: number | null }> =>
+    adminRequest(
+      `${apiBaseUrl}/organizations/${encodeURIComponent(organizationId)}/default-end-user-quota`,
+      { method: 'PUT', body: { defaultEndUserQuotaBytes } },
+    ),
+  /**
+   * Organization admins, signed in: the most the account may upload in a
+   * rolling 24 hours. null switches it off, which the admin has acknowledged.
+   */
+  setDailyUploadLimit: (
+    organizationId: string,
+    dailyUploadLimitBytes: number | null,
+  ): Promise<{
+    dailyUploadLimitBytes: number | null;
+    dailyUploadLimitOff: boolean;
+  }> =>
+    adminRequest(
+      `${apiBaseUrl}/organizations/${encodeURIComponent(organizationId)}/daily-upload-limit`,
+      {
+        method: 'PUT',
+        body:
+          dailyUploadLimitBytes === null
+            ? { dailyUploadLimitBytes: null, acknowledgeNoDailyLimit: true }
+            : { dailyUploadLimitBytes },
+      },
+    ),
   /** Files uploaded with the organization's API keys, newest first. */
   getOrganizationFiles: (
     organizationId: string,

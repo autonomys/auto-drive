@@ -17,6 +17,7 @@ import { formatStorageSize } from '@/utils/number';
 import { OrganizationPage } from './OrganizationPage';
 import { OrganizationCredits } from './OrganizationCredits';
 import { OrganizationMembers } from './OrganizationMembers';
+import { OrganizationEndUsers } from './OrganizationEndUsers';
 
 export const OrganizationOverviewView = () => {
   const { network } = useNetwork();
@@ -24,19 +25,19 @@ export const OrganizationOverviewView = () => {
 
   return (
     <OrganizationPage title='Overview'>
-      {(overview) => (
-        <>
-          <OrganizationCredits overview={overview} />
-          <OrganizationMembers
-            overview={overview}
-            onChanged={() =>
-              queryClient.invalidateQueries({
-                queryKey: organizationOverviewKey(network.id, overview.id),
-              })
-            }
-          />
-        </>
-      )}
+      {(overview) => {
+        const onChanged = () =>
+          queryClient.invalidateQueries({
+            queryKey: organizationOverviewKey(network.id, overview.id),
+          });
+        return (
+          <>
+            <OrganizationCredits overview={overview} />
+            <OrganizationEndUsers overview={overview} onChanged={onChanged} />
+            <OrganizationMembers overview={overview} onChanged={onChanged} />
+          </>
+        );
+      }}
     </OrganizationPage>
   );
 };

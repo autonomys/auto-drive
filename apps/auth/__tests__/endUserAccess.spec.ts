@@ -73,6 +73,7 @@ const SERVICE = [
   'DELETE /organizations/:organizationId/members/:publicId',
   'POST /organizations/:organizationId/end-users',
   'GET /organizations/:organizationId/end-users',
+  'GET /organizations/:organizationId/end-users/count',
   'DELETE /organizations/:organizationId/end-users/:address',
   'PATCH /organizations/:organizationId/end-users/:address',
   'GET /organizations/:organizationId/partner-origins',
