@@ -27,17 +27,32 @@ export const amountToBytes = (
 };
 
 /**
- * A form's starting value for `bytes`: the largest unit it is at least 1 of
- * with an amount of at most 3 decimals that comes back to exactly `bytes`, so
- * 0.1 GB typed reads back as 102.4 MB. Else the exact amount in MB. Either
- * way, saving an untouched form changes nothing.
+ * Why `amountToBytes` refuses an amount that isn't empty.
+ */
+export const refusedAmountReason = (amount: string): string => {
+  const value = Number(amount);
+  if (Number.isNaN(value)) return 'Enter an amount in numbers, such as 1.5.';
+  if (value < 0) return 'Enter 0 or more.';
+  // Number.MAX_SAFE_INTEGER bytes is just under 8,192 TB.
+  return 'Enter less than 8,192 TB.';
+};
+
+/**
+ * A form's starting value for `bytes`: the largest unit it is at least 1 of,
+ * or MB, with an amount of at most 3 decimals that comes back to exactly
+ * `bytes`, so 0.1 GB typed reads back as 102.4 MB and 0.1 MB as 0.1 MB. Else
+ * the exact amount in MB. Either way, saving an untouched form changes
+ * nothing.
  */
 export const bytesToAmount = (
   bytes: number,
 ): { amount: string; unit: ByteUnit } => {
   for (const unit of ['TB', 'GB', 'MB'] as const) {
     const amount = String(Number((bytes / BYTE_UNITS[unit]).toFixed(3)));
-    if (bytes >= BYTE_UNITS[unit] && amountToBytes(amount, unit) === bytes) {
+    if (
+      (unit === 'MB' || bytes >= BYTE_UNITS[unit]) &&
+      amountToBytes(amount, unit) === bytes
+    ) {
       return { amount, unit };
     }
   }

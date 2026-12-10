@@ -8,7 +8,12 @@ import { Button } from '@auto-drive/ui';
 import { OrganizationOverview } from '@auto-drive/models';
 import { useNetwork } from '@/contexts/network';
 import { ByteAmountInput } from '@/components/molecules/ByteAmountInput';
-import { amountToBytes, bytesToAmount, ByteUnit } from '@/utils/byteUnits';
+import {
+  amountToBytes,
+  bytesToAmount,
+  ByteUnit,
+  refusedAmountReason,
+} from '@/utils/byteUnits';
 import { formatStorageSize } from '@/utils/number';
 
 const size = (bytes: string | number) => formatStorageSize(Number(bytes), 2);
@@ -52,13 +57,17 @@ const BytesForm = ({
   bytes,
   save,
   isSaving,
+  busy,
   error,
   children,
 }: {
   label: string;
   bytes: string | null;
   save: (bytes: number) => void;
+  // This form's save is pending.
   isSaving: boolean;
+  // Any of the settings' saves is pending.
+  busy: boolean;
   // Why the typed amount can't be saved, if it can't.
   error?: (bytes: number) => string | null;
   children?: ReactNode;
@@ -71,7 +80,7 @@ const BytesForm = ({
     typed === null
       ? value.amount.trim() === ''
         ? null
-        : 'Enter an amount in numbers, such as 1.5.'
+        : refusedAmountReason(value.amount)
       : (error?.(typed) ?? null);
 
   return (
@@ -79,7 +88,7 @@ const BytesForm = ({
       className='space-y-2'
       onSubmit={(e) => {
         e.preventDefault();
-        if (typed !== null && !problem) save(typed);
+        if (!busy && typed !== null && !problem) save(typed);
       }}
     >
       <div className='flex flex-wrap items-end gap-2'>
@@ -95,7 +104,7 @@ const BytesForm = ({
           type='submit'
           variant='primary'
           size='sm'
-          disabled={isSaving || typed === null || !!problem}
+          disabled={busy || typed === null || !!problem}
         >
           {isSaving ? 'Saving…' : 'Save'}
         </Button>
@@ -117,7 +126,8 @@ export const OrganizationEndUsers = ({
   onChanged,
 }: {
   overview: OrganizationOverview;
-  onChanged: () => void;
+  // Reloads the overview.
+  onChanged: () => Promise<unknown>;
 }) => {
   const { api } = useNetwork();
   const { id: organizationId, canSetEndUserLimits: canEdit } = overview;
@@ -145,9 +155,11 @@ export const OrganizationEndUsers = ({
           ? 'Set the maximum, then the default, then the daily upload limit. End users cannot upload until the daily limit is set, so none of them gets the whole maximum in between.'
           : 'Everyone without a quota of their own gets the new maximum at once. To give them less, set the default to 0 first, then raise the maximum and the default.';
 
+  // Returning the reload keeps the save pending until the overview, and so
+  // the forms and the hint, show what was saved.
   const saved = (message: string) => {
     toast.success(message);
-    onChanged();
+    return onChanged();
   };
   const onError = (error: Error) => toast.error(error.message);
 
@@ -179,6 +191,9 @@ export const OrganizationEndUsers = ({
       ),
     onError,
   });
+  // One save at a time: the backend doesn't order concurrent saves, and the
+  // order matters (the hint says to set the default before the maximum).
+  const busy = isSavingMax || isSavingDefault || isSavingDaily;
 
   const switchOffDaily = () => {
     const confirmed = window.confirm(
@@ -257,6 +272,7 @@ export const OrganizationEndUsers = ({
               bytes={max === '0' ? null : max}
               save={setMax}
               isSaving={isSavingMax}
+              busy={busy}
             >
               <p className='w-full'>{maxHint}</p>
             </BytesForm>
@@ -289,6 +305,7 @@ export const OrganizationEndUsers = ({
               bytes={defaultQuota}
               save={setDefault}
               isSaving={isSavingDefault}
+              busy={busy}
               error={(bytes) =>
                 bytes > Number(max)
                   ? `At most the per-person maximum, ${size(max)}.`
@@ -300,7 +317,7 @@ export const OrganizationEndUsers = ({
                   type='button'
                   variant='outline'
                   size='sm'
-                  disabled={isSavingDefault}
+                  disabled={busy}
                   onClick={() => setDefault(null)}
                 >
                   Follow the maximum
@@ -337,13 +354,14 @@ export const OrganizationEndUsers = ({
               bytes={daily}
               save={setDaily}
               isSaving={isSavingDaily}
+              busy={busy}
             >
               {!overview.dailyUploadLimitOff && (
                 <Button
                   type='button'
                   variant='lightDanger'
                   size='sm'
-                  disabled={isSavingDaily}
+                  disabled={busy}
                   onClick={switchOffDaily}
                 >
                   Switch off

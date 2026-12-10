@@ -81,7 +81,7 @@ const overview = (
   ...changes,
 });
 
-const onChanged = jest.fn();
+const onChanged = jest.fn<() => Promise<unknown>>();
 
 const renderEndUsers = (value: OrganizationOverview) =>
   render(
@@ -109,6 +109,7 @@ describe('organization end users', () => {
     setMaxEndUserQuota.mockResolvedValue({});
     setDefaultEndUserQuota.mockResolvedValue({});
     setDailyUploadLimit.mockResolvedValue({});
+    onChanged.mockResolvedValue(undefined);
   });
 
   it('shows the active end users against the cap, and what is missing', () => {
@@ -303,12 +304,19 @@ describe('organization end users', () => {
     setMaxEndUserQuota.mockRejectedValue(new Error('Refused by the backend'));
     renderEndUsers(overview());
 
-    type('Per-person maximum', '1,5');
-    expect(
-      setting('Per-person maximum').getByText(
-        'Enter an amount in numbers, such as 1.5.',
-      ),
-    ).toBeTruthy();
+    for (const [amount, reason] of [
+      ['1,5', 'Enter an amount in numbers, such as 1.5.'],
+      ['-1', 'Enter 0 or more.'],
+      // 8,192 TB, typed in GB.
+      [String(8192 * 1024), 'Enter less than 8,192 TB.'],
+    ]) {
+      type('Per-person maximum', amount);
+      expect(setting('Per-person maximum').getByText(reason)).toBeTruthy();
+      expect(
+        (setting('Per-person maximum').getByText('Save') as HTMLButtonElement)
+          .disabled,
+      ).toBe(true);
+    }
 
     type('Per-person maximum', '2');
     fireEvent.click(setting('Per-person maximum').getByText('Save'));
@@ -316,6 +324,58 @@ describe('organization end users', () => {
       expect(toast.error).toHaveBeenCalledWith('Refused by the backend'),
     );
     expect(onChanged).not.toHaveBeenCalled();
+  });
+
+  it('locks every setting while one saves, until the overview reloads', async () => {
+    let saveDone = (): void => undefined;
+    setDefaultEndUserQuota.mockReturnValue(
+      new Promise((resolve) => (saveDone = () => resolve({}))),
+    );
+    let reloadDone = (): void => undefined;
+    onChanged.mockReturnValue(
+      new Promise((resolve) => (reloadDone = () => resolve(undefined))),
+    );
+    renderEndUsers(
+      overview({
+        maxEndUserQuotaBytes: String(2 * GiB),
+        defaultEndUserQuotaBytes: String(GiB),
+        dailyUploadLimitBytes: String(100 * GiB),
+      }),
+    );
+    const buttons = () =>
+      ['Save', 'Follow the maximum', 'Switch off'].flatMap((name) =>
+        screen.queryAllByText(name).map((b) => b as HTMLButtonElement),
+      );
+    const disabled = () => buttons().map((b) => b.disabled);
+
+    // The admin follows the hint: the default first, then the maximum.
+    type('Per-person default', '0');
+    type('Per-person maximum', '3');
+    expect(disabled()).toEqual([false, false, false, false, false]);
+    fireEvent.click(setting('Per-person default').getByText('Save'));
+
+    await waitFor(() =>
+      expect(setting('Per-person default').getByText('Saving…')).toBeTruthy(),
+    );
+    expect(disabled()).toEqual([true, true, true, true]);
+    expect((screen.getByText('Saving…') as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    fireEvent.submit(
+      setting('Per-person maximum')
+        .getByRole('textbox')
+        .closest('form') as HTMLFormElement,
+    );
+    expect(setMaxEndUserQuota).not.toHaveBeenCalled();
+
+    // Saved, but the overview (and the hint) doesn't show it yet.
+    saveDone();
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
+    expect(screen.queryByText('Saving…')).toBeTruthy();
+
+    reloadDone();
+    await waitFor(() => expect(screen.queryByText('Saving…')).toBeNull());
+    expect(disabled().every((d) => !d)).toBe(true);
   });
 
   it('renders an overview cached before the end-user count existed', () => {
