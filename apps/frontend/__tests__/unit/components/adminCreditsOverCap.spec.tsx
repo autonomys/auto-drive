@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ButtonHTMLAttributes, ReactNode } from 'react';
 import { AdminCredits } from '../../../src/components/views/AdminPanel/AdminCredits';
@@ -63,11 +63,12 @@ const renderAdminCredits = () => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
-  return render(
+  render(
     <QueryClientProvider client={client}>
       <AdminCredits />
     </QueryClientProvider>,
   );
+  return client;
 };
 
 describe('AdminCredits OverCapPanel error handling (#1015)', () => {
@@ -105,5 +106,31 @@ describe('AdminCredits OverCapPanel error handling (#1015)', () => {
       await screen.findByText(/No over-cap intents — all payments resolved/i),
     ).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+  it('keeps the last results and reprocess action when a refresh fails', async () => {
+    const intent: OverCapIntent = {
+      id: 'intent-12345',
+      userPublicId: 'user-123',
+      status: 'OVER_CAP',
+      shannonsPerByte: '1',
+    };
+    getOverCapIntents
+      .mockResolvedValueOnce([intent])
+      .mockRejectedValue(new Error('Refresh failed'));
+    reprocessIntent.mockResolvedValue(undefined);
+
+    const client = renderAdminCredits();
+    await screen.findByRole('button', { name: 'Reprocess' });
+    await client.invalidateQueries({ queryKey: ['adminOverCapIntents'] });
+
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      'Failed to refresh over-cap intents',
+    );
+    expect(screen.getByText(/intent-12345/)).toBeTruthy();
+    expect(screen.queryByText(/all payments resolved/i)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Reprocess' }));
+    await waitFor(() =>
+      expect(reprocessIntent).toHaveBeenCalledWith(intent.id),
+    );
   });
 });

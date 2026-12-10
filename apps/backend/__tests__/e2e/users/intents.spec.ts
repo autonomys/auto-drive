@@ -7,7 +7,7 @@ import {
 import { getDatabase } from '../../../src/infrastructure/drivers/pg.js'
 import { intentsController } from '../../../src/app/controllers/intents.js'
 import { jest } from '@jest/globals'
-import type { Router, NextFunction } from 'express'
+import type { Router } from 'express'
 import type { Mock } from 'jest-mock'
 import { AccountsUseCases } from '../../../src/core/users/accounts.js'
 import { IntentsUseCases } from '../../../src/core/users/intents.js'
@@ -31,20 +31,22 @@ interface RouteLayer {
   }
 }
 
-type TestHandler = (
-  req: MockRequest,
-  res: MockResponse,
-  next?: NextFunction,
-) => Promise<void>
+type TestHandler = (req: MockRequest, res: MockResponse) => Promise<void>
 
-const getRouteHandler = (router: Router, method: string, path = '/'): TestHandler => {
+const getRouteHandler = (
+  router: Router,
+  method: string,
+  path = '/',
+): TestHandler => {
   const layer = (router as unknown as { stack: RouteLayer[] }).stack.find(
     (l) => l.route?.path === path && l.route?.methods?.[method],
   )
-  if (!layer) {
+  // These tests exercise the controller after the route middleware.
+  const handler = layer?.route?.stack.at(-1)?.handle
+  if (!handler) {
     throw new Error(`${method.toUpperCase()} ${path} handler not found`)
   }
-  return layer.route!.stack[0].handle as unknown as TestHandler
+  return handler as unknown as TestHandler
 }
 
 interface MockRequest extends Record<string, unknown> {
