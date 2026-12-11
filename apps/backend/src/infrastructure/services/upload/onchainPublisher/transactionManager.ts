@@ -585,6 +585,16 @@ const percentile = (sorted: number[], p: number) =>
 
 const PACING_FALLBACK_MS = 30_000
 
+type PacedPlace = {
+  // Takes the place in the current round, just before submitting
+  use: () => void
+  // Gives the place up without submitting
+  forgo: () => void
+  // For a resubmission after the node refused this one: the same place while
+  // its round is current, otherwise a new one, or undefined if aborted
+  renew: (signal?: AbortSignal) => Promise<PacedPlace | undefined>
+}
+
 // Lets at most `perHead` submissions through per new head, or per
 // PACING_FALLBACK_MS when no new head is seen. The allowance is reset, not
 // accumulated, so a burst after an idle spell is spread out too.
@@ -592,37 +602,76 @@ const createSubmissionPacer = (perHead: number) => {
   let allowance = perHead
   let round = 0
   let highestHead: number | undefined
-  // Registered submissions waiting to be sent, in registration order, so they
-  // are let through before any submission that has not registered yet
-  const registered: Array<() => void> = []
-  const unregistered: Array<() => void> = []
-  const waiting = () => registered.length + unregistered.length
+  // A submission is let through before it registers a nonce, and registering
+  // can wait behind nonce resyncs past the end of its round. Those still
+  // registering from earlier rounds each take a place in the current round
+  // when they finish, so that many places are kept back from new submissions.
+  // Nothing then waits here holding a nonce, and nonces are submitted in the
+  // order they were registered.
+  let carriedOver = 0
+  let registeringThisRound = 0
+  const waiters: Array<() => void> = []
   let fallbackTimer: ReturnType<typeof setTimeout> | undefined
+
+  const place = (admittedIn: number): PacedPlace => {
+    let sentIn: number | undefined
+    const isCarriedOver = () => admittedIn !== round
+    return {
+      use: () => {
+        if (isCarriedOver()) {
+          carriedOver--
+          allowance--
+        } else {
+          registeringThisRound--
+        }
+        sentIn = round
+      },
+      forgo: () => {
+        if (isCarriedOver()) {
+          carriedOver--
+          admitWaiters()
+        } else {
+          registeringThisRound--
+        }
+      },
+      renew: (signal) => {
+        if (sentIn !== round) return acquire(signal)
+        registeringThisRound++
+        return Promise.resolve(place(round))
+      },
+    }
+  }
+
+  const admitWaiters = () => {
+    while (allowance > carriedOver && waiters.length > 0) {
+      allowance--
+      registeringThisRound++
+      waiters.shift()!()
+    }
+  }
 
   const refill = () => {
     round++
     allowance = perHead
-    for (const queue of [registered, unregistered]) {
-      while (allowance > 0 && queue.length > 0) {
-        allowance--
-        queue.shift()!()
-      }
-    }
+    carriedOver += registeringThisRound
+    registeringThisRound = 0
+    admitWaiters()
     clearTimeout(fallbackTimer)
     fallbackTimer = setTimeout(onFallback, PACING_FALLBACK_MS)
     fallbackTimer.unref()
   }
 
   const onFallback = () => {
-    if (waiting() > 0) {
+    const before = waiters.length
+    refill()
+    if (before > 0) {
       logger.info(
-        'No new chain head for %ds; releasing %d of %d paced submissions',
+        'No new chain head for %ds; released %d of %d paced submissions',
         PACING_FALLBACK_MS / 1000,
-        Math.min(perHead, waiting()),
-        waiting(),
+        before - waiters.length,
+        before,
       )
     }
-    refill()
   }
 
   // A head subscription first sends the block that is already current, which
@@ -633,53 +682,32 @@ const createSubmissionPacer = (perHead: number) => {
     if (isNewHead) refill()
   }
 
-  const wait = (queue: Array<() => void>, signal?: AbortSignal) =>
-    new Promise<number>((resolve) => {
-      // An aborted task submits nothing, so it leaves the queue at once
+  // Before registering a nonce. Resolves undefined if the task is aborted
+  // first, and an aborted task leaves the queue at once.
+  const acquire = (signal?: AbortSignal): Promise<PacedPlace | undefined> => {
+    if (signal?.aborted) return Promise.resolve(undefined)
+    if (allowance > carriedOver) {
+      allowance--
+      registeringThisRound++
+      return Promise.resolve(place(round))
+    }
+    return new Promise((resolve) => {
       const onAbort = () => {
-        const index = queue.indexOf(admit)
-        if (index !== -1) queue.splice(index, 1)
-        resolve(round)
+        const index = waiters.indexOf(admit)
+        if (index !== -1) waiters.splice(index, 1)
+        resolve(undefined)
       }
       const admit = () => {
         signal?.removeEventListener('abort', onAbort)
-        resolve(round)
+        resolve(place(round))
       }
-      queue.push(admit)
+      waiters.push(admit)
       signal?.addEventListener('abort', onAbort, { once: true })
     })
-
-  // Before registering. Resolves with the round the submission was let
-  // through in.
-  const acquire = (signal?: AbortSignal): Promise<number> => {
-    if (signal?.aborted) return Promise.resolve(round)
-    if (allowance > 0) {
-      allowance--
-      return Promise.resolve(round)
-    }
-    return wait(unregistered, signal)
-  }
-
-  // After registering, which can wait behind nonce resyncs past the end of a
-  // round. Submissions are sent in the order they registered, so nonces reach
-  // the node in order: one whose round is still current gives its place to
-  // the oldest registered one waiting and lines up behind it.
-  const release = (admittedIn: number, signal?: AbortSignal) => {
-    if (signal?.aborted) return Promise.resolve(round)
-    if (registered.length === 0) {
-      if (admittedIn === round) return Promise.resolve(round)
-      if (allowance > 0) {
-        allowance--
-        return Promise.resolve(round)
-      }
-    } else if (admittedIn === round) {
-      registered.shift()!()
-    }
-    return wait(registered, signal)
   }
 
   refill()
-  return { acquire, release, onHead, waiting }
+  return { acquire, onHead, waiting: () => waiters.length }
 }
 
 export const createTransactionManager = (
@@ -805,17 +833,19 @@ export const createTransactionManager = (
     const activeAccountManager = accountManager!
 
     const maxAttempts = 3
+    const abortedBeforeSubmission = (): TransactionResult => ({
+      success: false,
+      status: 'Aborted',
+      error: 'Publishing task aborted before submission',
+    })
 
     const executeTransaction = async (
       transaction: Transaction,
     ): Promise<TransactionResult> => {
-      const pacedRound = pacer ? await pacer.acquire(signal) : undefined
+      let paced = pacer ? await pacer.acquire(signal) : undefined
       if (signal?.aborted) {
-        return {
-          success: false,
-          status: 'Aborted',
-          error: 'Publishing task aborted before submission',
-        }
+        paced?.forgo()
+        return abortedBeforeSubmission()
       }
 
       let registration: Awaited<
@@ -824,6 +854,7 @@ export const createTransactionManager = (
       try {
         registration = await activeAccountManager.registerTransaction()
       } catch (error) {
+        paced?.forgo()
         logger.error(
           error as Error,
           'Failed to register account for transaction submission',
@@ -839,12 +870,9 @@ export const createTransactionManager = (
         }
       }
 
-      if (pacer && pacedRound !== undefined) {
-        await pacer.release(pacedRound, signal)
-      }
-
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         const { account, nonce } = registration
+        paced?.use()
 
         let result: SubmissionResult | undefined
         try {
@@ -891,6 +919,10 @@ export const createTransactionManager = (
 
           // 2. Reroute within the same batch to another eligible wallet
           if (attempt < maxAttempts) {
+            if (paced) {
+              paced = await paced.renew(signal)
+              if (!paced) return abortedBeforeSubmission()
+            }
             try {
               const next = await activeAccountManager.registerTransaction()
               logger.warn(
@@ -903,6 +935,7 @@ export const createTransactionManager = (
               registration = next
               continue
             } catch (rerouteError) {
+              paced?.forgo()
               logger.error(
                 rerouteError as Error,
                 'Failed to register eligible account for rerouting transaction',

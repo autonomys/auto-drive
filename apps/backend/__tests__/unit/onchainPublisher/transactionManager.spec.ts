@@ -479,8 +479,8 @@ describe('createTransactionManager submission pacing', () => {
     await results
   })
 
-  it.each([1, 2])(
-    'submits K per head in nonce order when nonce registration is held up across %d head(s)',
+  it.each([1, 2, 9])(
+    'submits K per head in nonce order, holding no nonce back, when nonce registration is held up across %d head(s)',
     async (heldHeads) => {
       const { accountManager, submit, pushHead, sentNonces } = createManager(4)
       let resume!: () => void
@@ -491,9 +491,11 @@ describe('createTransactionManager submission pacing', () => {
         await held
         return register()
       })
-      const { controller, results } = submit(16)
+      const { controller, results } = submit(40)
       await settle()
       for (let i = 0; i < heldHeads; i++) await pushHead()
+      // The places of the four still registering are kept for them
+      expect(accountManager.registerTransaction).toHaveBeenCalledTimes(4)
 
       resume()
       await settle()
@@ -503,9 +505,8 @@ describe('createTransactionManager submission pacing', () => {
         expect(sentNonces()).toEqual(
           Array.from({ length: 4 * (round + 1) }, (_, nonce) => nonce),
         )
-        // Nothing new takes a nonce while registered submissions wait
         expect(accountManager.registerTransaction).toHaveBeenCalledTimes(
-          4 * (heldHeads + 1),
+          sentNonces().length,
         )
       }
 
@@ -513,6 +514,97 @@ describe('createTransactionManager submission pacing', () => {
       await results
     },
   )
+
+  it('counts a submission that finishes registering after a head against the new round', async () => {
+    const { accountManager, submit, pushHead, sentNonces } = createManager(1)
+    let resume!: () => void
+    const held = new Promise<void>((resolve) => (resume = resolve))
+    const register = accountManager.registerTransaction.getMockImplementation()!
+    accountManager.registerTransaction.mockImplementationOnce(async () => {
+      await held
+      return register()
+    })
+    const first = submit(1)
+    await settle()
+    await pushHead()
+    resume()
+    await settle()
+    expect(sentNonces()).toEqual([0])
+
+    const second = submit(1)
+    await settle()
+    expect(sentNonces()).toEqual([0])
+    await pushHead()
+    expect(sentNonces()).toEqual([0, 1])
+
+    first.controller.abort()
+    second.controller.abort()
+    await Promise.all([first.results, second.results])
+  })
+
+  it('gives a kept place back when registration fails after a head', async () => {
+    const { accountManager, submit, pushHead, sentNonces } = createManager(1)
+    let fail!: (error: Error) => void
+    accountManager.registerTransaction.mockImplementationOnce(
+      () => new Promise((_, reject) => (fail = reject)) as never,
+    )
+    const { controller, results } = submit(2)
+    await settle()
+    await pushHead()
+    expect(sentNonces()).toEqual([])
+
+    fail(new Error('Failed to read the on-chain nonce'))
+    await settle()
+    expect(sentNonces()).toEqual([0])
+
+    controller.abort()
+    await results
+  })
+
+  it('resends at once on another wallet when the node refuses a submission for fees in the same round', async () => {
+    const { accountManager, signAndSend, submit, pushHead, sentNonces } =
+      createManager(1)
+    signAndSend.mockRejectedValueOnce(
+      new Error('1010: Invalid Transaction: Inability to pay some fees'),
+    )
+    const { controller, results } = submit(2)
+    await settle()
+    expect(accountManager.markUnfunded).toHaveBeenCalledTimes(1)
+    expect(sentNonces()).toEqual([0, 1])
+
+    await pushHead()
+    expect(sentNonces()).toEqual([0, 1, 2])
+
+    controller.abort()
+    await results
+  })
+
+  it('waits for a place before taking a nonce to resend when a head arrives before the node refuses a submission for fees', async () => {
+    const { accountManager, signAndSend, submit, pushHead, sentNonces } =
+      createManager(1)
+    let refuse!: (error: Error) => void
+    signAndSend.mockImplementationOnce(
+      () => new Promise((_, reject) => (refuse = reject)) as never,
+    )
+    const { controller, results } = submit(3)
+    await settle()
+    await pushHead()
+    expect(sentNonces()).toEqual([0, 1])
+
+    refuse(new Error('1010: Invalid Transaction: Inability to pay some fees'))
+    await settle()
+    expect(accountManager.markUnfunded).toHaveBeenCalledTimes(1)
+    expect(sentNonces()).toEqual([0, 1])
+    expect(accountManager.registerTransaction).toHaveBeenCalledTimes(2)
+
+    await pushHead()
+    expect(sentNonces()).toEqual([0, 1, 2])
+    await pushHead()
+    expect(sentNonces()).toEqual([0, 1, 2, 3])
+
+    controller.abort()
+    await results
+  })
 
   it('follows new heads by polling when the subscription stops delivering', async () => {
     const { signAndSend, submit, advanceChainSilently } = createManager(4)
