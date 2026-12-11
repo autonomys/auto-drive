@@ -14,7 +14,11 @@ import { ApiKeyError } from '../errors/apikeys.js'
 import { OrganizationError } from '../errors/organizations.js'
 import { parseCreateApiKeyBody } from './apiKeyBody.js'
 import { DeletionRequestStatus, UserRole } from '@auto-drive/models'
-import { CustomJWTAuth } from '../services/authManager/providers/custom.js'
+import {
+  CUSTOM_JWT_PROVIDER,
+  CustomJWTAuth,
+  InvalidTokenError,
+} from '../services/authManager/providers/custom.js'
 import {
   WALLET_PROVIDER,
   Web3Auth,
@@ -51,42 +55,51 @@ userController.post('/@me/onboard', async (req: Request, res: Response) => {
 })
 
 userController.post('/@me/accessToken', async (req: Request, res: Response) => {
-  const user = await handleAuthIgnoreOnboarding(req, res)
-  if (!user) {
-    return
-  }
-  // Sessions are for signing in. API keys, a service user's included, are
-  // used as they are.
-  if (user.apiKeyId) {
-    res.status(403).json({ error: 'Not available to API keys' })
-    return
-  }
-  // A partner end user's session lasts an hour from a wallet signature.
-  // Exchanging the session's own token would extend it without one, even
-  // after the partner removed them.
-  if (
-    req.headers['x-auth-provider'] !== WALLET_PROVIDER &&
-    user.onboarded &&
-    (await OrganizationsUseCases.isPartnerEndUser(user))
-  ) {
-    res
-      .status(403)
-      .json({ error: 'Partner end users sign in with a wallet signature' })
-    return
-  }
+  try {
+    const user = await handleAuthIgnoreOnboarding(req, res)
+    if (!user) {
+      return
+    }
+    // Sessions are for signing in. API keys, a service user's included, are
+    // used as they are.
+    if (user.apiKeyId) {
+      res.status(403).json({ error: 'Not available to API keys' })
+      return
+    }
+    // A partner end user's session lasts an hour from a wallet signature.
+    // Exchanging the session's own token would extend it without one, even
+    // after the partner removed them.
+    if (
+      req.headers['x-auth-provider'] !== WALLET_PROVIDER &&
+      user.onboarded &&
+      (await OrganizationsUseCases.isPartnerEndUser(user))
+    ) {
+      res
+        .status(403)
+        .json({ error: 'Partner end users sign in with a wallet signature' })
+      return
+    }
+    if (req.headers['x-auth-provider'] === CUSTOM_JWT_PROVIDER) {
+      res.status(403).json({ error: 'Not available to session tokens' })
+      return
+    }
 
-  const { accessToken, refreshToken } =
-    await CustomJWTAuth.createSessionTokens(user)
+    const { accessToken, refreshToken } =
+      await CustomJWTAuth.createSessionTokens(user)
 
-  // Partner end users get none.
-  if (refreshToken) {
-    res.cookie('refreshToken', refreshToken, {
-      httpOnly: true,
-      secure: true,
-      sameSite: 'strict',
-    })
+    // Partner end users get none.
+    if (refreshToken) {
+      res.cookie('refreshToken', refreshToken, {
+        httpOnly: true,
+        secure: true,
+        sameSite: 'strict',
+      })
+    }
+    res.json({ accessToken })
+  } catch (error) {
+    logger.error(error)
+    res.status(500).json({ error: 'Failed to create session' })
   }
-  res.json({ accessToken })
 })
 
 userController.post('/web3/nonce', (_req: Request, res: Response) => {
@@ -113,6 +126,10 @@ userController.post(
 
       res.json({ accessToken })
     } catch (error) {
+      if (error instanceof InvalidTokenError) {
+        res.status(401).json({ error: 'Unauthorized' })
+        return
+      }
       logger.error(error)
       res.status(500).json({ error: 'Failed to refresh access token' })
       return
@@ -132,7 +149,17 @@ userController.delete(
       return
     }
 
-    await CustomJWTAuth.invalidateRefreshToken(token)
+    try {
+      await CustomJWTAuth.invalidateRefreshToken(token)
+    } catch (error) {
+      if (error instanceof InvalidTokenError) {
+        res.status(400).json({ error: 'Invalid token' })
+        return
+      }
+      logger.error(error)
+      res.status(500).json({ error: 'Failed to invalidate token' })
+      return
+    }
 
     res.sendStatus(200)
   },

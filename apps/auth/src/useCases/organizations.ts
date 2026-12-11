@@ -33,7 +33,7 @@ import {
 import { deriveUserPublicId } from './users.js'
 import { EnrollmentProof, verifyEnrollmentProof } from './enrollmentProof.js'
 import { ApiKeysUseCases } from './apikeys.js'
-import { withTransaction } from '../drivers/pg.js'
+import { getDatabase, withTransaction } from '../drivers/pg.js'
 import {
   EnrollmentProofError,
   OrganizationConflictError,
@@ -1008,6 +1008,21 @@ const listEndUsers = async ({
   return { endUsers: endUsers.map(toPartnerEndUser), totalCount }
 }
 
+// How many end users the organization has that are not removed: what the cap
+// counts.
+const countActiveEndUsers = async (organizationId: string): Promise<number> => {
+  const organization =
+    await organizationsRepository.getOrganizationById(organizationId)
+  if (!organization) {
+    throw new OrganizationNotFoundError('Organization not found')
+  }
+
+  return organizationMembersRepository.countActiveEndUsers(
+    organizationId,
+    await getDatabase(),
+  )
+}
+
 const getMembershipChanges = async (
   organizationId: string,
 ): Promise<OrganizationMembershipChange[]> => {
@@ -1045,6 +1060,7 @@ export const OrganizationsUseCases = {
   removeEndUser,
   setEndUserQuota,
   listEndUsers,
+  countActiveEndUsers,
   getMembershipChanges,
   listApiKeys,
   createApiKey,

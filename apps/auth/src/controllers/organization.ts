@@ -362,6 +362,25 @@ organizationController.get(
   },
 )
 
+organizationController.get(
+  '/:organizationId/end-users/count',
+  async (req: Request, res: Response) => {
+    if (!handleServiceAuth(req, res)) {
+      return
+    }
+
+    try {
+      res.json({
+        activeCount: await OrganizationsUseCases.countActiveEndUsers(
+          req.params.organizationId,
+        ),
+      })
+    } catch (error) {
+      handleError(error, res, 'Failed to count end users')
+    }
+  },
+)
+
 organizationController.delete(
   '/:organizationId/end-users/:address',
   async (req: Request, res: Response) => {
@@ -482,8 +501,6 @@ organizationController.post(
   },
 )
 
-// The origin is a query parameter: proxies in front of the backend decode
-// "%2F" in a path, which would split it.
 organizationController.delete(
   '/:organizationId/partner-origins',
   async (req: Request, res: Response) => {

@@ -27,6 +27,8 @@ aws lambda update-function-code \
 
 Lambda configuration (runtime, memory, env vars, IAM, API Gateway) is managed in Terraform. See `resources/terraform/auto-drive-production/auth.tf` in the `infra` repo.
 
+**CORS in production is set in Terraform, not in this repo.** The auth API Gateway answers CORS itself (`cors_configuration`) and ignores the CORS headers the Lambda sends, so `CORS_ALLOWED_ORIGINS` changes nothing there. To change which browser origins may call auth, edit `auth_cors_allowed_origins` in `auth.tf` (currently `*`) and apply Terraform. It is comma-separated and sets both the gateway and the Lambda's `CORS_ALLOWED_ORIGINS`. If it becomes a list, every browser origin that calls auth (the explorer and any partner web app) must be on it.
+
 > **Cutover note:** During the v1→v2 migration, the old `auto-drive-auth` Lambda continues to serve traffic. Once v2 is validated in production, update `AUTH_SERVICE_URL` in the backend and frontend configs to point to the new API Gateway URL (available as the `auth_api_gateway_url` Terraform output), then decommission the old Lambda and its us-east-1 API Gateway.
 
 ### Authentication Providers
@@ -59,7 +61,7 @@ The service supports multiple authentication providers:
 - Chain ID: partner origins accept 870 (mainnet) only. The `WEB3_AUTH_ALLOWED_ORIGINS` origins accept 870 and 490000 while explorer tabs opened before the explorer moved to 870 age out; a follow-up removes 490000 about a week after the explorer deploys
 - A partner origin accepts only the partner organization's end users, removed ones included, and an end user may sign in only for their own partner's origins: the explorer and every other origin refuse them. See [End users](#end-users)
 - Statement: a partner origin accepts exactly "Sign in to Auto Drive.". The `WEB3_AUTH_ALLOWED_ORIGINS` origins refuse the enrolment statement ("Enrol as a partner end user on Auto Drive.") and accept any other for now. So an enrolment proof is never exchanged for a session, and a sign-in message is never an enrolment proof
-- The signature is checked first. A sign-in refused after it verifies answers 401 with a `reason` as well as the `error`: `nonce_expired` (unknown, expired or already used; sign in again with a fresh nonce), `chain_not_allowed`, `origin_not_allowed` (an origin on neither list, or an end user at the explorer), `not_enrolled` (a partner origin, and the address isn't one of that partner's end users, whoever else's it may be), `account_closed` (one of that partner's end users who closed their account and hasn't been enrolled again) or `statement_not_allowed`. An expired message gets `nonce_expired` when its signature verifies as of its `issuedAt`. A signature that doesn't verify gets the 401 without a reason. A refused sign-in doesn't use up its nonce
+- The signature is checked first. A refused sign-in answers 401 with a `reason` as well as the `error`: `nonce_expired` (unknown, expired or already used; sign in again with a fresh nonce), `chain_not_allowed`, `origin_not_allowed` (an origin on neither list, or an end user at the explorer), `not_enrolled` (a partner origin, and the address isn't one of that partner's end users, whoever else's it may be), `account_closed` (one of that partner's end users who closed their account and hasn't been enrolled again) or `statement_not_allowed`. An expired message gets `nonce_expired` when its signature verifies as of its `issuedAt`. A signature that doesn't verify, a `domain` other than the `uri`'s host and an `address` other than the message's get the 401 without a reason. A refused sign-in doesn't use up its nonce
 - Uses wallet address as both user ID and username
 
 ### 5. **API Key Authentication**
@@ -83,7 +85,7 @@ Environment variables:
 - `AUTH_PORT`: Server port (default: 3000)
 - `LOG_LEVEL`: Logging level (default: info)
 - `DATABASE_URL`: PostgreSQL connection string
-- `CORS_ALLOWED_ORIGINS`: Comma-separated list of allowed origins
+- `CORS_ALLOWED_ORIGINS`: Comma-separated list of allowed origins, matched without trailing slashes and ignoring case. A single origin is always sent, and `*` anywhere in the list allows every origin; with several, a request's `Origin` is sent back when it is one of them. Behind API Gateway, as in production, the gateway's CORS settings apply instead: see [Infrastructure changes](#infrastructure-changes)
 - `JWT_SECRET`: Base64-encoded JWT secret
 - `JWT_SECRET_ALGORITHM`: JWT algorithm (default: RS256)
 - `API_SECRET`: Secret for admin API authentication
@@ -175,11 +177,11 @@ yarn workspace auth lambda:build
 
 #### `POST /users/@me/onboard`: Onboards a new user (marks as onboarded and creates organization)
 
-#### `POST /users/@me/accessToken`: Creates JWT session tokens for a signed-in user. Answers 403 for any API key, personal or organization
+#### `POST /users/@me/accessToken`: Creates JWT session tokens for a signed-in user. Answers 403 for any API key, personal or organization, and for a session token
 
-#### `POST /users/@me/refreshToken`: Refreshes access token using refresh token. Partner end users get none: 403 for one issued to them earlier
+#### `POST /users/@me/refreshToken`: Refreshes access token using refresh token. Answers 401 for a refresh token that is missing, expired, invalidated or not issued by this service. Partner end users get none: 403 for one issued to them earlier
 
-#### `DELETE /users/@me/invalidateToken`: Invalidates a refresh token
+#### `DELETE /users/@me/invalidateToken`: Invalidates a refresh token. Answers 400 for a token that has expired or was not issued by this service
 
 #### `GET /users/@me`: Gets current user information with organization: `organizationId`, the user's `organizationRole` and, for partner end users, `customerReference`, `uploadQuotaBytes` and `endUserRemovedAt` (all three null for everyone else). With an API key, also the key's `apiKeyId` and `apiKeyScopes` (null for full access)
 
@@ -233,7 +235,7 @@ The auth service owns them. What the partner gives for each one is kept on their
 
 End users sign in with their wallet (EIP-4361) for one of their partner's origins, by the same `POST /users/@me/accessToken` exchange as any wallet user, and only there. Sign-ins for a partner origin from anyone else are refused.
 
-Enrolling an address needs an enrolment proof from it, unless it is already an end user of the organization who hasn't closed their account: an EIP-4361 message signed by the address (`personal_sign`, off-chain, so the key needs no funds), with the statement "Enrol as a partner end user on Auto Drive.", one of the organization's partner origins as `uri` and its host as `domain`, chain ID 870 and a nonce from `POST /users/web3/nonce`. The signature is checked locally (`siwe` without a provider), so contract wallets (EIP-1271) aren't supported. The nonce is recorded in `users.wallet_nonces` in the enrolment's transaction, so it is used up only if the enrolment commits; a proof and each sign-in need their own nonce. The message and signature are recorded with the membership change.
+Enrolling an address needs an enrolment proof from it, unless it is already an end user of the organization who hasn't closed their account: an EIP-4361 message signed by the address (`personal_sign`, off-chain, so the key needs no funds), with the statement "Enrol as a partner end user on Auto Drive.", one of the organization's partner origins as `uri` and its host as `domain`, chain ID 870 and a nonce from `POST /users/web3/nonce`. It names the address and the organization, through its origin, but not the customer reference or quota. The signature is checked locally (`siwe` without a provider), so contract wallets (EIP-1271) aren't supported. The nonce is recorded in `users.wallet_nonces` in the enrolment's transaction, so it is used up only if the enrolment commits; a proof and each sign-in need their own nonce. The message and signature are recorded with the membership change.
 
 Partner origins are rows of `users.partner_origins` (`origin` the primary key, `organization_id`, `created_by`, `created_at`), so each origin belongs to one organization and adding one needs no redeploy. Auto Drive admins manage them through the backend. An origin is never removed while its organization has end users, removed ones included, because they sign in only through its origins. The origin is only an identifier in the signed message and never needs to resolve.
 
@@ -266,6 +268,8 @@ The membership history (`users.organization_membership_changes`) records each en
 - 400 for an invalid or repeated address (mixed case must be a valid checksum) or a repeated customer reference, 404 for an unknown organization, 409 for an archived one.
 
 #### `GET /organizations/:organizationId/end-users`: Lists the organization's end users a page at a time (`?limit=1..500&offset=0..`, 100 and 0 by default), removed ones included, ordered by first enrollment. Returns `{ endUsers: [{ address, publicId, customerReference, uploadQuotaBytes, createdAt, removedAt, closedAt }], totalCount }`, where `createdAt` is when the membership row was created and `totalCount` counts removed end users too. 404 for an unknown organization
+
+#### `GET /organizations/:organizationId/end-users/count`: Returns `{ activeCount }`, the number of the organization's end users that are not removed, which is what `maxEndUsers` caps. Closed accounts are removed too, so they don't count. 404 for an unknown organization
 
 #### `DELETE /organizations/:organizationId/end-users/:address`: Removes an end user (`{ actor, actorApiKeyId? }`) by setting `end_user_removed_at`. They stay in the organization and keep their files. Answers 204, also when they were already removed, which changes nothing. 400 for an invalid address, 404 if the address is not an end user of this organization
 
@@ -305,7 +309,7 @@ ALTER TABLE users.organization_membership_changes ADD COLUMN enrollment_signatur
 
 #### `POST /organizations/:organizationId/partner-origins`: Adds a partner origin (`{ origin, actor }`), stored lower case without a trailing slash. 400 unless it is an https origin (no path), 404 for an unknown organization, 409 if any organization has it already, if it is in `WEB3_AUTH_ALLOWED_ORIGINS` (a partner origin takes precedence, so it would lock out the explorer's wallet users) or if the organization is archived
 
-#### `DELETE /organizations/:organizationId/partner-origins?origin=`: Removes the partner origin given as `origin`, a query parameter because proxies decode `%2F` in a path. 400 without one, 404 if it is not an origin of this organization, 409 while the organization has end users, removed ones included
+#### `DELETE /organizations/:organizationId/partner-origins?origin=`: Removes the partner origin given in the `origin` query parameter. 400 without one, 404 if it is not an origin of this organization, 409 while the organization has end users, removed ones included
 
 ### API key scopes
 
