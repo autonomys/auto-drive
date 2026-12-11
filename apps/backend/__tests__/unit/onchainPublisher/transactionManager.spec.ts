@@ -318,6 +318,7 @@ describe('createTransactionManager submission pacing', () => {
             }
             return () => {}
           }),
+          getHeader: jest.fn(async () => header(headNumber)),
         },
       },
       once: jest.fn(),
@@ -329,9 +330,7 @@ describe('createTransactionManager submission pacing', () => {
         account: signer,
         nonce: nextNonce++,
       })),
-      releaseNonce: jest.fn<
-        (address: string, nonce: number, outcome: string) => Promise<void>
-      >(async () => {}),
+      releaseNonce: jest.fn(async () => {}),
       markUnfunded: jest.fn(async () => {}),
       resyncAccount: jest.fn(async () => {}),
       refreshBalances: jest.fn(async () => {}),
@@ -364,6 +363,14 @@ describe('createTransactionManager submission pacing', () => {
       await settle()
     }
 
+    // A new block the subscription does not report
+    const advanceChainSilently = () => {
+      headNumber++
+    }
+
+    const sentNonces = () =>
+      signAndSend.mock.calls.map(([, opts]) => (opts as { nonce: number }).nonce)
+
     // Settles every submitted transaction at once, freeing their slots together
     const failSubmitted = async () => {
       for (const cb of statusCallbacks.splice(0)) {
@@ -379,7 +386,16 @@ describe('createTransactionManager submission pacing', () => {
       await settle()
     }
 
-    return { api, accountManager, signAndSend, submit, pushHead, failSubmitted }
+    return {
+      api,
+      accountManager,
+      signAndSend,
+      submit,
+      pushHead,
+      advanceChainSilently,
+      sentNonces,
+      failSubmitted,
+    }
   }
 
   it.each([4, 3])(
@@ -464,7 +480,8 @@ describe('createTransactionManager submission pacing', () => {
   })
 
   it('submits only K for a head that arrives while nonce registration is held up', async () => {
-    const { accountManager, signAndSend, submit, pushHead } = createManager(4)
+    const { accountManager, signAndSend, submit, pushHead, sentNonces } =
+      createManager(4)
     let resume!: () => void
     const held = new Promise<void>((resolve) => (resume = resolve))
     const register = accountManager.registerTransaction.getMockImplementation()!
@@ -480,11 +497,43 @@ describe('createTransactionManager submission pacing', () => {
     await settle()
     expect(signAndSend).toHaveBeenCalledTimes(4)
 
+    // The four let through before the head registered first, so they hold the
+    // lowest nonces and go out next, ahead of the queue
     await pushHead()
+    expect(sentNonces().sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4, 5, 6, 7])
+
+    controller.abort()
+    await results
+  })
+
+  it('follows new heads by polling when the subscription stops delivering', async () => {
+    const { signAndSend, submit, advanceChainSilently } = createManager(4)
+    const { controller, results } = submit(12)
+    await settle()
+    expect(signAndSend).toHaveBeenCalledTimes(4)
+
+    advanceChainSilently()
+    await jest.advanceTimersByTimeAsync(config.chain.confirmationPollIntervalMs)
+    await settle()
     expect(signAndSend).toHaveBeenCalledTimes(8)
 
     controller.abort()
     await results
+  })
+
+  it('takes no nonce for transactions of an aborted task still waiting for a slot when K is 0', async () => {
+    config.params.maxConcurrentUploads = 2
+    const { accountManager, signAndSend, submit } = createManager(0)
+    const { controller, results } = submit(5)
+    await settle()
+    expect(signAndSend).toHaveBeenCalledTimes(2)
+
+    controller.abort()
+    await expect(results).resolves.toEqual(
+      Array(5).fill(expect.objectContaining({ status: 'Aborted' })),
+    )
+    expect(accountManager.registerTransaction).toHaveBeenCalledTimes(2)
+    expect(accountManager.resyncAccount).toHaveBeenCalledTimes(2)
   })
 
   it('submits all 40 at once and opens no head subscription when K is 0', async () => {
@@ -529,7 +578,7 @@ describe('createTransactionManager submission pacing', () => {
     await results
   })
 
-  it('lets transactions of an aborted task leave the queue without using up the allowance, releasing their nonces', async () => {
+  it('lets transactions of an aborted task leave the queue without using up the allowance or a nonce', async () => {
     const { accountManager, signAndSend, submit, pushHead } = createManager(1)
     const aborted = submit(3)
     await settle()
@@ -542,10 +591,8 @@ describe('createTransactionManager submission pacing', () => {
       Array(3).fill(expect.objectContaining({ status: 'Aborted' })),
     )
     expect(signAndSend).toHaveBeenCalledTimes(1)
-    expect(
-      accountManager.releaseNonce.mock.calls.map(([, , outcome]) => outcome),
-    ).toEqual(['unused', 'unused', 'unused'])
-    expect(accountManager.resyncAccount).toHaveBeenCalledTimes(3)
+    expect(accountManager.registerTransaction).toHaveBeenCalledTimes(1)
+    expect(accountManager.resyncAccount).toHaveBeenCalledTimes(1)
 
     await pushHead()
     expect(signAndSend).toHaveBeenCalledTimes(2)

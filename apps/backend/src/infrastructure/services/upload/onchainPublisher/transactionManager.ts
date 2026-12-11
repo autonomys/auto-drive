@@ -586,24 +586,37 @@ const percentile = (sorted: number[], p: number) =>
 const PACING_FALLBACK_MS = 30_000
 
 // Lets at most `perHead` submissions through per new head, or per
-// PACING_FALLBACK_MS without one so a silent head subscription cannot stop
-// publishing. The allowance is reset, not accumulated, so a burst after an
-// idle spell is spread out too.
+// PACING_FALLBACK_MS when no new head is seen. The allowance is reset, not
+// accumulated, so a burst after an idle spell is spread out too.
 const createSubmissionPacer = (perHead: number) => {
   let allowance = perHead
+  let round = 0
   let highestHead: number | undefined
   const waiters: Array<() => void> = []
   let fallbackTimer: ReturnType<typeof setTimeout> | undefined
 
   const refill = () => {
+    round++
     allowance = perHead
     while (allowance > 0 && waiters.length > 0) {
       allowance--
       waiters.shift()!()
     }
     clearTimeout(fallbackTimer)
-    fallbackTimer = setTimeout(refill, PACING_FALLBACK_MS)
+    fallbackTimer = setTimeout(onFallback, PACING_FALLBACK_MS)
     fallbackTimer.unref()
+  }
+
+  const onFallback = () => {
+    if (waiters.length > 0) {
+      logger.info(
+        'No new chain head for %ds; releasing %d of %d paced submissions',
+        PACING_FALLBACK_MS / 1000,
+        Math.min(perHead, waiters.length),
+        waiters.length,
+      )
+    }
+    refill()
   }
 
   // A head subscription first sends the block that is already current, which
@@ -614,30 +627,37 @@ const createSubmissionPacer = (perHead: number) => {
     if (isNewHead) refill()
   }
 
-  const acquire = (signal?: AbortSignal): Promise<void> => {
-    if (signal?.aborted) return Promise.resolve()
+  // Resolves with the round the submission was let through in
+  const acquire = (signal?: AbortSignal, ahead = false): Promise<number> => {
+    if (signal?.aborted) return Promise.resolve(round)
     if (allowance > 0) {
       allowance--
-      return Promise.resolve()
+      return Promise.resolve(round)
     }
     return new Promise((resolve) => {
       // An aborted task submits nothing, so it leaves the queue at once
       const onAbort = () => {
         const index = waiters.indexOf(admit)
         if (index !== -1) waiters.splice(index, 1)
-        resolve()
+        resolve(round)
       }
       const admit = () => {
         signal?.removeEventListener('abort', onAbort)
-        resolve()
+        resolve(round)
       }
-      waiters.push(admit)
+      if (ahead) waiters.unshift(admit)
+      else waiters.push(admit)
       signal?.addEventListener('abort', onAbort, { once: true })
     })
   }
 
+  // A submission let through in a round that has since ended takes a place in
+  // the current one instead, ahead of the queue
+  const renew = (admittedIn: number, signal?: AbortSignal) =>
+    admittedIn === round ? Promise.resolve(round) : acquire(signal, true)
+
   refill()
-  return { acquire, onHead }
+  return { acquire, renew, onHead, waiting: () => waiters.length }
 }
 
 export const createTransactionManager = (
@@ -680,7 +700,7 @@ export const createTransactionManager = (
     const seconds = (ms: number | undefined) =>
       ms === undefined ? '-' : (ms / 1000).toFixed(1)
     logger.info(
-      'Publisher capacity: %d tx settled (%d ok), %d aborted in %ds, slot hold p50=%ss p95=%ss | in-flight %d/%d, queued %d',
+      'Publisher capacity: %d tx settled (%d ok), %d aborted in %ds, slot hold p50=%ss p95=%ss | in-flight %d/%d%s, queued %d',
       sorted.length,
       ok,
       abortedCount,
@@ -689,6 +709,7 @@ export const createTransactionManager = (
       seconds(percentile(sorted, 95)),
       pLimitted.activeCount,
       config.params.maxConcurrentUploads,
+      pacer ? ` (${pacer.waiting()} paced)` : '',
       pLimitted.pendingCount,
     )
   }
@@ -716,17 +737,40 @@ export const createTransactionManager = (
           'Publisher pacing on: at most %d new submissions per block',
           maxSubmissionsPerBlock,
         )
-        api.rpc.chain
+        const throughputFloor = Math.ceil(
+          config.params.maxConcurrentUploads /
+            (config.chain.confirmationDepth + 1),
+        )
+        if (maxSubmissionsPerBlock < throughputFloor) {
+          logger.warn(
+            'PUBLISH_MAX_SUBMISSIONS_PER_BLOCK=%d is below %d (MAX_CONCURRENT_UPLOADS / (CHAIN_CONFIRMATION_DEPTH + 1), rounded up), so pacing limits publisher throughput',
+            maxSubmissionsPerBlock,
+            throughputFloor,
+          )
+        }
+
+        const headApi = api
+        headApi.rpc.chain
           .subscribeNewHeads((header) =>
             activePacer.onHead(header.number.toNumber()),
           )
           .catch((error) => {
             logger.warn(
               error as Error,
-              'Pacing head subscription failed to open; pacing every %dms instead',
-              PACING_FALLBACK_MS,
+              'Pacing head subscription failed to open; following heads by polling only',
             )
           })
+        // The subscription can stop delivering after a reconnect, as the
+        // confirmation watch also allows for
+        const headPoll = setInterval(() => {
+          headApi.rpc.chain
+            .getHeader()
+            .then((header) => activePacer.onHead(header.number.toNumber()))
+            .catch((error) =>
+              logger.debug(error as Error, 'Pacing head poll failed'),
+            )
+        }, config.chain.confirmationPollIntervalMs)
+        headPoll.unref()
       }
     })
 
@@ -743,6 +787,15 @@ export const createTransactionManager = (
     const executeTransaction = async (
       transaction: Transaction,
     ): Promise<TransactionResult> => {
+      const pacedRound = pacer ? await pacer.acquire(signal) : undefined
+      if (signal?.aborted) {
+        return {
+          success: false,
+          status: 'Aborted',
+          error: 'Publishing task aborted before submission',
+        }
+      }
+
       let registration: Awaited<
         ReturnType<typeof activeAccountManager.registerTransaction>
       >
@@ -764,9 +817,11 @@ export const createTransactionManager = (
         }
       }
 
-      // Not before registering: registration can wait behind nonce resyncs,
-      // and allowances from several heads would then be submitted together
-      if (pacer) await pacer.acquire(signal)
+      // Registration can wait behind nonce resyncs, so a new head may have
+      // arrived since this submission was let through
+      if (pacer && pacedRound !== undefined) {
+        await pacer.renew(pacedRound, signal)
+      }
 
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         const { account, nonce } = registration
