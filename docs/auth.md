@@ -61,7 +61,7 @@ The service supports multiple authentication providers:
 - Chain ID: partner origins accept 870 (mainnet) only. The `WEB3_AUTH_ALLOWED_ORIGINS` origins accept 870 and 490000 while explorer tabs opened before the explorer moved to 870 age out; a follow-up removes 490000 about a week after the explorer deploys
 - A partner origin accepts only the partner organization's end users, removed ones included, and an end user may sign in only for their own partner's origins: the explorer and every other origin refuse them. See [End users](#end-users)
 - Statement: a partner origin accepts exactly "Sign in to Auto Drive.". The `WEB3_AUTH_ALLOWED_ORIGINS` origins refuse the enrolment statement ("Enrol as a partner end user on Auto Drive.") and accept any other for now. So an enrolment proof is never exchanged for a session, and a sign-in message is never an enrolment proof
-- The signature is checked first. A sign-in refused after it verifies answers 401 with a `reason` as well as the `error`: `nonce_expired` (unknown, expired or already used; sign in again with a fresh nonce), `chain_not_allowed`, `origin_not_allowed` (an origin on neither list, or an end user at the explorer), `not_enrolled` (a partner origin, and the address isn't one of that partner's end users, whoever else's it may be), `account_closed` (one of that partner's end users who closed their account and hasn't been enrolled again) or `statement_not_allowed`. An expired message gets `nonce_expired` when its signature verifies as of its `issuedAt`. A signature that doesn't verify gets the 401 without a reason. A refused sign-in doesn't use up its nonce
+- The signature is checked first. A refused sign-in answers 401 with a `reason` as well as the `error`: `nonce_expired` (unknown, expired or already used; sign in again with a fresh nonce), `chain_not_allowed`, `origin_not_allowed` (an origin on neither list, or an end user at the explorer), `not_enrolled` (a partner origin, and the address isn't one of that partner's end users, whoever else's it may be), `account_closed` (one of that partner's end users who closed their account and hasn't been enrolled again) or `statement_not_allowed`. An expired message gets `nonce_expired` when its signature verifies as of its `issuedAt`. A signature that doesn't verify, a `domain` other than the `uri`'s host and an `address` other than the message's get the 401 without a reason. A refused sign-in doesn't use up its nonce
 - Uses wallet address as both user ID and username
 
 ### 5. **API Key Authentication**
@@ -177,11 +177,11 @@ yarn workspace auth lambda:build
 
 #### `POST /users/@me/onboard`: Onboards a new user (marks as onboarded and creates organization)
 
-#### `POST /users/@me/accessToken`: Creates JWT session tokens for a signed-in user. Answers 403 for any API key, personal or organization
+#### `POST /users/@me/accessToken`: Creates JWT session tokens for a signed-in user. Answers 403 for any API key, personal or organization, and for a session token
 
-#### `POST /users/@me/refreshToken`: Refreshes access token using refresh token. Partner end users get none: 403 for one issued to them earlier
+#### `POST /users/@me/refreshToken`: Refreshes access token using refresh token. Answers 401 for a refresh token that is missing, expired, invalidated or not issued by this service. Partner end users get none: 403 for one issued to them earlier
 
-#### `DELETE /users/@me/invalidateToken`: Invalidates a refresh token
+#### `DELETE /users/@me/invalidateToken`: Invalidates a refresh token. Answers 400 for a token that has expired or was not issued by this service
 
 #### `GET /users/@me`: Gets current user information with organization: `organizationId`, the user's `organizationRole` and, for partner end users, `customerReference`, `uploadQuotaBytes` and `endUserRemovedAt` (all three null for everyone else). With an API key, also the key's `apiKeyId` and `apiKeyScopes` (null for full access)
 
@@ -268,6 +268,8 @@ The membership history (`users.organization_membership_changes`) records each en
 - 400 for an invalid or repeated address (mixed case must be a valid checksum) or a repeated customer reference, 404 for an unknown organization, 409 for an archived one.
 
 #### `GET /organizations/:organizationId/end-users`: Lists the organization's end users a page at a time (`?limit=1..500&offset=0..`, 100 and 0 by default), removed ones included, ordered by first enrollment. Returns `{ endUsers: [{ address, publicId, customerReference, uploadQuotaBytes, createdAt, removedAt, closedAt }], totalCount }`, where `createdAt` is when the membership row was created and `totalCount` counts removed end users too. 404 for an unknown organization
+
+#### `GET /organizations/:organizationId/end-users/count`: Returns `{ activeCount }`, the number of the organization's end users that are not removed, which is what `maxEndUsers` caps. Closed accounts are removed too, so they don't count. 404 for an unknown organization
 
 #### `DELETE /organizations/:organizationId/end-users/:address`: Removes an end user (`{ actor, actorApiKeyId? }`) by setting `end_user_removed_at`. They stay in the organization and keep their files. Answers 204, also when they were already removed, which changes nothing. 400 for an invalid address, 404 if the address is not an end user of this organization
 

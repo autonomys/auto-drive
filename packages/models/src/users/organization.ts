@@ -190,6 +190,13 @@ export type OrganizationOverview = {
     // Days purchased credits last.
     creditExpiryDays: number;
   };
+  // End users that are not removed, null if they couldn't be counted, and the
+  // most the organisation may have.
+  activeEndUserCount: number | null;
+  maxEndUsers: number;
+  // Whether the caller may set the three settings below: its admins, signed
+  // in. API keys and Auto Drive admins can't.
+  canSetEndUserLimits: boolean;
   // The most any one of the organisation's end users may upload in total.
   maxEndUserQuotaBytes: string;
   // The quota of end users with none of their own; null to follow the maximum.
