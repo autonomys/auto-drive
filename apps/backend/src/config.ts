@@ -324,6 +324,15 @@ export const config = {
     completionClaimStaleMs: Number(
       env('UPLOAD_COMPLETION_CLAIM_STALE_MS', '3600000'),
     ), // 1 hour
+    // How long a completed upload's record answers GET /uploads/:uploadId and
+    // a repeated completion with its CID. A client resuming after a crash
+    // needs it for minutes, not forever.
+    completedRetentionMs: Number(
+      env('UPLOAD_COMPLETED_RETENTION_MS', String(7 * 24 * 60 * 60 * 1000)),
+    ), // 7 days
+    completedPruneIntervalMs: Number(
+      env('UPLOAD_COMPLETED_PRUNE_INTERVAL_MS', '3600000'),
+    ), // 1 hour
   },
   filesGateway: {
     url: env('FILES_GATEWAY_URL'),

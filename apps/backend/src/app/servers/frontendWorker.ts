@@ -100,6 +100,11 @@
   )
   deletionAnonymisationJob.start()
 
+  const { completedUploadsPruneJob } = await import(
+    '../../infrastructure/services/completedUploadsPruneJob.js'
+  )
+  completedUploadsPruneJob.start()
+
   const shutdown = async () => {
     logger.info('Shutting down frontend worker...')
     // Armed before the first step: Docker allows 10s between SIGTERM and
@@ -142,6 +147,10 @@
       '../../infrastructure/services/deletionAnonymisationJob.js'
     )
     deletionAnonymisationJob.stop()
+    const { completedUploadsPruneJob } = await import(
+      '../../infrastructure/services/completedUploadsPruneJob.js'
+    )
+    completedUploadsPruneJob.stop()
     // Send anything still inside the batching window before the channel closes,
     // so a deploy doesn't swallow the alerts it may itself have caused. Stop
     // consuming first, or failures keep arriving while the final send is awaited

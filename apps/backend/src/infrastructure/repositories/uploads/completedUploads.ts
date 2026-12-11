@@ -2,7 +2,8 @@ import { UploadType } from '@auto-drive/models'
 import { Executor, getDatabase } from '../../drivers/pg.js'
 
 // An upload that reached migrating, kept after its uploads.uploads row is
-// removed so its owner can still learn its CID.
+// removed so its owner can still learn its CID. Pruned after
+// config.uploads.completedRetentionMs by completedUploadsPruneJob.
 export type CompletedUpload = {
   upload_id: string
   type: UploadType
@@ -54,7 +55,31 @@ const getCompletedUpload = async (
   return result.rows.at(0) ?? null
 }
 
+/**
+ * Deletes up to `limit` records completed more than `olderThanMs` ago, oldest
+ * first, and returns how many it deleted.
+ */
+const deleteCompletedBefore = async (
+  olderThanMs: number,
+  limit: number,
+): Promise<number> => {
+  const db = await getDatabase()
+
+  const result = await db.query(
+    `DELETE FROM uploads.completed_uploads
+      WHERE upload_id IN (
+        SELECT upload_id FROM uploads.completed_uploads
+         WHERE completed_at < now() - ($1::bigint * INTERVAL '1 millisecond')
+         ORDER BY completed_at
+         LIMIT $2)`,
+    [olderThanMs, limit],
+  )
+
+  return result.rowCount ?? 0
+}
+
 export const completedUploadsRepository = {
   recordCompletion,
   getCompletedUpload,
+  deleteCompletedBefore,
 }

@@ -252,7 +252,7 @@ export const uploads = {
         responses: {
           '200': {
             description:
-              'Upload completed successfully. Completing an upload that is already completed returns the same CID.',
+              'Upload completed successfully. Completing an upload that is already completed returns the same CID, for 7 days after it completed.',
             content: {
               'application/json': {
                 schema: {
@@ -279,7 +279,7 @@ export const uploads = {
       get: {
         summary: 'Uploads - Get the progress of an upload',
         description:
-          'Use this to resume an interrupted upload. Keep the upload id, send only the parts missing from receivedChunks with the same part size as before, then complete the upload. A resumed upload must send the same bytes as the first attempt: an encrypted upload can only be resumed from the same ciphertext, because encrypting again produces different bytes. For a folder upload, create each file again with the same relativeId, name, MIME type and upload options (the same file upload is returned) and resume it.',
+          'Use this to resume an interrupted upload. Keep the upload id, send only the parts missing from receivedChunks with the same part size as before, then complete the upload. A resumed upload must send the same bytes as the first attempt: an encrypted upload can only be resumed from the same ciphertext, because encrypting again produces different bytes. For a folder upload, create each file again with the same relativeId, name, MIME type and upload options (the same file upload is returned) and resume it. A completed upload is answered for 7 days after it completed, and is not found after that.',
         tags: ['Auto Drive API'],
         servers: autoDriveServers,
         parameters: [
@@ -322,7 +322,7 @@ export const uploads = {
             type: 'string',
             enum: ['pending', 'completing', 'migrating', 'failed', 'completed'],
             description:
-              'pending: accepting parts or files. completing: completion is running. migrating: completed and the CID is known; the upload is being moved into storage. completed: finished. failed: completed, but moving it into storage failed; it is not retried. Only a pending upload accepts parts or files.',
+              'pending: accepting parts or files. completing: completion is running. migrating: completed and the CID is known; the upload is being moved into storage. completed: finished (answered for 7 days). failed: completed, but moving it into storage failed; it is not retried. Only a pending upload accepts parts or files.',
           },
           name: { type: 'string' },
           createdAt: { type: 'string', format: 'date-time' },

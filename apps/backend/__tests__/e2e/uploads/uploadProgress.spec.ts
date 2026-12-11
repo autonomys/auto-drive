@@ -28,6 +28,7 @@ import {
 } from '../../../src/errors/index.js'
 import { v4 } from 'uuid'
 import { getDatabase } from '../../../src/infrastructure/drivers/pg.js'
+import { completedUploadsPruneJob } from '../../../src/infrastructure/services/completedUploadsPruneJob.js'
 
 // What GET /uploads/:uploadId reads, so an interrupted client can resume
 // (#999): the parts the server holds, the files of a folder upload, and the
@@ -221,6 +222,37 @@ describe('Upload progress', () => {
     ])
     const unrecorded = await UploadsUseCases.getUploadProgress(user, upload.id)
     expect(unrecorded.cid).toBe(cid)
+  })
+
+  it('forgets completed uploads after the retention period', async () => {
+    const db = await getDatabase()
+    const record = async (completedAgoMs: number) => {
+      const id = v4()
+      await db.query(
+        `INSERT INTO uploads.completed_uploads
+           (upload_id, type, name, oauth_provider, oauth_user_id, cid,
+            created_at, completed_at)
+         VALUES ($1, 'file', 'old.bin', $2, $3, 'cid', now(),
+                 now() - ($4::bigint * INTERVAL '1 millisecond'))`,
+        [id, user.oauthProvider, user.oauthUserId, completedAgoMs],
+      )
+      return id
+    }
+    const day = 24 * 60 * 60 * 1000
+    const expired = await record(8 * day)
+    const kept = await record(6 * day)
+
+    expect(await completedUploadsPruneJob._runPrune()).toBeGreaterThanOrEqual(1)
+
+    await expect(
+      UploadsUseCases.getUploadProgress(user, expired),
+    ).rejects.toThrow(ObjectNotFoundError)
+    await expect(
+      UploadsUseCases.completeUpload(user, expired, { answerCompleted: true }),
+    ).rejects.toThrow(ObjectNotFoundError)
+    expect((await UploadsUseCases.getUploadProgress(user, kept)).status).toBe(
+      'completed',
+    )
   })
 
   it('still answers 403 for a part sent to a pending upload owned by another user', async () => {

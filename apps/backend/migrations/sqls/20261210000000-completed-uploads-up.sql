@@ -2,7 +2,8 @@
 -- uploads.uploads row, parts and blockstore entries are removed when its nodes
 -- are migrated, so GET /uploads/:uploadId and a repeated completion answer from
 -- here with the upload's CID. Written when the upload moves to migrating, in the
--- same transaction. Rows are removed with the user's account.
+-- same transaction. Rows are pruned after a retention period
+-- (UPLOAD_COMPLETED_RETENTION_MS, 7 days) and removed with the user's account.
 CREATE TABLE IF NOT EXISTS uploads.completed_uploads (
   upload_id text PRIMARY KEY,
   "type" text NOT NULL,
@@ -13,6 +14,10 @@ CREATE TABLE IF NOT EXISTS uploads.completed_uploads (
   created_at timestamptz NOT NULL,
   completed_at timestamptz NOT NULL DEFAULT now()
 );
+
+-- For the prune, which deletes the oldest records first.
+CREATE INDEX IF NOT EXISTS completed_uploads_completed_at_idx
+  ON uploads.completed_uploads (completed_at);
 
 -- A file in a folder upload is looked up by its relative ID on every create.
 -- uploads.uploads holds only uploads that aren't migrated yet, so the build is
