@@ -592,15 +592,21 @@ const createSubmissionPacer = (perHead: number) => {
   let allowance = perHead
   let round = 0
   let highestHead: number | undefined
-  const waiters: Array<() => void> = []
+  // Registered submissions waiting to be sent, in registration order, so they
+  // are let through before any submission that has not registered yet
+  const registered: Array<() => void> = []
+  const unregistered: Array<() => void> = []
+  const waiting = () => registered.length + unregistered.length
   let fallbackTimer: ReturnType<typeof setTimeout> | undefined
 
   const refill = () => {
     round++
     allowance = perHead
-    while (allowance > 0 && waiters.length > 0) {
-      allowance--
-      waiters.shift()!()
+    for (const queue of [registered, unregistered]) {
+      while (allowance > 0 && queue.length > 0) {
+        allowance--
+        queue.shift()!()
+      }
     }
     clearTimeout(fallbackTimer)
     fallbackTimer = setTimeout(onFallback, PACING_FALLBACK_MS)
@@ -608,12 +614,12 @@ const createSubmissionPacer = (perHead: number) => {
   }
 
   const onFallback = () => {
-    if (waiters.length > 0) {
+    if (waiting() > 0) {
       logger.info(
         'No new chain head for %ds; releasing %d of %d paced submissions',
         PACING_FALLBACK_MS / 1000,
-        Math.min(perHead, waiters.length),
-        waiters.length,
+        Math.min(perHead, waiting()),
+        waiting(),
       )
     }
     refill()
@@ -627,37 +633,53 @@ const createSubmissionPacer = (perHead: number) => {
     if (isNewHead) refill()
   }
 
-  // Resolves with the round the submission was let through in
-  const acquire = (signal?: AbortSignal, ahead = false): Promise<number> => {
-    if (signal?.aborted) return Promise.resolve(round)
-    if (allowance > 0) {
-      allowance--
-      return Promise.resolve(round)
-    }
-    return new Promise((resolve) => {
+  const wait = (queue: Array<() => void>, signal?: AbortSignal) =>
+    new Promise<number>((resolve) => {
       // An aborted task submits nothing, so it leaves the queue at once
       const onAbort = () => {
-        const index = waiters.indexOf(admit)
-        if (index !== -1) waiters.splice(index, 1)
+        const index = queue.indexOf(admit)
+        if (index !== -1) queue.splice(index, 1)
         resolve(round)
       }
       const admit = () => {
         signal?.removeEventListener('abort', onAbort)
         resolve(round)
       }
-      if (ahead) waiters.unshift(admit)
-      else waiters.push(admit)
+      queue.push(admit)
       signal?.addEventListener('abort', onAbort, { once: true })
     })
+
+  // Before registering. Resolves with the round the submission was let
+  // through in.
+  const acquire = (signal?: AbortSignal): Promise<number> => {
+    if (signal?.aborted) return Promise.resolve(round)
+    if (allowance > 0) {
+      allowance--
+      return Promise.resolve(round)
+    }
+    return wait(unregistered, signal)
   }
 
-  // A submission let through in a round that has since ended takes a place in
-  // the current one instead, ahead of the queue
-  const renew = (admittedIn: number, signal?: AbortSignal) =>
-    admittedIn === round ? Promise.resolve(round) : acquire(signal, true)
+  // After registering, which can wait behind nonce resyncs past the end of a
+  // round. Submissions are sent in the order they registered, so nonces reach
+  // the node in order: one whose round is still current gives its place to
+  // the oldest registered one waiting and lines up behind it.
+  const release = (admittedIn: number, signal?: AbortSignal) => {
+    if (signal?.aborted) return Promise.resolve(round)
+    if (registered.length === 0) {
+      if (admittedIn === round) return Promise.resolve(round)
+      if (allowance > 0) {
+        allowance--
+        return Promise.resolve(round)
+      }
+    } else if (admittedIn === round) {
+      registered.shift()!()
+    }
+    return wait(registered, signal)
+  }
 
   refill()
-  return { acquire, renew, onHead, waiting: () => waiters.length }
+  return { acquire, release, onHead, waiting }
 }
 
 export const createTransactionManager = (
@@ -817,10 +839,8 @@ export const createTransactionManager = (
         }
       }
 
-      // Registration can wait behind nonce resyncs, so a new head may have
-      // arrived since this submission was let through
       if (pacer && pacedRound !== undefined) {
-        await pacer.renew(pacedRound, signal)
+        await pacer.release(pacedRound, signal)
       }
 
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {

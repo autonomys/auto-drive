@@ -479,32 +479,40 @@ describe('createTransactionManager submission pacing', () => {
     await results
   })
 
-  it('submits only K for a head that arrives while nonce registration is held up', async () => {
-    const { accountManager, signAndSend, submit, pushHead, sentNonces } =
-      createManager(4)
-    let resume!: () => void
-    const held = new Promise<void>((resolve) => (resume = resolve))
-    const register = accountManager.registerTransaction.getMockImplementation()!
-    accountManager.registerTransaction.mockImplementation(async () => {
-      await held
-      return register()
-    })
-    const { controller, results } = submit(12)
-    await settle()
-    await pushHead()
+  it.each([1, 2])(
+    'submits K per head in nonce order when nonce registration is held up across %d head(s)',
+    async (heldHeads) => {
+      const { accountManager, submit, pushHead, sentNonces } = createManager(4)
+      let resume!: () => void
+      const held = new Promise<void>((resolve) => (resume = resolve))
+      const register =
+        accountManager.registerTransaction.getMockImplementation()!
+      accountManager.registerTransaction.mockImplementation(async () => {
+        await held
+        return register()
+      })
+      const { controller, results } = submit(16)
+      await settle()
+      for (let i = 0; i < heldHeads; i++) await pushHead()
 
-    resume()
-    await settle()
-    expect(signAndSend).toHaveBeenCalledTimes(4)
+      resume()
+      await settle()
+      expect(sentNonces()).toEqual([0, 1, 2, 3])
+      for (let round = 1; round <= heldHeads; round++) {
+        await pushHead()
+        expect(sentNonces()).toEqual(
+          Array.from({ length: 4 * (round + 1) }, (_, nonce) => nonce),
+        )
+        // Nothing new takes a nonce while registered submissions wait
+        expect(accountManager.registerTransaction).toHaveBeenCalledTimes(
+          4 * (heldHeads + 1),
+        )
+      }
 
-    // The four let through before the head registered first, so they hold the
-    // lowest nonces and go out next, ahead of the queue
-    await pushHead()
-    expect(sentNonces().sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4, 5, 6, 7])
-
-    controller.abort()
-    await results
-  })
+      controller.abort()
+      await results
+    },
+  )
 
   it('follows new heads by polling when the subscription stops delivering', async () => {
     const { signAndSend, submit, advanceChainSilently } = createManager(4)
