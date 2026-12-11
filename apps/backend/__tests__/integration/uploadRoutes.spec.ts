@@ -409,10 +409,11 @@ describe('Upload routes answer client errors with their own status', () => {
         },
       })
 
-      for (const headers of [{}, referenced('cust-folder')]) {
+      // A relativeId names one file, so each case creates its own.
+      for (const [i, headers] of [{}, referenced('cust-folder')].entries()) {
         const file = await postJson(
           `/uploads/folder/${folderId}/file`,
-          fileInFolder,
+          { ...fileInFolder, relativeId: `file-${i}` },
           headers,
         )
         expect(file.status).toBe(200)

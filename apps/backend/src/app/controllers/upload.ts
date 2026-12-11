@@ -360,7 +360,9 @@ uploadController.post(
     const { uploadId } = req.params
 
     const completeResult = await handleInternalError(
-      UploadsUseCases.completeUpload(user, uploadId),
+      UploadsUseCases.completeUpload(user, uploadId, {
+        answerCompleted: true,
+      }),
       'Failed to complete upload',
     )
 
@@ -372,6 +374,32 @@ uploadController.post(
     res.status(200).json({
       cid: completeResult.value,
     })
+  }),
+)
+
+// What the server holds of an upload, so an interrupted client can resume it:
+// the parts it has received, or its CID once it is complete (#999). Removed end
+// users keep it, as it reads only their own upload. Unknown and other people's
+// uploads are both 404.
+uploadController.get(
+  '/:uploadId',
+  allowPartnerEndUsers({ removed: true }),
+  asyncSafeHandler(async (req: Request, res: Response) => {
+    const user = await handleAuth(req, res)
+    if (!user) {
+      return
+    }
+
+    const progressResult = await handleInternalError(
+      UploadsUseCases.getUploadProgress(user, req.params.uploadId),
+      'Failed to get upload',
+    )
+    if (progressResult.isErr()) {
+      handleError(progressResult.error, res)
+      return
+    }
+
+    res.status(200).json(progressResult.value)
   }),
 )
 

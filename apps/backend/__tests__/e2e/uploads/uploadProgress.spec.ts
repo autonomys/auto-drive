@@ -1,0 +1,286 @@
+import { dbMigration } from '../../utils/dbMigrate.js'
+import {
+  createMockUser,
+  mockRabbitPublish,
+  unmockMethods,
+} from '../../utils/mocks.js'
+import { UploadsUseCases } from '../../../src/core/uploads/uploads.js'
+import {
+  FolderTreeFolder,
+  UploadStatus,
+  UploadType,
+  UserWithOrganization,
+} from '@auto-drive/models'
+import { MemoryBlockstore } from 'blockstore-core'
+import {
+  cidToString,
+  DEFAULT_MAX_CHUNK_SIZE,
+  processFileToIPLDFormat,
+} from '@autonomys/auto-dag-data'
+import { uploadsRepository } from '../../../src/infrastructure/repositories/uploads/uploads.js'
+import {
+  BadRequestError,
+  ConflictError,
+  ForbiddenError,
+  ObjectNotFoundError,
+} from '../../../src/errors/index.js'
+import { v4 } from 'uuid'
+
+// What GET /uploads/:uploadId reads, so an interrupted client can resume
+// (#999): the parts the server holds, the files of a folder upload, and the
+// CID once the upload completes, also after migration removes its row.
+describe('Upload progress', () => {
+  const user: UserWithOrganization = createMockUser()
+  const someoneElse: UserWithOrganization = createMockUser()
+
+  beforeAll(async () => {
+    await dbMigration.up()
+  })
+
+  afterAll(async () => {
+    await dbMigration.down()
+  })
+
+  beforeEach(() => {
+    mockRabbitPublish()
+  })
+
+  afterEach(() => {
+    unmockMethods()
+  })
+
+  // Three parts of different sizes, the last one short, so a byte count that
+  // misses one shows.
+  const PART_SIZE = DEFAULT_MAX_CHUNK_SIZE
+  const content = Buffer.from(
+    Array.from({ length: PART_SIZE * 2 + 1000 }, (_, i) => (i * 7) % 251),
+  )
+  const part = (index: number) =>
+    content.subarray(index * PART_SIZE, (index + 1) * PART_SIZE)
+  const filename = 'resumed.bin'
+
+  describe('a file upload, resumed', () => {
+    let uploadId: string
+    let cid: string
+
+    it('starts with nothing received', async () => {
+      const before = Date.now()
+      const upload = await UploadsUseCases.createFileUpload(
+        user,
+        filename,
+        null,
+        null,
+      )
+      uploadId = upload.id
+
+      const progress = await UploadsUseCases.getUploadProgress(user, uploadId)
+      expect(progress).toEqual({
+        id: uploadId,
+        type: UploadType.FILE,
+        status: UploadStatus.PENDING,
+        name: filename,
+        createdAt: expect.any(Date),
+        cid: null,
+        receivedChunks: [],
+        uploadedBytes: 0,
+      })
+      // created_at is stored without a time zone; it must still read back as
+      // the moment the upload was created.
+      expect(Math.abs(progress.createdAt.getTime() - before)).toBeLessThan(
+        60_000,
+      )
+    })
+
+    it('lists the parts received, out of order and sent twice', async () => {
+      await UploadsUseCases.uploadChunk(user, uploadId, 2, part(2))
+      await UploadsUseCases.uploadChunk(user, uploadId, 0, part(0))
+      await UploadsUseCases.uploadChunk(user, uploadId, 0, part(0))
+
+      const progress = await UploadsUseCases.getUploadProgress(user, uploadId)
+      expect(progress.receivedChunks).toEqual([0, 2])
+      expect(progress.uploadedBytes).toBe(part(0).length + part(2).length)
+    })
+
+    it('is 404 to anyone but the owner of the upload', async () => {
+      await expect(
+        UploadsUseCases.getUploadProgress(someoneElse, uploadId),
+      ).rejects.toThrow(ObjectNotFoundError)
+    })
+
+    it('gives the CID of an uninterrupted upload once the missing part is sent', async () => {
+      await UploadsUseCases.uploadChunk(user, uploadId, 1, part(1))
+      expect(
+        (await UploadsUseCases.getUploadProgress(user, uploadId))
+          .receivedChunks,
+      ).toEqual([0, 1, 2])
+
+      cid = await UploadsUseCases.completeUpload(user, uploadId)
+
+      const expected = await processFileToIPLDFormat(
+        new MemoryBlockstore(),
+        [content],
+        BigInt(content.length),
+        filename,
+      )
+      expect(cid).toBe(cidToString(expected))
+    })
+
+    it('gives the CID while the upload is migrating', async () => {
+      const progress = await UploadsUseCases.getUploadProgress(user, uploadId)
+      expect(progress.status).toBe(UploadStatus.MIGRATING)
+      expect(progress.cid).toBe(cid)
+    })
+
+    it('answers completed with the CID once migration removed the upload', async () => {
+      await UploadsUseCases.processMigration(uploadId)
+      expect(await uploadsRepository.getUploadEntryById(uploadId)).toBeNull()
+
+      const progress = await UploadsUseCases.getUploadProgress(user, uploadId)
+      expect(progress).toEqual({
+        id: uploadId,
+        type: UploadType.FILE,
+        status: 'completed',
+        name: filename,
+        createdAt: expect.any(Date),
+        cid,
+      })
+      await expect(
+        UploadsUseCases.getUploadProgress(someoneElse, uploadId),
+      ).rejects.toThrow(ObjectNotFoundError)
+    })
+
+    it('answers a repeated completion with the CID, over REST only', async () => {
+      await expect(
+        UploadsUseCases.completeUpload(user, uploadId, {
+          answerCompleted: true,
+        }),
+      ).resolves.toBe(cid)
+      await expect(
+        UploadsUseCases.completeUpload(user, uploadId),
+      ).rejects.toThrow(ObjectNotFoundError)
+      await expect(
+        UploadsUseCases.completeUpload(someoneElse, uploadId, {
+          answerCompleted: true,
+        }),
+      ).rejects.toThrow(ObjectNotFoundError)
+    })
+
+    it('refuses a part sent after completion', async () => {
+      await expect(
+        UploadsUseCases.uploadChunk(user, uploadId, 3, part(1)),
+      ).rejects.toThrow(BadRequestError)
+      await expect(
+        UploadsUseCases.uploadChunk(someoneElse, uploadId, 3, part(1)),
+      ).rejects.toThrow(ObjectNotFoundError)
+    })
+  })
+
+  it('answers 404 for an unknown upload on every upload route', async () => {
+    const unknown = v4()
+    await expect(
+      UploadsUseCases.getUploadProgress(user, unknown),
+    ).rejects.toThrow(ObjectNotFoundError)
+    await expect(
+      UploadsUseCases.uploadChunk(user, unknown, 0, part(0)),
+    ).rejects.toThrow(ObjectNotFoundError)
+    await expect(
+      UploadsUseCases.completeUpload(user, unknown, { answerCompleted: true }),
+    ).rejects.toThrow(ObjectNotFoundError)
+    await expect(
+      UploadsUseCases.createFileInFolder(user, unknown, 'a', 'a.txt', null),
+    ).rejects.toThrow(ObjectNotFoundError)
+  })
+
+  it('still answers 403 for a part sent to a pending upload owned by another user', async () => {
+    const upload = await UploadsUseCases.createFileUpload(
+      user,
+      'mine.bin',
+      null,
+      null,
+    )
+    await expect(
+      UploadsUseCases.uploadChunk(someoneElse, upload.id, 0, part(0)),
+    ).rejects.toThrow(ForbiddenError)
+  })
+
+  describe('a folder upload, resumed', () => {
+    const fileTree: FolderTreeFolder = {
+      name: 'folder',
+      type: 'folder',
+      id: 'folder',
+      children: [
+        { type: 'file', name: 'a.txt', id: 'a' },
+        { type: 'file', name: 'b.txt', id: 'b' },
+      ],
+    }
+    let folderId: string
+    let fileA: string
+
+    it('gives the same file for a relative ID created twice', async () => {
+      folderId = (
+        await UploadsUseCases.createFolderUpload(user, 'folder', fileTree, null)
+      ).id
+
+      const [first, second] = await Promise.all([
+        UploadsUseCases.createFileInFolder(user, folderId, 'a', 'a.txt', null),
+        UploadsUseCases.createFileInFolder(user, folderId, 'a', 'a.txt', null),
+      ])
+      const third = await UploadsUseCases.createFileInFolder(
+        user,
+        folderId,
+        'a',
+        'a.txt',
+        null,
+      )
+      expect(second.id).toBe(first.id)
+      expect(third.id).toBe(first.id)
+      fileA = first.id
+    })
+
+    it('refuses the same relative ID under another name', async () => {
+      await expect(
+        UploadsUseCases.createFileInFolder(user, folderId, 'a', 'other', null),
+      ).rejects.toThrow(ConflictError)
+    })
+
+    it('lists the files of the folder upload', async () => {
+      const progress = await UploadsUseCases.getUploadProgress(user, folderId)
+      expect(progress).toMatchObject({
+        id: folderId,
+        type: UploadType.FOLDER,
+        status: UploadStatus.PENDING,
+        cid: null,
+        children: [
+          { relativeId: 'a', id: fileA, status: UploadStatus.PENDING },
+        ],
+      })
+      expect(progress.receivedChunks).toBeUndefined()
+    })
+
+    it('completes after a file was created twice', async () => {
+      await UploadsUseCases.uploadChunk(user, fileA, 0, Buffer.from('a'))
+      await UploadsUseCases.completeUpload(user, fileA)
+      const fileB = await UploadsUseCases.createFileInFolder(
+        user,
+        folderId,
+        'b',
+        'b.txt',
+        null,
+      )
+      await UploadsUseCases.uploadChunk(user, fileB.id, 0, Buffer.from('b'))
+      await UploadsUseCases.completeUpload(user, fileB.id)
+
+      const folderCid = await UploadsUseCases.completeUpload(user, folderId)
+
+      const progress = await UploadsUseCases.getUploadProgress(user, folderId)
+      expect(progress.status).toBe(UploadStatus.MIGRATING)
+      expect(progress.cid).toBe(folderCid)
+    })
+
+    it('refuses new files once the folder upload is complete', async () => {
+      await expect(
+        UploadsUseCases.createFileInFolder(user, folderId, 'c', 'c.txt', null),
+      ).rejects.toThrow(BadRequestError)
+    })
+  })
+})

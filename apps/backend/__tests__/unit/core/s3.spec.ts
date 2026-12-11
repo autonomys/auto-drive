@@ -738,9 +738,48 @@ describe('S3UseCases', () => {
       expect(result.isOk()).toBe(true)
       expect(result._unsafeUnwrap().ETag).toMatch(MD5_ETAG_RE)
     })
+
+    // The route maps a not-found error to NoSuchUpload, so S3 clients see the
+    // standard code for an unknown or already-completed upload.
+    it('returns a not-found error for an unknown upload', async () => {
+      jest
+        .spyOn(UploadsUseCases, 'uploadChunk')
+        .mockRejectedValue(
+          new ObjectNotFoundError('Upload upload123 not found'),
+        )
+
+      const result = await S3UseCases.uploadPart(mockUser, {
+        Bucket: 'bucket',
+        Key: 'file.txt',
+        PartNumber: 1,
+        UploadId: 'upload123',
+        Body: Buffer.from('data'),
+      } as any)
+
+      expect(result._unsafeUnwrapErr()).toBeInstanceOf(ObjectNotFoundError)
+    })
   })
 
   describe('completeMultipartUpload', () => {
+    it('returns a not-found error for an unknown upload', async () => {
+      jest
+        .spyOn(UploadsUseCases, 'completeUpload')
+        .mockRejectedValue(
+          new ObjectNotFoundError('Upload upload123 not found'),
+        )
+      const mappingSpy = jest.spyOn(s3ObjectMappingsRepository, 'createMapping')
+
+      const result = await S3UseCases.completeMultipartUpload(mockUser, {
+        Bucket: 'my-bucket',
+        Key: 'file.txt',
+        UploadId: 'upload123',
+        Parts: [{ PartNumber: 1, ETag: '"aabbccdd11223344aabbccdd11223344"' }],
+      } as any)
+
+      expect(result._unsafeUnwrapErr()).toBeInstanceOf(ObjectNotFoundError)
+      expect(mappingSpy).not.toHaveBeenCalled()
+    })
+
     it('completes the upload, persists the composite ETag + stashed mtime/metadata under the caller', async () => {
       const completeSpy = jest
         .spyOn(UploadsUseCases, 'completeUpload')
