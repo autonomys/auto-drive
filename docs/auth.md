@@ -179,9 +179,9 @@ yarn workspace auth lambda:build
 
 #### `POST /users/@me/accessToken`: Creates JWT session tokens for a signed-in user. Answers 403 for any API key, personal or organization, and for a session token
 
-#### `POST /users/@me/refreshToken`: Refreshes access token using refresh token. Partner end users get none: 403 for one issued to them earlier
+#### `POST /users/@me/refreshToken`: Refreshes access token using refresh token. Answers 401 for a refresh token that is missing, expired, invalidated or not issued by this service. Partner end users get none: 403 for one issued to them earlier
 
-#### `DELETE /users/@me/invalidateToken`: Invalidates a refresh token
+#### `DELETE /users/@me/invalidateToken`: Invalidates a refresh token. Answers 400 for a token that has expired or was not issued by this service
 
 #### `GET /users/@me`: Gets current user information with organization: `organizationId`, the user's `organizationRole` and, for partner end users, `customerReference`, `uploadQuotaBytes` and `endUserRemovedAt` (all three null for everyone else). With an API key, also the key's `apiKeyId` and `apiKeyScopes` (null for full access)
 

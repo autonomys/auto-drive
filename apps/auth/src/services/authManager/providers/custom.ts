@@ -17,8 +17,30 @@ import {
 } from '../../../useCases/index.js'
 import { config } from '../../../config.js'
 
+export const CUSTOM_JWT_PROVIDER = 'custom-jwt'
+
 const JWT_SECRET = Buffer.from(config.jwtSecret, 'base64').toString('utf-8')
 const JWT_SECRET_ALGORITHM = config.jwtSecretAlgorithm as jwt.Algorithm
+
+// A token refused for what it is (not issued here, expired, revoked), as
+// opposed to a failure while checking it.
+export class InvalidTokenError extends Error {}
+
+const verifyToken = (token: string, message: string): jwt.JwtPayload => {
+  let decoded: string | jwt.JwtPayload
+  try {
+    decoded = jwt.verify(token, JWT_SECRET, {
+      algorithms: [JWT_SECRET_ALGORITHM],
+    })
+  } catch {
+    // jwt.verify does no I/O, so whatever it throws is about the token.
+    throw new InvalidTokenError(message)
+  }
+  if (typeof decoded === 'string') {
+    throw new InvalidTokenError(message)
+  }
+  return decoded
+}
 
 // Applies to access and refresh tokens alike.
 const isIssuedBeforeCutoff = ({ iat }: jwt.JwtPayload) =>
@@ -29,19 +51,14 @@ const isIssuedBeforeCutoff = ({ iat }: jwt.JwtPayload) =>
 const getUserFromAccessToken = async (
   accessToken: string,
 ): Promise<OAuthUser> => {
-  const decoded = jwt.verify(accessToken, JWT_SECRET, {
-    algorithms: [JWT_SECRET_ALGORITHM],
-  })
-  if (typeof decoded === 'string') {
-    throw new Error('Invalid access token')
-  }
+  const decoded = verifyToken(accessToken, 'Invalid access token')
 
   if (isIssuedBeforeCutoff(decoded)) {
-    throw new Error('Invalid access token')
+    throw new InvalidTokenError('Invalid access token')
   }
 
   if (decoded.isRefreshToken) {
-    throw new Error('Invalid access token')
+    throw new InvalidTokenError('Invalid access token')
   }
 
   // A partner end user's access token has no refresh token to check. It lasts
@@ -54,14 +71,14 @@ const getUserFromAccessToken = async (
         decoded.oauthUserId,
       )
     if (membership?.end_user_closed_at) {
-      throw new Error('Invalid access token')
+      throw new InvalidTokenError('Invalid access token')
     }
   } else {
     const isPresent = await jwtTokenRegistry.isPresentOnRegistry(
       decoded.refreshTokenId,
     )
     if (!isPresent) {
-      throw new Error('Invalid access token')
+      throw new InvalidTokenError('Invalid access token')
     }
   }
 
@@ -168,24 +185,22 @@ const createSessionTokens = async (
 const getUserFromRefreshToken = async (
   refreshToken: string,
 ): Promise<MaybeUser> => {
-  const decoded = jwt.verify(refreshToken, JWT_SECRET, {
-    algorithms: [JWT_SECRET_ALGORITHM],
-  }) as CustomAccessTokenPayload
-  if (typeof decoded === 'string') {
-    throw new Error('Invalid refresh token')
-  }
+  const decoded = verifyToken(
+    refreshToken,
+    'Invalid refresh token',
+  ) as CustomAccessTokenPayload
   if (!decoded.isRefreshToken) {
-    throw new Error('Invalid refresh token')
+    throw new InvalidTokenError('Invalid refresh token')
   }
   if (isIssuedBeforeCutoff(decoded)) {
-    throw new Error('Invalid refresh token')
+    throw new InvalidTokenError('Invalid refresh token')
   }
 
   const isPresentOnRegistry = await jwtTokenRegistry.isPresentOnRegistry(
     decoded.id,
   )
   if (!isPresentOnRegistry) {
-    throw new Error('Invalid refresh token')
+    throw new InvalidTokenError('Invalid refresh token')
   }
 
   return UsersUseCases.getUserByOAuthUser({
@@ -197,12 +212,10 @@ const getUserFromRefreshToken = async (
 }
 
 const refreshAccessToken = async (refreshToken: string): Promise<string> => {
-  const decoded = jwt.verify(refreshToken, JWT_SECRET, {
-    algorithms: [JWT_SECRET_ALGORITHM],
-  }) as CustomRefreshTokenPayload
-  if (typeof decoded === 'string') {
-    throw new Error('Invalid refresh token')
-  }
+  const decoded = verifyToken(
+    refreshToken,
+    'Invalid refresh token',
+  ) as CustomRefreshTokenPayload
 
   const user = await getUserFromRefreshToken(refreshToken)
 
@@ -210,13 +223,10 @@ const refreshAccessToken = async (refreshToken: string): Promise<string> => {
 }
 
 const invalidateRefreshToken = async (refreshOrAccessToken: string) => {
-  const decoded = jwt.verify(refreshOrAccessToken, JWT_SECRET, {
-    algorithms: [JWT_SECRET_ALGORITHM],
-  }) as CustomTokenPayload
-
-  if (typeof decoded === 'string') {
-    throw new Error('Invalid refresh token')
-  }
+  const decoded = verifyToken(
+    refreshOrAccessToken,
+    'Invalid refresh token',
+  ) as CustomTokenPayload
   const id = decoded.isRefreshToken ? decoded.id : decoded.refreshTokenId
 
   // A partner end user's access token has no refresh token to remove.
