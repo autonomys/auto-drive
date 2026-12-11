@@ -291,7 +291,7 @@ const lockUploadEntry = async (
   client: Executor,
 ): Promise<UploadEntry | null> => {
   const result = await client.query(
-    'SELECT * FROM uploads.uploads WHERE id = $1 FOR UPDATE',
+    'SELECT * FROM uploads.uploads WHERE id = $1 FOR NO KEY UPDATE',
     [id],
   )
 

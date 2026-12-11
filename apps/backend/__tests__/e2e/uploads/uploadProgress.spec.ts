@@ -14,7 +14,9 @@ import {
 import { MemoryBlockstore } from 'blockstore-core'
 import {
   cidToString,
+  CompressionAlgorithm,
   DEFAULT_MAX_CHUNK_SIZE,
+  EncryptionAlgorithm,
   processFileToIPLDFormat,
 } from '@autonomys/auto-dag-data'
 import { uploadsRepository } from '../../../src/infrastructure/repositories/uploads/uploads.js'
@@ -25,6 +27,7 @@ import {
   ObjectNotFoundError,
 } from '../../../src/errors/index.js'
 import { v4 } from 'uuid'
+import { getDatabase } from '../../../src/infrastructure/drivers/pg.js'
 
 // What GET /uploads/:uploadId reads, so an interrupted client can resume
 // (#999): the parts the server holds, the files of a folder upload, and the
@@ -191,6 +194,35 @@ describe('Upload progress', () => {
     ).rejects.toThrow(ObjectNotFoundError)
   })
 
+  // FAILED is written only when a completed upload can't be migrated.
+  it('gives the CID of a failed upload, from its root node when it has no record', async () => {
+    const upload = await UploadsUseCases.createFileUpload(
+      user,
+      'failed.bin',
+      null,
+      null,
+    )
+    await UploadsUseCases.uploadChunk(user, upload.id, 0, part(0))
+    const cid = await UploadsUseCases.completeUpload(user, upload.id)
+    const row = await uploadsRepository.getUploadEntryById(upload.id)
+    await uploadsRepository.updateUploadEntry({
+      ...row!,
+      status: UploadStatus.FAILED,
+    })
+
+    const failed = await UploadsUseCases.getUploadProgress(user, upload.id)
+    expect(failed).toMatchObject({ status: UploadStatus.FAILED, cid })
+
+    // As for an upload completed before the record was introduced.
+    await (
+      await getDatabase()
+    ).query('DELETE FROM uploads.completed_uploads WHERE upload_id = $1', [
+      upload.id,
+    ])
+    const unrecorded = await UploadsUseCases.getUploadProgress(user, upload.id)
+    expect(unrecorded.cid).toBe(cid)
+  })
+
   it('still answers 403 for a part sent to a pending upload owned by another user', async () => {
     const upload = await UploadsUseCases.createFileUpload(
       user,
@@ -237,10 +269,84 @@ describe('Upload progress', () => {
       fileA = first.id
     })
 
-    it('refuses the same relative ID under another name', async () => {
+    it('refuses the same relative ID with another name, MIME type or options', async () => {
       await expect(
         UploadsUseCases.createFileInFolder(user, folderId, 'a', 'other', null),
       ).rejects.toThrow(ConflictError)
+      await expect(
+        UploadsUseCases.createFileInFolder(
+          user,
+          folderId,
+          'a',
+          'a.txt',
+          'text/plain',
+        ),
+      ).rejects.toThrow(ConflictError)
+      await expect(
+        UploadsUseCases.createFileInFolder(user, folderId, 'a', 'a.txt', null, {
+          encryption: { algorithm: EncryptionAlgorithm.AES_256_GCM },
+        }),
+      ).rejects.toThrow(ConflictError)
+    })
+
+    it('matches options as stored, whatever their field order', async () => {
+      const options = {
+        compression: { algorithm: CompressionAlgorithm.ZLIB, chunkSize: 1 },
+        encryption: undefined,
+      }
+      const otherFolder = (
+        await UploadsUseCases.createFolderUpload(user, 'folder', fileTree, null)
+      ).id
+      const created = await UploadsUseCases.createFileInFolder(
+        user,
+        otherFolder,
+        'options',
+        'options.txt',
+        null,
+        options,
+      )
+      const again = await UploadsUseCases.createFileInFolder(
+        user,
+        otherFolder,
+        'options',
+        'options.txt',
+        null,
+        { compression: { chunkSize: 1, algorithm: CompressionAlgorithm.ZLIB } },
+      )
+      expect(again.id).toBe(created.id)
+    })
+
+    it('refuses new files while the folder upload is being completed', async () => {
+      const folder = await uploadsRepository.getUploadEntryById(folderId)
+      await uploadsRepository.updateUploadEntry({
+        ...folder!,
+        status: UploadStatus.COMPLETING,
+      })
+      try {
+        await expect(
+          UploadsUseCases.createFileInFolder(
+            user,
+            folderId,
+            'b',
+            'b.txt',
+            null,
+          ),
+        ).rejects.toThrow(ConflictError)
+        // A file it already has is still answered.
+        const a = await UploadsUseCases.createFileInFolder(
+          user,
+          folderId,
+          'a',
+          'a.txt',
+          null,
+        )
+        expect(a.id).toBe(fileA)
+      } finally {
+        await uploadsRepository.updateUploadEntry({
+          ...folder!,
+          status: UploadStatus.PENDING,
+        })
+      }
     })
 
     it('lists the files of the folder upload', async () => {

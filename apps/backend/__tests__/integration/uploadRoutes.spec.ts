@@ -1,5 +1,5 @@
 import { createServer } from 'net'
-import { randomBytes } from 'crypto'
+import { randomBytes, randomUUID } from 'crypto'
 import { jest } from '@jest/globals'
 import { UploadStatus } from '@auto-drive/models'
 import { config } from '../../src/config.js'
@@ -326,6 +326,41 @@ describe('Upload routes answer client errors with their own status', () => {
   })
 
   // #892: the caller's reference for the customer an upload is for.
+  describe('GET /uploads/:uploadId', () => {
+    const getProgress = (uploadId: string, token?: string) =>
+      fetch(`${base}/uploads/${uploadId}`, { headers: authHeaders(token) })
+
+    it('answers the progress of an upload as JSON', async () => {
+      const upload = await createUpload()
+      expect((await postChunk(upload.id, 1, randomBytes(64))).status).toBe(200)
+
+      const response = await getProgress(upload.id)
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({
+        id: upload.id,
+        type: 'file',
+        status: UploadStatus.PENDING,
+        name: 'file.bin',
+        createdAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/),
+        cid: null,
+        receivedChunks: [1],
+        uploadedBytes: 64,
+      })
+    })
+
+    it('answers 404 for an unknown upload and for one owned by another user', async () => {
+      const upload = await createUpload()
+      expect((await getProgress(randomUUID())).status).toBe(404)
+      expect((await getProgress(upload.id, 'no-credits')).status).toBe(404)
+    })
+
+    it('makes chunk and complete answer 404 for an unknown upload', async () => {
+      const unknown = randomUUID()
+      expect((await postChunk(unknown, 0, randomBytes(64))).status).toBe(404)
+      expect((await postComplete(unknown)).status).toBe(404)
+    })
+  })
+
   describe('X-Customer-Reference', () => {
     const referenced = (reference: string) => ({
       'X-Customer-Reference': reference,

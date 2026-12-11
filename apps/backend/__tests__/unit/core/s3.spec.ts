@@ -740,7 +740,7 @@ describe('S3UseCases', () => {
     })
 
     // The route maps a not-found error to NoSuchUpload, so S3 clients see the
-    // standard code for an unknown or already-completed upload.
+    // standard code for an unknown upload.
     it('returns a not-found error for an unknown upload', async () => {
       jest
         .spyOn(UploadsUseCases, 'uploadChunk')

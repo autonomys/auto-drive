@@ -156,12 +156,16 @@ export const uploads = {
             description:
               'Invalid input, or the folder upload is completed and no longer accepts files',
           },
+          '403': {
+            description: 'The upload belongs to someone else',
+          },
           '404': {
-            description: 'No such upload, or it belongs to someone else',
+            description:
+              'No such upload, or a completed upload that belongs to someone else',
           },
           '409': {
             description:
-              'A file with a different name was already created for this relativeId, or the folder upload is being completed',
+              'A file with a different name, MIME type or upload options was already created for this relativeId, or the folder upload is being completed',
           },
           '500': {
             description: 'Failed to create file in folder',
@@ -213,13 +217,16 @@ export const uploads = {
             description:
               'Invalid input, a different part already processed at this index, or the upload is completed and no longer accepts parts',
           },
+          '403': {
+            description: 'The upload belongs to someone else',
+          },
+          '404': {
+            description:
+              'No such upload, or a completed upload that belongs to someone else',
+          },
           '409': {
             description: 'The upload is being completed',
           },
-          '404': {
-            description: 'No such upload, or it belongs to someone else',
-          },
-
           '500': {
             description: 'Failed to upload chunk',
           },
@@ -255,8 +262,12 @@ export const uploads = {
               },
             },
           },
+          '403': {
+            description: 'The upload belongs to someone else',
+          },
           '404': {
-            description: 'No such upload, or it belongs to someone else',
+            description:
+              'No such upload, or a completed upload that belongs to someone else',
           },
           '500': {
             description: 'Failed to complete upload',
@@ -268,7 +279,7 @@ export const uploads = {
       get: {
         summary: 'Uploads - Get the progress of an upload',
         description:
-          'Use this to resume an interrupted upload. Keep the upload id, send only the parts missing from receivedChunks with the same part size as before, then complete the upload. A resumed upload must send the same bytes as the first attempt: an encrypted upload can only be resumed from the same ciphertext, because encrypting again produces different bytes. For a folder upload, create each file again with the same relativeId (the same file upload is returned) and resume it.',
+          'Use this to resume an interrupted upload. Keep the upload id, send only the parts missing from receivedChunks with the same part size as before, then complete the upload. A resumed upload must send the same bytes as the first attempt: an encrypted upload can only be resumed from the same ciphertext, because encrypting again produces different bytes. For a folder upload, create each file again with the same relativeId, name, MIME type and upload options (the same file upload is returned) and resume it.',
         tags: ['Auto Drive API'],
         servers: autoDriveServers,
         parameters: [
@@ -311,14 +322,15 @@ export const uploads = {
             type: 'string',
             enum: ['pending', 'completing', 'migrating', 'failed', 'completed'],
             description:
-              'pending: accepting parts or files. completing: completion is running. migrating: completed and the CID is known; the upload is being moved into storage. completed: finished. failed: completion failed. Only a pending upload accepts parts or files.',
+              'pending: accepting parts or files. completing: completion is running. migrating: completed and the CID is known; the upload is being moved into storage. completed: finished. failed: completed, but moving it into storage failed; it is not retried. Only a pending upload accepts parts or files.',
           },
           name: { type: 'string' },
           createdAt: { type: 'string', format: 'date-time' },
           cid: {
             type: 'string',
             nullable: true,
-            description: 'Set once the upload is migrating or completed',
+            description:
+              'Set once the upload is completed: migrating, completed or failed',
           },
           receivedChunks: {
             type: 'array',

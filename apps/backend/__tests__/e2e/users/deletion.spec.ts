@@ -134,6 +134,26 @@ describe('Deletion in personal and partner organizations', () => {
     })
   })
 
+  it('removes the completion records of the user and of no one else', async () => {
+    const db = await getDatabase()
+    const other = createMockUser()
+    for (const owner of [user, other]) {
+      await db.query(
+        `INSERT INTO uploads.completed_uploads
+           (upload_id, type, name, oauth_provider, oauth_user_id, cid, created_at)
+         VALUES ($1, 'file', 'a.txt', $2, $3, 'cid', now())`,
+        [uuidv4(), owner.oauthProvider, owner.oauthUserId],
+      )
+    }
+
+    await DeletionUseCases.processAnonymisation(deletionRequestFor(user))
+
+    const { rows } = await db.query(
+      'SELECT oauth_user_id FROM uploads.completed_uploads',
+    )
+    expect(rows).toEqual([{ oauth_user_id: other.oauthUserId }])
+  })
+
   it('leaves purchases the user made for other accounts alone', async () => {
     const otherAccountId = (
       await AccountsUseCases.getOrCreateAccount(createMockUser())

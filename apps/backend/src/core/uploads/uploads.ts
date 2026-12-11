@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { v4 } from 'uuid'
 import {
   UploadEntry,
@@ -291,10 +292,18 @@ const createFileInFolder = async (
   }
   assertNameFits(name)
 
+  // The options say how the client encoded the bytes, so a retry that changed
+  // them must not get the file created with the old ones. Compared as stored:
+  // jsonb drops undefined fields.
+  const options = JSON.parse(JSON.stringify(uploadOptions ?? null))
   const sameFile = (file: UploadEntry): FileUpload => {
-    if (file.name !== name) {
+    if (
+      file.name !== name ||
+      file.mime_type !== mimeType ||
+      !isDeepStrictEqual(file.upload_options ?? null, options)
+    ) {
       throw new ConflictError(
-        `Upload ${uploadId} already has a file with relative ID ${relativeId}, named ${JSON.stringify(file.name)}`,
+        `Upload ${uploadId} already has a file with relative ID ${relativeId}, with a different name, MIME type or upload options`,
       )
     }
     return mapTableToModel(file) as FileUpload
@@ -481,9 +490,11 @@ const uploadChunk = async (
 /**
  * With `answerCompleted`, completing an upload whose nodes were already
  * migrated, which removes its row, answers its CID from its completion record,
- * as completing it again while it is migrating does. Otherwise such an upload
- * is not found, as S3 has it: its CompleteMultipartUpload would write the key's
- * mapping again, without the metadata, which the first one cleared.
+ * as completing it again while it is migrating does. Without it, such an upload
+ * is not found, which S3 answers as NoSuchUpload. S3 doesn't pass it because
+ * its handler would then write the key's mapping again, without the metadata
+ * the first completion cleared. A retry while the upload is still migrating
+ * already does that; this doesn't extend it to completed uploads.
  */
 const completeUpload = async (
   user: UserWithOrganization,
@@ -1100,6 +1111,17 @@ export type UploadProgress = {
  * CID once it is complete. 404 for an upload that is unknown or not the
  * caller's.
  */
+// From the record. Uploads that were already migrating when it was introduced
+// have none, and are answered from their root node while it is still there.
+const knownCid = async (uploadId: string): Promise<string | null> => {
+  const completed =
+    await completedUploadsRepository.getCompletedUpload(uploadId)
+  if (completed) {
+    return completed.cid
+  }
+  return BlockstoreUseCases.getUploadCID(uploadId).then(cidToString, () => null)
+}
+
 const getUploadProgress = async (
   user: UserWithOrganization,
   uploadId: string,
@@ -1128,10 +1150,11 @@ const getUploadProgress = async (
     // Migrated since the read above.
     return getUploadProgress(user, uploadId)
   }
+  // Migrating and failed uploads were completed, so their CID is known.
   const cid =
-    upload.status === UploadStatus.MIGRATING
-      ? ((await completedUploadsRepository.getCompletedUpload(uploadId))
-          ?.cid ?? null)
+    upload.status === UploadStatus.MIGRATING ||
+    upload.status === UploadStatus.FAILED
+      ? await knownCid(uploadId)
       : null
   const progress: UploadProgress = {
     id: upload.id,
