@@ -18,8 +18,7 @@ export type CompletedUpload = {
 /**
  * Records that an upload completed with `cid`, copying what a status read needs
  * from its uploads.uploads row. A second call for the same upload changes
- * nothing, so the migration task can repeat it for uploads that were already
- * migrating before this record existed. Does nothing if the row is gone.
+ * nothing. Does nothing if the row is gone.
  *
  * created_at is `timestamp` on uploads.uploads, written in the session's time
  * zone, and is read back in it here.

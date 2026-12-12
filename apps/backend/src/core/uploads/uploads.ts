@@ -1031,12 +1031,8 @@ const processMigration = async (uploadId: string): Promise<void> => {
     const cid = await BlockstoreUseCases.getUploadCID(uploadId)
     await NodesUseCases.migrateFromBlockstoreToNodesTable(uploadId)
 
-    // Completion records it already; this covers uploads that were migrating
-    // before completion did.
-    await completedUploadsRepository.recordCompletion(
-      uploadId,
-      cidToString(cid),
-    )
+    // The record is written by completion only: written here, it would come
+    // back after an account deletion that ran between the two.
     await removeUploadArtifacts(uploadId)
     await scheduleUploadTagging(cidToString(cid))
     await scheduleCachePopulation(cidToString(cid))

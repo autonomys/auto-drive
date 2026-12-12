@@ -17,6 +17,7 @@ import {
 import { dbMigration } from '../../utils/dbMigrate.js'
 import { AccountsUseCases } from '../../../src/core/users/accounts.js'
 import { DeletionUseCases } from '../../../src/core/users/deletion.js'
+import { UploadsUseCases } from '../../../src/core/uploads/uploads.js'
 import { AuthManager } from '../../../src/infrastructure/services/auth/index.js'
 import { purchasedCreditsRepository } from '../../../src/infrastructure/repositories/users/purchasedCredits.js'
 import { deletionAuditRepository } from '../../../src/infrastructure/repositories/deletionAudit.js'
@@ -152,6 +153,24 @@ describe('Deletion in personal and partner organizations', () => {
       'SELECT oauth_user_id FROM uploads.completed_uploads',
     )
     expect(rows).toEqual([{ oauth_user_id: other.oauthUserId }])
+  })
+
+  it('does not bring back the record of an upload that migrates after the deletion', async () => {
+    const upload = await UploadsUseCases.createFileUpload(
+      user,
+      'a.txt',
+      null,
+      null,
+    )
+    await UploadsUseCases.uploadChunk(user, upload.id, 0, Buffer.from('hi'))
+    await UploadsUseCases.completeUpload(user, upload.id)
+
+    await DeletionUseCases.processAnonymisation(deletionRequestFor(user))
+    await UploadsUseCases.processMigration(upload.id)
+
+    const db = await getDatabase()
+    const { rows } = await db.query('SELECT 1 FROM uploads.completed_uploads')
+    expect(rows).toEqual([])
   })
 
   it('leaves purchases the user made for other accounts alone', async () => {
