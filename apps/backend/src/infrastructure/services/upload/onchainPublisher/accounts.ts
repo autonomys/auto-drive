@@ -294,7 +294,10 @@ export const createAccountManager = async (
         const onChainNonce = await getOnChainNonce(api, address)
         state.nonce = Math.max(onChainNonce, state.confirmedUpTo)
       } catch (error) {
-        state.nonce = Math.min(state.nonce, failedNonce)
+        state.nonce = Math.max(
+          Math.min(state.nonce, failedNonce),
+          state.confirmedUpTo,
+        )
         throw error
       }
       logger.info('Resynced account %s to nonce %d', address, state.nonce)
