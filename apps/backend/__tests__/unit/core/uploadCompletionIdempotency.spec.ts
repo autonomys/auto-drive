@@ -14,6 +14,7 @@ import {
   UploadCompletionInProgressError,
 } from '../../../src/core/uploads/errors.js'
 import { uploadsRepository } from '../../../src/infrastructure/repositories/uploads/uploads.js'
+import { completedUploadsRepository } from '../../../src/infrastructure/repositories/uploads/completedUploads.js'
 import { blockstoreRepository } from '../../../src/infrastructure/repositories/uploads/blockstore.js'
 import { fileProcessingInfoRepository } from '../../../src/infrastructure/repositories/uploads/fileProcessingInfo.js'
 import { filePartsRepository } from '../../../src/infrastructure/repositories/uploads/fileParts.js'
@@ -25,7 +26,10 @@ import {
   UploadType,
   UserWithOrganization,
 } from '@auto-drive/models'
-import { BadRequestError } from '../../../src/errors/index.js'
+import {
+  BadRequestError,
+  ObjectNotFoundError,
+} from '../../../src/errors/index.js'
 import { MetadataType } from '@autonomys/auto-dag-data'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -64,6 +68,12 @@ const entry = (cid: string) =>
 describe('UploadsUseCases.completeUpload idempotency', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    jest
+      .spyOn(completedUploadsRepository, 'getCompletedUpload')
+      .mockResolvedValue(null)
+    jest
+      .spyOn(completedUploadsRepository, 'recordCompletion')
+      .mockResolvedValue()
   })
 
   afterEach(() => {
@@ -198,7 +208,62 @@ describe('UploadsUseCases.completeUpload idempotency', () => {
 
     await expect(
       UploadsUseCases.completeUpload(mockUser, upload.id),
-    ).rejects.toThrow(/Upload not found/)
+    ).rejects.toThrow(ObjectNotFoundError)
+  })
+
+  // Migration removes the row. A client whose completion answer was lost can
+  // still learn the CID over REST; S3 doesn't ask for it.
+  describe('after migration removed the row', () => {
+    const completed = {
+      upload_id: upload.id,
+      type: UploadType.FILE,
+      name: 'file.bin',
+      oauth_provider: 'google',
+      oauth_user_id: 'user1',
+      cid: CID,
+      created_at: new Date(),
+      completed_at: new Date(),
+    }
+
+    beforeEach(() => {
+      jest
+        .spyOn(uploadsRepository, 'getUploadEntryById')
+        .mockResolvedValue(null)
+    })
+
+    it('answers the CID from the completion record', async () => {
+      jest
+        .spyOn(completedUploadsRepository, 'getCompletedUpload')
+        .mockResolvedValue(completed)
+
+      await expect(
+        UploadsUseCases.completeUpload(mockUser, upload.id, {
+          answerCompleted: true,
+        }),
+      ).resolves.toBe(CID)
+    })
+
+    it('answers 404 for a completed upload owned by another user', async () => {
+      jest
+        .spyOn(completedUploadsRepository, 'getCompletedUpload')
+        .mockResolvedValue({ ...completed, oauth_user_id: 'user2' })
+
+      await expect(
+        UploadsUseCases.completeUpload(mockUser, upload.id, {
+          answerCompleted: true,
+        }),
+      ).rejects.toThrow(ObjectNotFoundError)
+    })
+
+    it('answers 404 without answerCompleted', async () => {
+      jest
+        .spyOn(completedUploadsRepository, 'getCompletedUpload')
+        .mockResolvedValue(completed)
+
+      await expect(
+        UploadsUseCases.completeUpload(mockUser, upload.id),
+      ).rejects.toThrow(ObjectNotFoundError)
+    })
   })
 
   // The winner can fail fast (insufficient credits, a gap in the stored parts)
@@ -375,6 +440,7 @@ describe('UploadsUseCases.completeUpload idempotency', () => {
         mime_type: 'text/plain',
         status: UploadStatus.MIGRATING,
       }),
+      expect.anything(),
     )
   })
 

@@ -8,24 +8,23 @@ interface FilePart {
   updated_at: Date
 }
 
-// UPSERT, not INSERT: re-uploading the same PartNumber must replace the stored
-// bytes rather than fail on the (upload_id, part_index) primary key.
+// Stores a part unless one is already stored at its index, and returns null
+// then: a stored part is never replaced (see uploadChunk).
 const addChunk = async (
   part: FilePart,
   executor?: Executor,
-): Promise<FilePart> => {
+): Promise<FilePart | null> => {
   const db = executor ?? (await getDatabase())
 
   return db
     .query<FilePart>(
       `INSERT INTO uploads.file_parts (upload_id, part_index, data)
        VALUES ($1, $2, $3)
-       ON CONFLICT (upload_id, part_index)
-       DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()
+       ON CONFLICT (upload_id, part_index) DO NOTHING
        RETURNING *`,
       [part.upload_id, part.part_index, part.data],
     )
-    .then((result) => result.rows[0])
+    .then((result) => result.rows.at(0) ?? null)
 }
 
 const getChunksByUploadId = async (uploadId: string): Promise<FilePart[]> => {

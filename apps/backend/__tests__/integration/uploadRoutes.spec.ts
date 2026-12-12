@@ -1,5 +1,5 @@
 import { createServer } from 'net'
-import { randomBytes } from 'crypto'
+import { randomBytes, randomUUID } from 'crypto'
 import { jest } from '@jest/globals'
 import { UploadStatus } from '@auto-drive/models'
 import { config } from '../../src/config.js'
@@ -202,8 +202,30 @@ describe('Upload routes answer client errors with their own status', () => {
       const response = await postChunk(upload.id, 0, Buffer.from('second'))
       expect(response.status).toBe(400)
       expect(await response.json()).toEqual({
-        error: 'Cannot replace already-processed part 0 with different content',
+        error: 'Cannot replace part 0 with different content',
       })
+    })
+
+    // Part 1 waits for part 0, so it is stored but not processed yet.
+    it('answers 400 when a part not yet processed is replaced with different content', async () => {
+      const upload = await createUpload()
+      const first = randomBytes(64)
+      expect((await postChunk(upload.id, 1, first)).status).toBe(200)
+
+      const response = await postChunk(upload.id, 1, randomBytes(64))
+      expect(response.status).toBe(400)
+      expect(await response.json()).toEqual({
+        error: 'Cannot replace part 1 with different content',
+      })
+      // The same bytes again change nothing.
+      expect((await postChunk(upload.id, 1, first)).status).toBe(200)
+      expect(
+        await (
+          await fetch(`${base}/uploads/${upload.id}`, {
+            headers: authHeaders(),
+          })
+        ).json(),
+      ).toMatchObject({ receivedChunks: [1], uploadedBytes: 64 })
     })
   })
 
@@ -326,6 +348,41 @@ describe('Upload routes answer client errors with their own status', () => {
   })
 
   // #892: the caller's reference for the customer an upload is for.
+  describe('GET /uploads/:uploadId', () => {
+    const getProgress = (uploadId: string, token?: string) =>
+      fetch(`${base}/uploads/${uploadId}`, { headers: authHeaders(token) })
+
+    it('answers the progress of an upload as JSON', async () => {
+      const upload = await createUpload()
+      expect((await postChunk(upload.id, 1, randomBytes(64))).status).toBe(200)
+
+      const response = await getProgress(upload.id)
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({
+        id: upload.id,
+        type: 'file',
+        status: UploadStatus.PENDING,
+        name: 'file.bin',
+        createdAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/),
+        cid: null,
+        receivedChunks: [1],
+        uploadedBytes: 64,
+      })
+    })
+
+    it('answers 404 for an unknown upload and for one owned by another user', async () => {
+      const upload = await createUpload()
+      expect((await getProgress(randomUUID())).status).toBe(404)
+      expect((await getProgress(upload.id, 'no-credits')).status).toBe(404)
+    })
+
+    it('makes chunk and complete answer 404 for an unknown upload', async () => {
+      const unknown = randomUUID()
+      expect((await postChunk(unknown, 0, randomBytes(64))).status).toBe(404)
+      expect((await postComplete(unknown)).status).toBe(404)
+    })
+  })
+
   describe('X-Customer-Reference', () => {
     const referenced = (reference: string) => ({
       'X-Customer-Reference': reference,
@@ -409,10 +466,11 @@ describe('Upload routes answer client errors with their own status', () => {
         },
       })
 
-      for (const headers of [{}, referenced('cust-folder')]) {
+      // A relativeId names one file, so each case creates its own.
+      for (const [i, headers] of [{}, referenced('cust-folder')].entries()) {
         const file = await postJson(
           `/uploads/folder/${folderId}/file`,
-          fileInFolder,
+          { ...fileInFolder, relativeId: `file-${i}` },
           headers,
         )
         expect(file.status).toBe(200)

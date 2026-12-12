@@ -11,8 +11,9 @@ export interface FileProcessingInfo {
 
 const addFileProcessingInfo = async (
   fileProcessingInfo: FileProcessingInfo,
+  executor?: Executor,
 ): Promise<FileProcessingInfo> => {
-  const db = await getDatabase()
+  const db = executor ?? (await getDatabase())
 
   const result = await db.query(
     'INSERT INTO uploads.file_processing_info (upload_id, last_processed_part_index, pending_bytes, created_at, updated_at) VALUES ($1, $2, $3, $4, $5)',

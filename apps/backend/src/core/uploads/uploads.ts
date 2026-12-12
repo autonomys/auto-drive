@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { v4 } from 'uuid'
 import {
   UploadEntry,
@@ -28,6 +29,11 @@ import { EventRouter } from '../../infrastructure/eventRouter/index.js'
 import { createTask, Task } from '../../infrastructure/eventRouter/tasks.js'
 import { config } from '../../config.js'
 import { blockstoreRepository } from '../../infrastructure/repositories/uploads/blockstore.js'
+import {
+  CompletedUpload,
+  completedUploadsRepository,
+} from '../../infrastructure/repositories/uploads/completedUploads.js'
+import { Executor, withTransaction } from '../../infrastructure/drivers/pg.js'
 import { BlockstoreUseCases } from './blockstore.js'
 import { createLogger } from '../../infrastructure/drivers/logger.js'
 import { sendMetricToVictoria } from '../../infrastructure/drivers/vmetrics.js'
@@ -35,6 +41,7 @@ import {
   BadRequestError,
   ConflictError,
   ForbiddenError,
+  HttpError,
   ObjectNotFoundError,
 } from '../../errors/index.js'
 import { err, ok, Result } from 'neverthrow'
@@ -76,6 +83,41 @@ const checkPermissions = async (
   }
 }
 
+const isOwner = (
+  owner: { oauth_provider: string; oauth_user_id: string },
+  user: UserWithOrganization,
+) =>
+  owner.oauth_provider === user.oauthProvider &&
+  owner.oauth_user_id === user.oauthUserId
+
+const uploadNotFound = (uploadId: string) =>
+  new ObjectNotFoundError(`Upload ${uploadId} not found`)
+
+// The completion record of an upload whose row is gone, if `user` owns it.
+// Migrating an upload's nodes removes its row, so a missing row means the
+// upload is either unknown or complete.
+const getOwnCompletedUpload = async (
+  user: UserWithOrganization,
+  uploadId: string,
+): Promise<CompletedUpload | null> => {
+  const completed =
+    await completedUploadsRepository.getCompletedUpload(uploadId)
+  return completed && isOwner(completed, user) ? completed : null
+}
+
+// What to answer a write to an upload that has no row: 400 to its owner if it
+// completed, 404 otherwise.
+const missingUploadError = async (
+  user: UserWithOrganization,
+  uploadId: string,
+  what: 'parts' | 'files',
+): Promise<HttpError> =>
+  (await getOwnCompletedUpload(user, uploadId))
+    ? new BadRequestError(
+        `Upload ${uploadId} is completed and no longer accepts ${what}`,
+      )
+    : uploadNotFound(uploadId)
+
 const assertNameFits = (name: string): void => {
   const bytes = Buffer.byteLength(name, 'utf8')
   if (bytes > MAX_NAME_SIZE) {
@@ -101,14 +143,54 @@ const refuseUploadWithNothingLeft = async (user: UserWithOrganization) => {
   await checkUploadLimits(user, account, null)
 }
 
-const initFileProcessing = async (upload: UploadEntry): Promise<void> => {
-  await fileProcessingInfoRepository.addFileProcessingInfo({
-    upload_id: upload.id,
-    last_processed_part_index: null,
-    pending_bytes: null,
-    created_at: new Date(),
-    updated_at: new Date(),
-  })
+const initFileProcessing = async (
+  upload: UploadEntry,
+  executor?: Executor,
+): Promise<void> => {
+  await fileProcessingInfoRepository.addFileProcessingInfo(
+    {
+      upload_id: upload.id,
+      last_processed_part_index: null,
+      pending_bytes: null,
+      created_at: new Date(),
+      updated_at: new Date(),
+    },
+    executor,
+  )
+}
+
+// Creates a pending file upload and its processing row, on `executor` when one
+// is given. The caller checks the name and the upload limits.
+const insertFileUpload = async (
+  user: UserWithOrganization,
+  name: string,
+  mimeType: string | null,
+  uploadOptions: FileUploadOptions | null,
+  rootId: string | null,
+  relativeId: string | null,
+  customerReference: string | null,
+  executor?: Executor,
+): Promise<UploadEntry> => {
+  const id = v4()
+  const upload = await uploadsRepository.createUploadEntry(
+    id,
+    UploadType.FILE,
+    UploadStatus.PENDING,
+    name,
+    null,
+    mimeType,
+    rootId ?? id,
+    relativeId,
+    user.oauthProvider,
+    user.oauthUserId,
+    uploadOptions,
+    customerReference,
+    executor,
+  )
+
+  await initFileProcessing(upload, executor)
+
+  return upload
 }
 
 const createFileUpload = async (
@@ -131,23 +213,15 @@ const createFileUpload = async (
   customerReference = stampCustomerReference(user, customerReference)
   await refuseUploadWithNothingLeft(user)
 
-  const id = v4()
-  const upload = await uploadsRepository.createUploadEntry(
-    id,
-    UploadType.FILE,
-    UploadStatus.PENDING,
+  const upload = await insertFileUpload(
+    user,
     name,
-    null,
     mimeType,
-    rootId ?? id,
-    relativeId,
-    user.oauthProvider,
-    user.oauthUserId,
     uploadOptions,
+    rootId,
+    relativeId,
     customerReference,
   )
-
-  await initFileProcessing(upload)
 
   return mapTableToModel(upload) as FileUpload
 }
@@ -182,6 +256,10 @@ export const createFolderUpload = async (
   return mapTableToModel(result) as FolderUpload
 }
 
+// Get-or-create: a file is identified within its folder upload by its relative
+// ID, so a client that lost the answer to this call, and sends it again, gets
+// the same file back. A second file with that relative ID would stay pending,
+// and the folder upload can't complete until every file in it is complete.
 const createFileInFolder = async (
   user: UserWithOrganization,
   uploadId: string,
@@ -193,12 +271,12 @@ const createFileInFolder = async (
 ): Promise<FileUpload> => {
   const upload = await uploadsRepository.getUploadEntryById(uploadId)
   if (!upload) {
-    throw new Error('Upload not found')
+    throw await missingUploadError(user, uploadId, 'files')
   }
   await checkPermissions(upload, user)
 
   if (upload.type !== UploadType.FOLDER) {
-    throw new Error('Upload is not a folder')
+    throw new BadRequestError(`Upload ${uploadId} is not a folder upload`)
   }
 
   // A folder upload has one customer reference, set when it is created, and
@@ -212,18 +290,61 @@ const createFileInFolder = async (
       'A file in a folder upload takes the customer reference of the folder upload',
     )
   }
+  assertNameFits(name)
 
-  const file = await createFileUpload(
-    user,
-    name,
-    mimeType,
-    uploadOptions,
-    uploadId,
-    relativeId,
-    upload.customer_reference,
-  )
+  // The options say how the client encoded the bytes, so a retry that changed
+  // them must not get the file created with the old ones. Compared as stored:
+  // jsonb drops undefined fields.
+  const options = JSON.parse(JSON.stringify(uploadOptions ?? null))
+  const sameFile = (file: UploadEntry): FileUpload => {
+    if (
+      file.name !== name ||
+      file.mime_type !== mimeType ||
+      !isDeepStrictEqual(file.upload_options ?? null, options)
+    ) {
+      throw new ConflictError(
+        `Upload ${uploadId} already has a file with relative ID ${relativeId}, with a different name, MIME type or upload options`,
+      )
+    }
+    return mapTableToModel(file) as FileUpload
+  }
 
-  return file
+  // A repeated call is answered before the limits are checked, so it gets the
+  // file it created even if nothing is left to upload now.
+  const existing = await uploadsRepository.getFileInFolder(uploadId, relativeId)
+  if (existing) {
+    return sameFile(existing)
+  }
+  assertAcceptsParts(uploadId, upload.status, 'files')
+  await refuseUploadWithNothingLeft(user)
+
+  // The folder upload's row lock makes the check and the insert one step for
+  // calls with the same relative ID, and keeps a completion from claiming the
+  // folder upload in between.
+  const file = await withTransaction(async (client) => {
+    const folder = await uploadsRepository.lockUploadEntry(uploadId, client)
+    const created = await uploadsRepository.getFileInFolder(
+      uploadId,
+      relativeId,
+      client,
+    )
+    if (created) {
+      return created
+    }
+    assertAcceptsParts(uploadId, folder?.status, 'files')
+    return insertFileUpload(
+      user,
+      name,
+      mimeType,
+      uploadOptions,
+      uploadId,
+      relativeId,
+      upload.customer_reference,
+      client,
+    )
+  })
+
+  return sameFile(file)
 }
 
 // Queues part stores and drains per upload_id within this process. Correctness
@@ -260,9 +381,13 @@ const drainLoop = async (uploadId: string): Promise<void> => {
 }
 
 // 409 while a completion holds the claim, 400 once the upload is past it.
-const assertAcceptsParts = (uploadId: string, status?: UploadStatus) => {
+const assertAcceptsParts = (
+  uploadId: string,
+  status?: UploadStatus,
+  what: 'parts' | 'files' = 'parts',
+) => {
   if (status !== UploadStatus.PENDING) {
-    const message = `Upload ${uploadId} is ${status ?? 'gone'} and no longer accepts parts`
+    const message = `Upload ${uploadId} is ${status ?? 'gone'} and no longer accepts ${what}`
     throw status === UploadStatus.COMPLETING
       ? new ConflictError(message)
       : new BadRequestError(message)
@@ -283,8 +408,8 @@ const uploadChunk = async (
   )
   const upload = await uploadsRepository.getUploadEntryById(uploadId)
   if (!upload) {
-    logger.error('Upload not found (uploadId=%s)', uploadId)
-    throw new Error('Upload not found')
+    logger.warn('Upload not found (uploadId=%s)', uploadId)
+    throw await missingUploadError(user, uploadId, 'parts')
   }
   await checkPermissions(upload, user)
   // Refuses at once a part sent while a completion holds the row lock for its
@@ -311,11 +436,27 @@ const uploadChunk = async (
 
         const lastProcessed = info.last_processed_part_index ?? -1
 
-        // An already-processed part is immutable — the streaming model cannot
-        // replace bytes already in the tree. An identical re-upload is a no-op;
-        // a divergent one is rejected rather than left inconsistent with the
-        // stored object (whose CID still reflects the original bytes).
-        if (index <= lastProcessed) {
+        // Stored at its declared position (PK is upload_id, part_index), so
+        // arrival order does not matter; the drain then processes whatever run
+        // is ready.
+        //
+        // A stored part is never replaced. A processed one is already in the
+        // tree, and replacing an unprocessed one would change the file without
+        // an error, as for a client that encrypted it again after a restart. The
+        // same bytes again are a no-op; different bytes are refused.
+        const added =
+          index > lastProcessed &&
+          (await filePartsRepository.addChunk(
+            {
+              upload_id: uploadId,
+              part_index: index,
+              data: chunkData,
+              created_at: new Date(),
+              updated_at: new Date(),
+            },
+            client,
+          )) !== null
+        if (!added) {
           const existing =
             await filePartsRepository.getChunkByUploadIdAndPartIndex(
               uploadId,
@@ -324,25 +465,13 @@ const uploadChunk = async (
             )
           if (existing && Buffer.compare(existing.data, chunkData) !== 0) {
             throw new BadRequestError(
-              `Cannot replace already-processed part ${index} with different content`,
+              `Cannot replace part ${index} with different content`,
             )
           }
-          return false
+          // An unprocessed part is drained again, in case an earlier drain
+          // stopped short.
+          return index > lastProcessed
         }
-
-        // Stored at its declared position (PK is upload_id, part_index), so
-        // arrival order does not matter; the drain then processes whatever run
-        // is ready.
-        await filePartsRepository.addChunk(
-          {
-            upload_id: uploadId,
-            part_index: index,
-            data: chunkData,
-            created_at: new Date(),
-            updated_at: new Date(),
-          },
-          client,
-        )
         // The next part in sequence is processed now, from the bytes in hand,
         // rather than read back from the database by the drain.
         if (index === lastProcessed + 1) {
@@ -362,19 +491,39 @@ const uploadChunk = async (
   })
 }
 
+/**
+ * With `answerCompleted`, completing an upload whose nodes were already
+ * migrated, which removes its row, answers its CID from its completion record,
+ * as completing it again while it is migrating does. Without it, such an upload
+ * is not found, which S3 answers as NoSuchUpload. S3 doesn't pass it because
+ * its handler would then write the key's mapping again, without the metadata
+ * the first completion cleared. A retry while the upload is still migrating
+ * already does that; this doesn't extend it to completed uploads.
+ */
 const completeUpload = async (
   user: UserWithOrganization,
   uploadId: string,
+  { answerCompleted = false }: { answerCompleted?: boolean } = {},
 ): Promise<string> => {
   logger.debug(
     'completeUpload invoked (uploadId=%s, userId=%s)',
     uploadId,
     user.oauthUserId,
   )
+  const completedCid = async (): Promise<string> => {
+    const completed = answerCompleted
+      ? await getOwnCompletedUpload(user, uploadId)
+      : null
+    if (!completed) {
+      logger.warn('Upload not found (uploadId=%s)', uploadId)
+      throw uploadNotFound(uploadId)
+    }
+    return completed.cid
+  }
+
   const upload = await uploadsRepository.getUploadEntryById(uploadId)
   if (!upload) {
-    logger.warn('Upload not found (uploadId=%s)', uploadId)
-    throw new Error('Upload not found')
+    return completedCid()
   }
   await checkPermissions(upload, user)
 
@@ -430,8 +579,7 @@ const completeUpload = async (
     // happened while this call was between its status read and the CAS.
     const current = await uploadsRepository.getUploadEntryById(uploadId)
     if (!current) {
-      logger.warn('Upload not found (uploadId=%s)', uploadId)
-      throw new Error('Upload not found')
+      return completedCid()
     }
     if (current.status === UploadStatus.MIGRATING) {
       // The winner finished the whole completion — an easy window to hit for a
@@ -553,7 +701,14 @@ const resolveAlreadyCompletedUpload = async (
   uploadId: string,
   { redriveMigration }: { redriveMigration: boolean },
 ): Promise<string> => {
-  const cid = cidToString(await BlockstoreUseCases.getUploadCID(uploadId))
+  // From the record where there is one: migration removes the blockstore
+  // entries before the row, so the row can still say migrating once they are
+  // gone. Uploads already migrating when the record was introduced have none.
+  const completed =
+    await completedUploadsRepository.getCompletedUpload(uploadId)
+  const cid =
+    completed?.cid ??
+    cidToString(await BlockstoreUseCases.getUploadCID(uploadId))
   const isRootUpload = upload.root_upload_id === uploadId
   // Age comes from Postgres, not from Date.now() against the parsed row: see
   // getUploadAgeMs. Looked up only when a re-drive is otherwise on the table, so
@@ -590,7 +745,16 @@ const finalizeCompletedUpload = async (
     status: UploadStatus.MIGRATING,
   }
 
-  await uploadsRepository.updateUploadEntry(updatedUpload)
+  // With the record, which outlives the row, so the client can still learn the
+  // CID once migration removes the row.
+  await withTransaction(async (client) => {
+    await uploadsRepository.updateUploadEntry(updatedUpload, client)
+    await completedUploadsRepository.recordCompletion(
+      uploadId,
+      cidToString(cid),
+      client,
+    )
+  })
 
   const isRootUpload = upload.root_upload_id === uploadId
   if (isRootUpload) {
@@ -867,6 +1031,8 @@ const processMigration = async (uploadId: string): Promise<void> => {
     const cid = await BlockstoreUseCases.getUploadCID(uploadId)
     await NodesUseCases.migrateFromBlockstoreToNodesTable(uploadId)
 
+    // The record is written by completion only: written here, it would come
+    // back after an account deletion that ran between the two.
     await removeUploadArtifacts(uploadId)
     await scheduleUploadTagging(cidToString(cid))
     await scheduleCachePopulation(cidToString(cid))
@@ -922,12 +1088,117 @@ const processMigration = async (uploadId: string): Promise<void> => {
   }
 }
 
+export type UploadProgress = {
+  id: string
+  type: UploadType
+  // completed once the upload's nodes are migrated and its row removed.
+  status: UploadStatus | 'completed'
+  name: string
+  createdAt: Date
+  // From the moment the upload is migrating.
+  cid: string | null
+  // A file upload's received part indexes, in order, and their total size, as
+  // long as its row is kept.
+  receivedChunks?: number[]
+  uploadedBytes?: number
+  // The files of a folder upload.
+  children?: { relativeId: string | null; id: string; status: UploadStatus }[]
+}
+
+/**
+ * What the server holds of an upload, so a client that was interrupted can
+ * resume it: the parts it has received, the files of a folder upload, or the
+ * CID once it is complete. 404 for an upload that is unknown or not the
+ * caller's.
+ */
+// From the record. Uploads that were already migrating when it was introduced
+// have none, and are answered from their root node while it is still there.
+const knownCid = async (uploadId: string): Promise<string | null> => {
+  const completed =
+    await completedUploadsRepository.getCompletedUpload(uploadId)
+  if (completed) {
+    return completed.cid
+  }
+  return BlockstoreUseCases.getUploadCID(uploadId).then(cidToString, () => null)
+}
+
+const getUploadProgress = async (
+  user: UserWithOrganization,
+  uploadId: string,
+): Promise<UploadProgress> => {
+  const upload = await uploadsRepository.getUploadEntryById(uploadId)
+  if (!upload) {
+    const completed = await getOwnCompletedUpload(user, uploadId)
+    if (!completed) {
+      throw uploadNotFound(uploadId)
+    }
+    return {
+      id: completed.upload_id,
+      type: completed.type,
+      status: 'completed',
+      name: completed.name,
+      createdAt: completed.created_at,
+      cid: completed.cid,
+    }
+  }
+  if (!isOwner(upload, user)) {
+    throw uploadNotFound(uploadId)
+  }
+
+  const createdAt = await uploadsRepository.getUploadCreatedAt(uploadId)
+  if (!createdAt) {
+    // Migrated since the read above.
+    return getUploadProgress(user, uploadId)
+  }
+  // Migrating and failed uploads were completed, so their CID is known.
+  const cid =
+    upload.status === UploadStatus.MIGRATING ||
+    upload.status === UploadStatus.FAILED
+      ? await knownCid(uploadId)
+      : null
+  const progress: UploadProgress = {
+    id: upload.id,
+    type: upload.type,
+    status: upload.status,
+    name: upload.name,
+    createdAt,
+    cid,
+  }
+
+  if (upload.type === UploadType.FILE) {
+    // Every part stays stored at its index, processed or not, until the
+    // upload's nodes are migrated.
+    const [receivedChunks, uploadedBytes] = await Promise.all([
+      filePartsRepository.getPartIndicesGreaterThan(uploadId, -1),
+      filePartsRepository.getUploadFilePartsSize(uploadId),
+    ])
+    return {
+      ...progress,
+      receivedChunks,
+      uploadedBytes: Number(uploadedBytes ?? 0),
+    }
+  }
+
+  const files = (await uploadsRepository.getUploadsByRoot(uploadId)).filter(
+    (e) => e.type === UploadType.FILE,
+  )
+  return {
+    ...progress,
+    children: files.map((e) => ({
+      relativeId: e.relative_id,
+      id: e.id,
+      status: e.status,
+    })),
+  }
+}
+
 export const UploadsUseCases = {
   createFileUpload,
   createFolderUpload,
   createFileInFolder,
   uploadChunk,
   completeUpload,
+  getUploadProgress,
   abortUpload,
   getFileFromFolderUpload,
   getPendingMigrations,
