@@ -3,7 +3,7 @@
 -- are migrated, so GET /uploads/:uploadId and a repeated completion answer from
 -- here with the upload's CID. Written when the upload moves to migrating, in the
 -- same transaction. Rows are pruned after a retention period
--- (UPLOAD_COMPLETED_RETENTION_MS, 7 days) and removed with the user's account.
+-- (UPLOAD_COMPLETED_RETENTION_MS, 30 days) and removed with the user's account.
 CREATE TABLE IF NOT EXISTS uploads.completed_uploads (
   upload_id text PRIMARY KEY,
   "type" text NOT NULL,

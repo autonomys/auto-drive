@@ -202,8 +202,30 @@ describe('Upload routes answer client errors with their own status', () => {
       const response = await postChunk(upload.id, 0, Buffer.from('second'))
       expect(response.status).toBe(400)
       expect(await response.json()).toEqual({
-        error: 'Cannot replace already-processed part 0 with different content',
+        error: 'Cannot replace part 0 with different content',
       })
+    })
+
+    // Part 1 waits for part 0, so it is stored but not processed yet.
+    it('answers 400 when a part not yet processed is replaced with different content', async () => {
+      const upload = await createUpload()
+      const first = randomBytes(64)
+      expect((await postChunk(upload.id, 1, first)).status).toBe(200)
+
+      const response = await postChunk(upload.id, 1, randomBytes(64))
+      expect(response.status).toBe(400)
+      expect(await response.json()).toEqual({
+        error: 'Cannot replace part 1 with different content',
+      })
+      // The same bytes again change nothing.
+      expect((await postChunk(upload.id, 1, first)).status).toBe(200)
+      expect(
+        await (
+          await fetch(`${base}/uploads/${upload.id}`, {
+            headers: authHeaders(),
+          })
+        ).json(),
+      ).toMatchObject({ receivedChunks: [1], uploadedBytes: 64 })
     })
   })
 

@@ -328,8 +328,8 @@ export const config = {
     // a repeated completion with its CID. A client resuming after a crash
     // needs it for minutes, not forever.
     completedRetentionMs: Number(
-      env('UPLOAD_COMPLETED_RETENTION_MS', String(7 * 24 * 60 * 60 * 1000)),
-    ), // 7 days
+      env('UPLOAD_COMPLETED_RETENTION_MS', String(30 * 24 * 60 * 60 * 1000)),
+    ), // 30 days
     completedPruneIntervalMs: Number(
       env('UPLOAD_COMPLETED_PRUNE_INTERVAL_MS', '3600000'),
     ), // 1 hour

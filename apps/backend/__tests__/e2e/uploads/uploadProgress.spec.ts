@@ -239,8 +239,8 @@ describe('Upload progress', () => {
       return id
     }
     const day = 24 * 60 * 60 * 1000
-    const expired = await record(8 * day)
-    const kept = await record(6 * day)
+    const expired = await record(31 * day)
+    const kept = await record(29 * day)
 
     expect(await completedUploadsPruneJob._runPrune()).toBeGreaterThanOrEqual(1)
 

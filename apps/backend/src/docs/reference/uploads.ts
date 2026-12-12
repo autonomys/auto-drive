@@ -201,7 +201,7 @@ export const uploads = {
                   index: {
                     type: 'integer',
                     description:
-                      'Zero-based part index. Parts are joined in index order, in whatever order they arrive. Sending an index again with the same bytes is accepted; with different bytes it may be refused with 400 once that part has been processed. When resuming, keep the same part size so each index covers the same bytes as before.',
+                      'Zero-based part index. Parts are joined in index order, in whatever order they arrive. A part is never replaced: sending an index again with the same bytes is always safe and changes nothing, and sending it with different bytes is refused with 400. When resuming, keep the same part size so each index covers the same bytes as before.',
                   },
                 },
                 required: ['file', 'index'],
@@ -215,7 +215,7 @@ export const uploads = {
           },
           '400': {
             description:
-              'Invalid input, a different part already processed at this index, or the upload is completed and no longer accepts parts',
+              'Invalid input, different bytes for a part already stored at this index, or the upload is completed and no longer accepts parts',
           },
           '403': {
             description: 'The upload belongs to someone else',
@@ -252,7 +252,7 @@ export const uploads = {
         responses: {
           '200': {
             description:
-              'Upload completed successfully. Completing an upload that is already completed returns the same CID, for 7 days after it completed.',
+              'Upload completed successfully. Completing an upload that is already completed returns the same CID, for 30 days after it completed.',
             content: {
               'application/json': {
                 schema: {
@@ -279,7 +279,7 @@ export const uploads = {
       get: {
         summary: 'Uploads - Get the progress of an upload',
         description:
-          'Use this to resume an interrupted upload. Keep the upload id, send only the parts missing from receivedChunks with the same part size as before, then complete the upload. A resumed upload must send the same bytes as the first attempt: an encrypted upload can only be resumed from the same ciphertext, because encrypting again produces different bytes. For a folder upload, create each file again with the same relativeId, name, MIME type and upload options (the same file upload is returned) and resume it. A completed upload is answered for 7 days after it completed, and is not found after that.',
+          'Use this to resume an interrupted upload. Keep the upload id, send only the parts missing from receivedChunks with the same part size as before, then complete the upload. A resumed upload must send the same bytes as the first attempt: an encrypted upload can only be resumed from the same ciphertext, because encrypting again produces different bytes. For a folder upload, create each file again with the same relativeId, name, MIME type and upload options (the same file upload is returned) and resume it. A completed upload is answered for 30 days after it completed. After that it answers 404 like an unknown upload: if you may have completed it, look for the file in your own files (GET /objects/roots, matching on the name) before uploading it again.',
         tags: ['Auto Drive API'],
         servers: autoDriveServers,
         parameters: [
@@ -322,7 +322,7 @@ export const uploads = {
             type: 'string',
             enum: ['pending', 'completing', 'migrating', 'failed', 'completed'],
             description:
-              'pending: accepting parts or files. completing: completion is running. migrating: completed and the CID is known; the upload is being moved into storage. completed: finished (answered for 7 days). failed: completed, but moving it into storage failed; it is not retried. Only a pending upload accepts parts or files.',
+              'pending: accepting parts or files. completing: completion is running. migrating: completed and the CID is known; the upload is being moved into storage. completed: finished (answered for 30 days). A file in a folder upload stays migrating once it is done, until the folder upload is completed. failed: completed, but moving it into storage failed; it is not retried. Only a pending upload accepts parts or files.',
           },
           name: { type: 'string' },
           createdAt: { type: 'string', format: 'date-time' },

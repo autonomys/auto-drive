@@ -436,11 +436,27 @@ const uploadChunk = async (
 
         const lastProcessed = info.last_processed_part_index ?? -1
 
-        // An already-processed part is immutable — the streaming model cannot
-        // replace bytes already in the tree. An identical re-upload is a no-op;
-        // a divergent one is rejected rather than left inconsistent with the
-        // stored object (whose CID still reflects the original bytes).
-        if (index <= lastProcessed) {
+        // Stored at its declared position (PK is upload_id, part_index), so
+        // arrival order does not matter; the drain then processes whatever run
+        // is ready.
+        //
+        // A stored part is never replaced. A processed one is already in the
+        // tree, and replacing an unprocessed one would change the file without
+        // an error, as for a client that encrypted it again after a restart. The
+        // same bytes again are a no-op; different bytes are refused.
+        const added =
+          index > lastProcessed &&
+          (await filePartsRepository.addChunk(
+            {
+              upload_id: uploadId,
+              part_index: index,
+              data: chunkData,
+              created_at: new Date(),
+              updated_at: new Date(),
+            },
+            client,
+          )) !== null
+        if (!added) {
           const existing =
             await filePartsRepository.getChunkByUploadIdAndPartIndex(
               uploadId,
@@ -449,25 +465,13 @@ const uploadChunk = async (
             )
           if (existing && Buffer.compare(existing.data, chunkData) !== 0) {
             throw new BadRequestError(
-              `Cannot replace already-processed part ${index} with different content`,
+              `Cannot replace part ${index} with different content`,
             )
           }
-          return false
+          // An unprocessed part is drained again, in case an earlier drain
+          // stopped short.
+          return index > lastProcessed
         }
-
-        // Stored at its declared position (PK is upload_id, part_index), so
-        // arrival order does not matter; the drain then processes whatever run
-        // is ready.
-        await filePartsRepository.addChunk(
-          {
-            upload_id: uploadId,
-            part_index: index,
-            data: chunkData,
-            created_at: new Date(),
-            updated_at: new Date(),
-          },
-          client,
-        )
         // The next part in sequence is processed now, from the bytes in hand,
         // rather than read back from the database by the drain.
         if (index === lastProcessed + 1) {
