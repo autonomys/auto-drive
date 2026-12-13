@@ -61,7 +61,7 @@ The service supports multiple authentication providers:
 - Chain ID: partner origins accept 870 (mainnet) only. The `WEB3_AUTH_ALLOWED_ORIGINS` origins accept 870 and 490000 while explorer tabs opened before the explorer moved to 870 age out; a follow-up removes 490000 about a week after the explorer deploys
 - A partner origin accepts only the partner organization's end users, removed ones included, and an end user may sign in only for their own partner's origins: the explorer and every other origin refuse them. See [End users](#end-users)
 - Statement: a partner origin accepts exactly "Sign in to Auto Drive.". The `WEB3_AUTH_ALLOWED_ORIGINS` origins refuse the enrolment statement ("Enrol as a partner end user on Auto Drive.") and accept any other for now. So an enrolment proof is never exchanged for a session, and a sign-in message is never an enrolment proof
-- The signature is checked first. A sign-in refused after it verifies answers 401 with a `reason` as well as the `error`: `nonce_expired` (unknown, expired or already used; sign in again with a fresh nonce), `chain_not_allowed`, `origin_not_allowed` (an origin on neither list, or an end user at the explorer), `not_enrolled` (a partner origin, and the address isn't one of that partner's end users, whoever else's it may be), `account_closed` (one of that partner's end users who closed their account and hasn't been enrolled again) or `statement_not_allowed`. An expired message gets `nonce_expired` when its signature verifies as of its `issuedAt`. A signature that doesn't verify gets the 401 without a reason. A refused sign-in doesn't use up its nonce
+- The signature is checked first. A refused sign-in answers 401 with a `reason` as well as the `error`: `nonce_expired` (unknown, expired or already used; sign in again with a fresh nonce), `chain_not_allowed`, `origin_not_allowed` (an origin on neither list, or an end user at the explorer), `not_enrolled` (a partner origin, and the address isn't one of that partner's end users, whoever else's it may be), `account_closed` (one of that partner's end users who closed their account and hasn't been enrolled again) or `statement_not_allowed`. An expired message gets `nonce_expired` when its signature verifies as of its `issuedAt`. A signature that doesn't verify, a `domain` other than the `uri`'s host and an `address` other than the message's get the 401 without a reason. A refused sign-in doesn't use up its nonce
 - Uses wallet address as both user ID and username
 
 ### 5. **API Key Authentication**
@@ -179,9 +179,9 @@ yarn workspace auth lambda:build
 
 #### `POST /users/@me/accessToken`: Creates JWT session tokens for a signed-in user. Answers 403 for any API key, personal or organization, and for a session token
 
-#### `POST /users/@me/refreshToken`: Refreshes access token using refresh token. Partner end users get none: 403 for one issued to them earlier
+#### `POST /users/@me/refreshToken`: Refreshes access token using refresh token. Answers 401 for a refresh token that is missing, expired, invalidated or not issued by this service. Partner end users get none: 403 for one issued to them earlier
 
-#### `DELETE /users/@me/invalidateToken`: Invalidates a refresh token
+#### `DELETE /users/@me/invalidateToken`: Invalidates a refresh token. Answers 400 for a token that has expired or was not issued by this service
 
 #### `GET /users/@me`: Gets current user information with organization: `organizationId`, the user's `organizationRole` and, for partner end users, `customerReference`, `uploadQuotaBytes` and `endUserRemovedAt` (all three null for everyone else). With an API key, also the key's `apiKeyId` and `apiKeyScopes` (null for full access)
 
@@ -309,7 +309,7 @@ ALTER TABLE users.organization_membership_changes ADD COLUMN enrollment_signatur
 
 #### `POST /organizations/:organizationId/partner-origins`: Adds a partner origin (`{ origin, actor }`), stored lower case without a trailing slash. 400 unless it is an https origin (no path), 404 for an unknown organization, 409 if any organization has it already, if it is in `WEB3_AUTH_ALLOWED_ORIGINS` (a partner origin takes precedence, so it would lock out the explorer's wallet users) or if the organization is archived
 
-#### `DELETE /organizations/:organizationId/partner-origins?origin=`: Removes the partner origin given as `origin`, a query parameter because proxies decode `%2F` in a path. 400 without one, 404 if it is not an origin of this organization, 409 while the organization has end users, removed ones included
+#### `DELETE /organizations/:organizationId/partner-origins?origin=`: Removes the partner origin given in the `origin` query parameter. 400 without one, 404 if it is not an origin of this organization, 409 while the organization has end users, removed ones included
 
 ### API key scopes
 
