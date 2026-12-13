@@ -325,8 +325,8 @@ export const config = {
       env('UPLOAD_COMPLETION_CLAIM_STALE_MS', '3600000'),
     ), // 1 hour
     // How long a completed upload's record answers GET /uploads/:uploadId and
-    // a repeated completion with its CID. A client resuming after a crash
-    // needs it for minutes, not forever.
+    // a repeated completion with its CID. Long enough for a client that was
+    // offline for weeks to learn the CID of what it completed.
     completedRetentionMs: Number(
       env('UPLOAD_COMPLETED_RETENTION_MS', String(30 * 24 * 60 * 60 * 1000)),
     ), // 30 days

@@ -39,6 +39,9 @@ const start = (): void => {
     intervalMs: config.uploads.completedPruneIntervalMs,
     retentionMs: config.uploads.completedRetentionMs,
   })
+  // Once now as well, so a worker restarted more often than the interval
+  // still prunes.
+  safeCallback(runPrune)()
   pruneInterval = setInterval(
     safeCallback(runPrune),
     config.uploads.completedPruneIntervalMs,

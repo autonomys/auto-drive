@@ -4,6 +4,9 @@
 -- here with the upload's CID. Written when the upload moves to migrating, in the
 -- same transaction. Rows are pruned after a retention period
 -- (UPLOAD_COMPLETED_RETENTION_MS, 30 days) and removed with the user's account.
+--
+-- Apply before deploying the code: completing an upload writes here.
+SET LOCAL lock_timeout = '5s';
 CREATE TABLE IF NOT EXISTS uploads.completed_uploads (
   upload_id text PRIMARY KEY,
   "type" text NOT NULL,
@@ -20,7 +23,8 @@ CREATE INDEX IF NOT EXISTS completed_uploads_completed_at_idx
   ON uploads.completed_uploads (completed_at);
 
 -- A file in a folder upload is looked up by its relative ID on every create.
--- uploads.uploads holds only uploads that aren't migrated yet, so the build is
--- short.
+-- uploads.uploads keeps no row once an upload is migrated, only those still in
+-- progress, failed or abandoned, so the build is short. It blocks writes to the table while it runs, and
+-- lock_timeout stops it queueing behind a long transaction.
 CREATE INDEX IF NOT EXISTS uploads_root_upload_id_relative_id_idx
   ON uploads.uploads (root_upload_id, relative_id);

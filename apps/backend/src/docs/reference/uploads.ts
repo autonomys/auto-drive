@@ -154,7 +154,7 @@ export const uploads = {
           },
           '400': {
             description:
-              'Invalid input, or the folder upload is completed and no longer accepts files',
+              'Invalid input, the folder upload is completed and no longer accepts files, or a file with a different name, MIME type or upload options was already created for this relativeId. Retrying the same request will not succeed.',
           },
           '403': {
             description: 'The upload belongs to someone else',
@@ -165,7 +165,7 @@ export const uploads = {
           },
           '409': {
             description:
-              'A file with a different name, MIME type or upload options was already created for this relativeId, or the folder upload is being completed',
+              'The folder upload is being completed. Retry later: the file is answered if it was created, otherwise the folder upload no longer accepts files.',
           },
           '500': {
             description: 'Failed to create file in folder',
@@ -252,7 +252,7 @@ export const uploads = {
         responses: {
           '200': {
             description:
-              'Upload completed successfully. Completing an upload that is already completed returns the same CID, for 30 days after it completed.',
+              'Upload completed successfully. Completing an upload that is already completed returns the same CID, for 30 days after it completed. A failed upload answers 400 instead.',
             content: {
               'application/json': {
                 schema: {
@@ -262,12 +262,24 @@ export const uploads = {
               },
             },
           },
+          '400': {
+            description:
+              'The upload cannot be completed: parts are missing, its parts changed since an earlier attempt, or it failed or was aborted',
+          },
+          '402': {
+            description:
+              'Not enough upload credits. Top up and complete the upload again: the parts already sent are kept.',
+          },
           '403': {
             description: 'The upload belongs to someone else',
           },
           '404': {
             description:
               'No such upload, or a completed upload that belongs to someone else',
+          },
+          '409': {
+            description:
+              'Another request is completing this upload. Retry later: once it finishes, completing again returns the CID.',
           },
           '500': {
             description: 'Failed to complete upload',

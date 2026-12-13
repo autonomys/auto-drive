@@ -293,16 +293,23 @@ const createFileInFolder = async (
   assertNameFits(name)
 
   // The options say how the client encoded the bytes, so a retry that changed
-  // them must not get the file created with the old ones. Compared as stored:
-  // jsonb drops undefined fields.
-  const options = JSON.parse(JSON.stringify(uploadOptions ?? null))
+  // them must not get the file created with the old ones. Compared as stored
+  // (jsonb drops undefined fields), with empty options the same as none, as
+  // they are when the file is encoded.
+  const asStored = (value: unknown) => {
+    const stored = JSON.parse(JSON.stringify(value ?? null))
+    return stored && Object.keys(stored).length > 0 ? stored : null
+  }
+  const options = asStored(uploadOptions)
+  // 400, like a part sent again with different bytes: retrying can't fix it.
+  // 409 means the folder upload is being completed, which a retry can wait out.
   const sameFile = (file: UploadEntry): FileUpload => {
     if (
       file.name !== name ||
       file.mime_type !== mimeType ||
-      !isDeepStrictEqual(file.upload_options ?? null, options)
+      !isDeepStrictEqual(asStored(file.upload_options), options)
     ) {
-      throw new ConflictError(
+      throw new BadRequestError(
         `Upload ${uploadId} already has a file with relative ID ${relativeId}, with a different name, MIME type or upload options`,
       )
     }
@@ -1105,12 +1112,6 @@ export type UploadProgress = {
   children?: { relativeId: string | null; id: string; status: UploadStatus }[]
 }
 
-/**
- * What the server holds of an upload, so a client that was interrupted can
- * resume it: the parts it has received, the files of a folder upload, or the
- * CID once it is complete. 404 for an upload that is unknown or not the
- * caller's.
- */
 // From the record. Uploads that were already migrating when it was introduced
 // have none, and are answered from their root node while it is still there.
 const knownCid = async (uploadId: string): Promise<string | null> => {
@@ -1122,6 +1123,12 @@ const knownCid = async (uploadId: string): Promise<string | null> => {
   return BlockstoreUseCases.getUploadCID(uploadId).then(cidToString, () => null)
 }
 
+/**
+ * What the server holds of an upload, so a client that was interrupted can
+ * resume it: the parts it has received, the files of a folder upload, or the
+ * CID once it is complete. 404 for an upload that is unknown or not the
+ * caller's.
+ */
 const getUploadProgress = async (
   user: UserWithOrganization,
   uploadId: string,

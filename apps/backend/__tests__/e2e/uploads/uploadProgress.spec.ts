@@ -304,7 +304,7 @@ describe('Upload progress', () => {
     it('refuses the same relative ID with another name, MIME type or options', async () => {
       await expect(
         UploadsUseCases.createFileInFolder(user, folderId, 'a', 'other', null),
-      ).rejects.toThrow(ConflictError)
+      ).rejects.toThrow(BadRequestError)
       await expect(
         UploadsUseCases.createFileInFolder(
           user,
@@ -313,12 +313,12 @@ describe('Upload progress', () => {
           'a.txt',
           'text/plain',
         ),
-      ).rejects.toThrow(ConflictError)
+      ).rejects.toThrow(BadRequestError)
       await expect(
         UploadsUseCases.createFileInFolder(user, folderId, 'a', 'a.txt', null, {
           encryption: { algorithm: EncryptionAlgorithm.AES_256_GCM },
         }),
-      ).rejects.toThrow(ConflictError)
+      ).rejects.toThrow(BadRequestError)
     })
 
     it('matches options as stored, whatever their field order', async () => {
@@ -346,6 +346,37 @@ describe('Upload progress', () => {
         { compression: { chunkSize: 1, algorithm: CompressionAlgorithm.ZLIB } },
       )
       expect(again.id).toBe(created.id)
+    })
+
+    it('treats empty options as no options', async () => {
+      const otherFolder = (
+        await UploadsUseCases.createFolderUpload(user, 'folder', fileTree, null)
+      ).id
+      const created = await UploadsUseCases.createFileInFolder(
+        user,
+        otherFolder,
+        'empty',
+        'empty.txt',
+        null,
+        {},
+      )
+      const again = await UploadsUseCases.createFileInFolder(
+        user,
+        otherFolder,
+        'empty',
+        'empty.txt',
+        null,
+      )
+      const withUndefined = await UploadsUseCases.createFileInFolder(
+        user,
+        otherFolder,
+        'empty',
+        'empty.txt',
+        null,
+        { compression: undefined },
+      )
+      expect(again.id).toBe(created.id)
+      expect(withUndefined.id).toBe(created.id)
     })
 
     it('refuses new files while the folder upload is being completed', async () => {
