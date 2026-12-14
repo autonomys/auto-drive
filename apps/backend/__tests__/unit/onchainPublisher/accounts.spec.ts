@@ -258,6 +258,24 @@ describe('createAccountManager — wallet health and cooldown', () => {
     manager.stop()
   })
 
+  it('stays past a confirmed nonce when resyncing an unfunded wallet', async () => {
+    jest.useFakeTimers()
+    const api = makeMockApi()
+    const manager = await createAccountManager(api, () => [alice])
+
+    for (let i = 0; i < 2; i++) await manager.registerTransaction()
+
+    // 10 confirms, 11 is refused for fees, and the node asked is still at 10
+    await manager.releaseNonce(alice.address, 10, 'confirmed')
+    await manager.releaseNonce(alice.address, 11, 'unused')
+    await manager.markUnfunded(alice.address)
+    await jest.advanceTimersByTimeAsync(config.chain.unfundedCooldownMs + 100)
+
+    expect((await manager.registerTransaction()).nonce).toBe(11)
+
+    manager.stop()
+  })
+
   it('re-admits a topped-up wallet after cooldown expires', async () => {
     jest.useFakeTimers()
     const api = makeMockApi()
