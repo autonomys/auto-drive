@@ -88,11 +88,16 @@ const imageBlob = async (
   mockDetectedType = detectedType;
   mockStoredBytes = storedBytes;
   const { container } = render(<FilePreview metadata={metadata} />);
-  const image = await waitFor(() => {
-    const element = container.querySelector('img');
-    if (!element) throw new Error('image viewer not rendered yet');
-    return element;
-  });
+  // Sanitising an SVG at the size cap takes about 0.5 s locally and more than
+  // waitFor's default 1 s on a slow CI runner. Keep under Jest's 5 s timeout.
+  const image = await waitFor(
+    () => {
+      const element = container.querySelector('img');
+      if (!element) throw new Error('image viewer not rendered yet');
+      return element;
+    },
+    { timeout: 4000 },
+  );
   const blob = blobsByUrl.get(image.getAttribute('src') ?? '');
   if (!blob) throw new Error('image viewer shows no blob');
   return blob;
