@@ -33,7 +33,7 @@ import {
 import { deriveUserPublicId } from './users.js'
 import { EnrollmentProof, verifyEnrollmentProof } from './enrollmentProof.js'
 import { ApiKeysUseCases } from './apikeys.js'
-import { withTransaction } from '../drivers/pg.js'
+import { getDatabase, withTransaction } from '../drivers/pg.js'
 import {
   EnrollmentProofError,
   OrganizationConflictError,
@@ -548,11 +548,11 @@ const isUniqueViolation = (error: unknown) =>
  * entry nor the reason, so enrolment can't be used to learn whether an address
  * has an Auto Drive account: with the entry named, a batch whose second entry
  * is sure to conflict would tell, without enrolling anyone, whether the first
- * one did. The entry and reason are logged.
+ * one did. The entry (null when it isn't known) and reason are logged.
  */
 const enrollmentConflict = (
   organizationId: string,
-  index: number,
+  index: number | null,
   reason: string,
 ) => {
   logger.info('End user enrollment refused', { organizationId, index, reason })
@@ -844,10 +844,13 @@ const enrollEndUsers = async ({
       return enrolled
     })
   } catch (error) {
-    // A concurrent sign-up or enrolment took an address or reference first.
+    // A concurrent sign-up or enrolment took an address or reference first:
+    // answered as any other conflict.
     if (isUniqueViolation(error)) {
-      throw new OrganizationConflictError(
-        'An address or customer reference was taken by a concurrent request',
+      throw enrollmentConflict(
+        organizationId,
+        null,
+        'address or customer reference taken by a concurrent request',
       )
     }
     throw error
@@ -1005,6 +1008,21 @@ const listEndUsers = async ({
   return { endUsers: endUsers.map(toPartnerEndUser), totalCount }
 }
 
+// How many end users the organization has that are not removed: what the cap
+// counts.
+const countActiveEndUsers = async (organizationId: string): Promise<number> => {
+  const organization =
+    await organizationsRepository.getOrganizationById(organizationId)
+  if (!organization) {
+    throw new OrganizationNotFoundError('Organization not found')
+  }
+
+  return organizationMembersRepository.countActiveEndUsers(
+    organizationId,
+    await getDatabase(),
+  )
+}
+
 const getMembershipChanges = async (
   organizationId: string,
 ): Promise<OrganizationMembershipChange[]> => {
@@ -1042,6 +1060,7 @@ export const OrganizationsUseCases = {
   removeEndUser,
   setEndUserQuota,
   listEndUsers,
+  countActiveEndUsers,
   getMembershipChanges,
   listApiKeys,
   createApiKey,

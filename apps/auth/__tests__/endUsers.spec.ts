@@ -38,6 +38,7 @@ import { DeletionUseCases } from '../src/useCases/deletion.js'
 import { dbMigration } from './utils/dbMigrate.js'
 import { createUnonboardedUser } from './utils/mocks.js'
 import { addPartnerOrigin, signEnrollmentProof } from './utils/enrollmentProof.js'
+import { Web3Auth } from '../src/services/authManager/providers/web3.js'
 
 const ACTOR = 'org-admin-public-id'
 const WALLET = 'web3-wallet'
@@ -353,6 +354,38 @@ describe('End users', () => {
         enroll([endUser(probed, 'probe'), endUser(own, 'own', 2048)]),
       ).rejects.toThrow(conflict())
     }
+  })
+
+  it('answers an address a concurrent sign-up takes like any other conflict', async () => {
+    const address = newAddress()
+    const entry = {
+      ...endUser(address, 'customer-1'),
+      enrollmentProof: await proofFor(address),
+    }
+    // The address signs up after the enrolment read which addresses have a
+    // user, so creating its user fails on the unique key.
+    jest
+      .spyOn(usersRepository, 'getUsersByOAuthUserIds')
+      .mockImplementationOnce(async () => {
+        await UsersUseCases.onboardUser(
+          (await UsersUseCases.getUserByOAuthUser({
+            provider: WALLET,
+            id: address,
+          }))!,
+        )
+        return []
+      })
+
+    await expect(enroll([entry], { proofs: false })).rejects.toThrow(
+      conflict(),
+    )
+    expect((await membershipOf(address))?.role).not.toBe(
+      OrganizationRole.PartnerEndUser,
+    )
+    // A retry gets the same answer.
+    await expect(enroll([entry], { proofs: false })).rejects.toThrow(
+      conflict(),
+    )
   })
 
   it('refuses a customer reference another end user has, removed or not', async () => {
@@ -723,6 +756,77 @@ describe('End users', () => {
     )
   })
 
+  it('counts the end users that are not removed, as the cap does', async () => {
+    const count = () => OrganizationsUseCases.countActiveEndUsers(partnerId)
+    expect(await count()).toBe(0)
+
+    const [first, second, third] = [newAddress(), newAddress(), newAddress()]
+    await enroll([
+      endUser(first, 'c1'),
+      endUser(second, 'c2'),
+      endUser(third, 'c3'),
+    ])
+    expect(await count()).toBe(3)
+
+    // Neither removed end users nor closed accounts count.
+    await remove(second)
+    await closeAccount(third)
+    expect(await count()).toBe(1)
+    // Members and other organizations' end users don't count.
+    await OrganizationsUseCases.addMember({
+      organizationId: partnerId,
+      publicId: (await onboard()).publicId,
+      role: OrganizationRole.Member,
+      actor: ACTOR,
+    })
+    const otherPartner = (
+      await OrganizationsUseCases.createOrganization('Other')
+    ).id
+    await enroll([endUser(newAddress(), 'c1')], {
+      organizationId: otherPartner,
+    })
+    expect(await count()).toBe(1)
+
+    await expect(
+      OrganizationsUseCases.countActiveEndUsers('no-such-org'),
+    ).rejects.toBeInstanceOf(OrganizationNotFoundError)
+  })
+
+  it('reads members and the end-user count quickly with 10,000 end users', async () => {
+    const db = await getDatabase()
+    const member = await onboard()
+    await OrganizationsUseCases.addMember({
+      organizationId: partnerId,
+      publicId: member.publicId,
+      role: OrganizationRole.Member,
+      actor: ACTOR,
+    })
+    // Every tenth one removed.
+    await db.query(
+      `INSERT INTO users.users_organizations
+         (oauth_provider, oauth_user_id, organization_id, role,
+          customer_reference, end_user_removed_at)
+       SELECT $1, 'bulk-' || i, $2, $3, 'bulk-' || i,
+         CASE WHEN i % 10 = 0 THEN NOW() END
+       FROM generate_series(1, 10000) AS i`,
+      [WALLET, partnerId, OrganizationRole.PartnerEndUser],
+    )
+
+    const started = Date.now()
+    const [organization, active] = await Promise.all([
+      OrganizationsUseCases.getOrganization(partnerId),
+      OrganizationsUseCases.countActiveEndUsers(partnerId),
+    ])
+    const elapsed = Date.now() - started
+
+    expect(organization.memberships).toEqual([
+      { publicId: member.publicId, role: OrganizationRole.Member },
+    ])
+    expect(active).toBe(9000)
+    // The organization page waits on both. A generous bound, for slow CI.
+    expect(elapsed).toBeLessThan(500)
+  })
+
   it('leaves end users out of members, member counts and admin search', async () => {
     const member = await onboard()
     await OrganizationsUseCases.addMember({
@@ -880,6 +984,18 @@ describe('End users', () => {
       endUsers: [expect.objectContaining({ address })],
       totalCount: 1,
     })
+
+    expect((await call('GET', '/count', undefined, 'no')).status).toBe(401)
+    const counted = await call('GET', '/count')
+    expect(counted.status).toBe(200)
+    expect(await counted.json()).toEqual({ activeCount: 1 })
+    expect(
+      (
+        await fetch(`${baseUrl}/organizations/no-such-org/end-users/count`, {
+          headers: { authorization: `Bearer ${config.apiSecret}` },
+        })
+      ).status,
+    ).toBe(404)
 
     expect((await call('DELETE', `/${address}`, {})).status).toBe(400)
     expect(
@@ -1480,6 +1596,41 @@ describe('End users', () => {
       expect(
         results.find((r) => r.status === 'rejected')?.reason,
       ).toStrictEqual(conflict())
+    })
+
+    it('spends a nonce once when two organizations enrol with it concurrently', async () => {
+      // Different organizations don't wait for each other, so only the nonce
+      // can stop the second enrolment.
+      const otherPartner = (
+        await OrganizationsUseCases.createOrganization('Other')
+      ).id
+      const { nonce } = Web3Auth.createNonce()
+      const [first, second] = [newAddress(), newAddress()]
+      const requests = [
+        { address: first, organizationId: partnerId },
+        { address: second, organizationId: otherPartner },
+      ]
+      const proofs = await Promise.all(
+        requests.map(({ address, organizationId }) =>
+          proofFor(address, organizationId, { nonce }),
+        ),
+      )
+
+      const results = await Promise.allSettled(
+        requests.map(({ address, organizationId }, i) =>
+          enroll([withProof(endUser(address, 'customer-1'), proofs[i])], {
+            organizationId,
+            proofs: false,
+          }),
+        ),
+      )
+      expect(results.map((r) => r.status).sort()).toEqual([
+        'fulfilled',
+        'rejected',
+      ])
+      expect(
+        results.find((r) => r.status === 'rejected')?.reason,
+      ).toEqual(refusal('enrollment_proof_expired'))
     })
 
     it('answers a refused proof with its reason and entry, and takes 100 entries at the largest sizes', async () => {

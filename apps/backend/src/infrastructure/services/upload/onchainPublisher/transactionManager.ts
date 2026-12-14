@@ -13,7 +13,6 @@ import { createLogger } from '../../../drivers/logger.js'
 import { createAccountManager, NoFundedSignerError } from './accounts.js'
 import {
   hasReachedConfirmationDepth,
-  isAccountFault,
   isInsufficientFundsError,
   isStillCanonical,
 } from './confirmation.js'
@@ -21,6 +20,10 @@ import pLimit from 'p-limit'
 import { config } from '../../../../config.js'
 
 const logger = createLogger('upload:transactionManager')
+
+// `included` is set when the extrinsic reached a block at some point, so its
+// nonce can be spent even though the transaction did not succeed
+export type SubmissionResult = TransactionResult & { included?: boolean }
 
 /**
  * Submits a transaction and resolves only once it is durably published.
@@ -44,7 +47,7 @@ export const submitTransaction = (
   transaction: SubmittableExtrinsic<'promise'>,
   nonce: number,
   signal?: AbortSignal,
-): Promise<TransactionResult> => {
+): Promise<SubmissionResult> => {
   return new Promise((resolve, reject) => {
     const txHash = transaction.hash.toString()
     // Diagnostic: record the confirmation contract we are about to enforce for
@@ -63,6 +66,7 @@ export const submitTransaction = (
     let extrinsicUnsub: (() => void) | undefined
     let headsUnsub: (() => void) | undefined
     let isResolved = false
+    let included = false
     // The block the transaction is currently included in. A reorg can retract
     // the first inclusion block and re-include the extrinsic in a different
     // block, which surfaces as a fresh `isInBlock` event — so this is updated on
@@ -121,7 +125,7 @@ export const submitTransaction = (
         result.status,
         result.blockNumber !== undefined ? ` block=#${result.blockNumber}` : '',
       )
-      resolve(result)
+      resolve({ ...result, included })
     }
 
     const rejectOnce = (error: Error) => {
@@ -132,12 +136,11 @@ export const submitTransaction = (
     }
 
     // The publish task's overall timeout (config.publishing.taskTimeoutMs) aborts
-    // this signal when it fires. Settle as a non-fault failure so the account is
-    // resynced (not evicted, see isAccountFault) and — the reason for honoring
-    // the signal — cleanup() tears down the signAndSend / new-heads
-    // subscriptions. Without this the confirmation watch keeps running after the
-    // task has already been retried, and the orphaned watches multiply across
-    // retries.
+    // this signal when it fires. Settle as a failure so the account is resynced
+    // and — the reason for honoring the signal — cleanup() tears down the
+    // signAndSend / new-heads subscriptions. Without this the confirmation watch
+    // keeps running after the task has already been retried, and the orphaned
+    // watches multiply across retries.
     const onAbort = () => {
       logger.warn(
         'Transaction aborted before confirmation (task timeout). Tx hash: %s',
@@ -159,9 +162,9 @@ export const submitTransaction = (
     const armTimeout = () => {
       clearTimeout(timeoutHandle)
       timeoutHandle = setTimeout(() => {
-        // A timeout is transient (congestion / not yet confirmed), not an
-        // account fault. Resolve as a failure with a distinct status so the
-        // caller can resync the account's nonce rather than evict it.
+        // A timeout is transient (congestion / not yet confirmed). Resolve as a
+        // failure with a distinct status so the caller resyncs the account's
+        // nonce.
         logger.error(`Transaction timed out. Tx hash: ${txHash}`)
         resolveOnce({
           success: false,
@@ -408,6 +411,9 @@ export const submitTransaction = (
         keyPair,
         {
           nonce,
+          // Immortal, so the signature commits to the genesis hash rather
+          // than a recent block that a reorg could orphan
+          era: 0,
         },
         async (result: SubmittableResultValue) => {
           const { status, dispatchError } = result
@@ -415,6 +421,7 @@ export const submitTransaction = (
           logger.debug('Current status: %s, Tx hash: %s', status.type, txHash)
 
           if (status.isInBlock) {
+            included = true
             // Inclusion reached (possibly a re-inclusion after a reorg): give
             // the confirmation phase its own full timeout budget, independent of
             // however long inclusion took.
@@ -514,8 +521,8 @@ export const submitTransaction = (
               }
               // The transaction is already in a block (nonce consumed on-chain),
               // so a failed lookup here is transient: settle with a status that
-              // resyncs the account instead of evicting it, and let the node
-              // re-enter publishing rather than hang until the overall timeout.
+              // resyncs the account, and let the node re-enter publishing
+              // rather than hang until the overall timeout.
               resolveOnce({
                 success: false,
                 txHash,
@@ -524,6 +531,11 @@ export const submitTransaction = (
               })
             }
           } else if (status.isInvalid) {
+            // The node only reports Invalid for a transaction it had already
+            // accepted, so the key and nonce were good at submission. Its pool
+            // rejected it later: another transaction used its nonce, the
+            // wallet can no longer pay the fee, or an earlier transaction of
+            // the wallet was rejected.
             resolveOnce({
               success: false,
               txHash,
@@ -532,13 +544,20 @@ export const submitTransaction = (
             })
           } else if (status.isUsurped) {
             // Usurped = replaced by another transaction at the same nonce.
-            // Transient and not an account fault; resolve as a failure with a
-            // distinct status so the caller resyncs rather than evicts.
+            // Transient; resolve as a failure with a distinct status so the
+            // caller resyncs the nonce.
             resolveOnce({
               success: false,
               txHash,
               status: 'Usurped',
               error: 'Transaction usurped',
+            })
+          } else if (status.isDropped) {
+            resolveOnce({
+              success: false,
+              txHash,
+              status: 'Dropped',
+              error: 'Transaction dropped from the pool',
             })
           }
         },
@@ -564,6 +583,133 @@ const CAPACITY_SUMMARY_INTERVAL_MS = 60_000
 const percentile = (sorted: number[], p: number) =>
   sorted[Math.max(0, Math.ceil((p / 100) * sorted.length) - 1)]
 
+const PACING_FALLBACK_MS = 30_000
+
+type PacedPlace = {
+  // Takes the place in the current round, just before submitting
+  use: () => void
+  // Gives the place up without submitting
+  forgo: () => void
+  // For a resubmission after the node refused this one: the same place while
+  // its round is current, otherwise a new one, or undefined if aborted
+  renew: (signal?: AbortSignal) => Promise<PacedPlace | undefined>
+}
+
+// Lets at most `perHead` submissions through per new head, or per
+// PACING_FALLBACK_MS when no new head is seen. The allowance is reset, not
+// accumulated, so a burst after an idle spell is spread out too.
+const createSubmissionPacer = (perHead: number) => {
+  let allowance = perHead
+  let round = 0
+  let highestHead: number | undefined
+  // A submission is let through before it registers a nonce, and registering
+  // can wait behind nonce resyncs past the end of its round. Those still
+  // registering from earlier rounds each take a place in the current round
+  // when they finish, so that many places are kept back from new submissions.
+  // Nothing then waits here holding a nonce, and nonces are submitted in the
+  // order they were registered.
+  let carriedOver = 0
+  let registeringThisRound = 0
+  const waiters: Array<() => void> = []
+  let fallbackTimer: ReturnType<typeof setTimeout> | undefined
+
+  const place = (admittedIn: number): PacedPlace => {
+    let sentIn: number | undefined
+    const isCarriedOver = () => admittedIn !== round
+    return {
+      use: () => {
+        if (isCarriedOver()) {
+          carriedOver--
+          allowance--
+        } else {
+          registeringThisRound--
+        }
+        sentIn = round
+      },
+      forgo: () => {
+        if (isCarriedOver()) {
+          carriedOver--
+          admitWaiters()
+        } else {
+          registeringThisRound--
+        }
+      },
+      renew: (signal) => {
+        if (sentIn !== round) return acquire(signal)
+        registeringThisRound++
+        return Promise.resolve(place(round))
+      },
+    }
+  }
+
+  const admitWaiters = () => {
+    while (allowance > carriedOver && waiters.length > 0) {
+      allowance--
+      registeringThisRound++
+      waiters.shift()!()
+    }
+  }
+
+  const refill = () => {
+    round++
+    allowance = perHead
+    carriedOver += registeringThisRound
+    registeringThisRound = 0
+    admitWaiters()
+    clearTimeout(fallbackTimer)
+    fallbackTimer = setTimeout(onFallback, PACING_FALLBACK_MS)
+    fallbackTimer.unref()
+  }
+
+  const onFallback = () => {
+    const before = waiters.length
+    refill()
+    if (before > 0) {
+      logger.info(
+        'No new chain head for %ds; released %d of %d paced submissions',
+        PACING_FALLBACK_MS / 1000,
+        before - waiters.length,
+        before,
+      )
+    }
+  }
+
+  // A head subscription first sends the block that is already current, which
+  // the starting allowance covers, and sends it again when it resubscribes
+  const onHead = (headNumber: number) => {
+    const isNewHead = highestHead !== undefined && headNumber > highestHead
+    highestHead = Math.max(highestHead ?? headNumber, headNumber)
+    if (isNewHead) refill()
+  }
+
+  // Before registering a nonce. Resolves undefined if the task is aborted
+  // first, and an aborted task leaves the queue at once.
+  const acquire = (signal?: AbortSignal): Promise<PacedPlace | undefined> => {
+    if (signal?.aborted) return Promise.resolve(undefined)
+    if (allowance > carriedOver) {
+      allowance--
+      registeringThisRound++
+      return Promise.resolve(place(round))
+    }
+    return new Promise((resolve) => {
+      const onAbort = () => {
+        const index = waiters.indexOf(admit)
+        if (index !== -1) waiters.splice(index, 1)
+        resolve(undefined)
+      }
+      const admit = () => {
+        signal?.removeEventListener('abort', onAbort)
+        resolve(place(round))
+      }
+      waiters.push(admit)
+      signal?.addEventListener('abort', onAbort, { once: true })
+    })
+  }
+
+  refill()
+  return { acquire, onHead, waiting: () => waiters.length }
+}
+
 export const createTransactionManager = (
   customApi?: ApiPromise,
   customAccountManager?: Awaited<ReturnType<typeof createAccountManager>>,
@@ -574,6 +720,8 @@ export const createTransactionManager = (
     | undefined = customAccountManager
 
   const pLimitted = pLimit(config.params.maxConcurrentUploads)
+  const maxSubmissionsPerBlock = config.publishing.maxSubmissionsPerBlock
+  let pacer: ReturnType<typeof createSubmissionPacer> | undefined
 
   // Publisher capacity at INFO, so throughput can be measured without DEBUG
   // tracing: how long each transaction held a pLimit slot (acquired until
@@ -602,7 +750,7 @@ export const createTransactionManager = (
     const seconds = (ms: number | undefined) =>
       ms === undefined ? '-' : (ms / 1000).toFixed(1)
     logger.info(
-      'Publisher capacity: %d tx settled (%d ok), %d aborted in %ds, slot hold p50=%ss p95=%ss | in-flight %d/%d, queued %d',
+      'Publisher capacity: %d tx settled (%d ok), %d aborted in %ds, slot hold p50=%ss p95=%ss | in-flight %d/%d%s, queued %d',
       sorted.length,
       ok,
       abortedCount,
@@ -611,6 +759,7 @@ export const createTransactionManager = (
       seconds(percentile(sorted, 95)),
       pLimitted.activeCount,
       config.params.maxConcurrentUploads,
+      pacer ? ` (${pacer.waiting()} paced)` : '',
       pLimitted.pendingCount,
     )
   }
@@ -631,6 +780,48 @@ export const createTransactionManager = (
         )
         summaryTimer.unref()
       }
+      if (maxSubmissionsPerBlock > 0 && !pacer) {
+        const activePacer = createSubmissionPacer(maxSubmissionsPerBlock)
+        pacer = activePacer
+        logger.info(
+          'Publisher pacing on: at most %d new submissions per block',
+          maxSubmissionsPerBlock,
+        )
+        const throughputFloor = Math.ceil(
+          config.params.maxConcurrentUploads /
+            (config.chain.confirmationDepth + 1),
+        )
+        if (maxSubmissionsPerBlock < throughputFloor) {
+          logger.warn(
+            'PUBLISH_MAX_SUBMISSIONS_PER_BLOCK=%d is below %d (MAX_CONCURRENT_UPLOADS / (CHAIN_CONFIRMATION_DEPTH + 1), rounded up), so pacing limits publisher throughput',
+            maxSubmissionsPerBlock,
+            throughputFloor,
+          )
+        }
+
+        const headApi = api
+        headApi.rpc.chain
+          .subscribeNewHeads((header) =>
+            activePacer.onHead(header.number.toNumber()),
+          )
+          .catch((error) => {
+            logger.warn(
+              error as Error,
+              'Pacing head subscription failed to open; following heads by polling only',
+            )
+          })
+        // The subscription can stop delivering after a reconnect, as the
+        // confirmation watch also allows for
+        const headPoll = setInterval(() => {
+          headApi.rpc.chain
+            .getHeader()
+            .then((header) => activePacer.onHead(header.number.toNumber()))
+            .catch((error) =>
+              logger.debug(error as Error, 'Pacing head poll failed'),
+            )
+        }, config.chain.confirmationPollIntervalMs)
+        headPoll.unref()
+      }
     })
 
   const submit = async (
@@ -642,16 +833,28 @@ export const createTransactionManager = (
     const activeAccountManager = accountManager!
 
     const maxAttempts = 3
+    const abortedBeforeSubmission = (): TransactionResult => ({
+      success: false,
+      status: 'Aborted',
+      error: 'Publishing task aborted before submission',
+    })
 
     const executeTransaction = async (
       transaction: Transaction,
     ): Promise<TransactionResult> => {
+      let paced = pacer ? await pacer.acquire(signal) : undefined
+      if (signal?.aborted) {
+        paced?.forgo()
+        return abortedBeforeSubmission()
+      }
+
       let registration: Awaited<
         ReturnType<typeof activeAccountManager.registerTransaction>
       >
       try {
         registration = await activeAccountManager.registerTransaction()
       } catch (error) {
+        paced?.forgo()
         logger.error(
           error as Error,
           'Failed to register account for transaction submission',
@@ -669,12 +872,13 @@ export const createTransactionManager = (
 
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         const { account, nonce } = registration
-        const trx = activeApi.tx[transaction.module][transaction.method](
-          ...transaction.params,
-        )
+        paced?.use()
 
-        let result: TransactionResult
+        let result: SubmissionResult | undefined
         try {
+          const trx = activeApi.tx[transaction.module][transaction.method](
+            ...transaction.params,
+          )
           result = await submitTransaction(
             activeApi,
             account,
@@ -697,6 +901,16 @@ export const createTransactionManager = (
               status: 'Failed',
             }
           }
+        } finally {
+          await activeAccountManager.releaseNonce(
+            account.address,
+            nonce,
+            result?.success
+              ? 'confirmed'
+              : result?.included
+                ? 'included'
+                : 'unused',
+          )
         }
 
         if (result.status === 'InsufficientFunds') {
@@ -705,6 +919,10 @@ export const createTransactionManager = (
 
           // 2. Reroute within the same batch to another eligible wallet
           if (attempt < maxAttempts) {
+            if (paced) {
+              paced = await paced.renew(signal)
+              if (!paced) return abortedBeforeSubmission()
+            }
             try {
               const next = await activeAccountManager.registerTransaction()
               logger.warn(
@@ -717,6 +935,7 @@ export const createTransactionManager = (
               registration = next
               continue
             } catch (rerouteError) {
+              paced?.forgo()
               logger.error(
                 rerouteError as Error,
                 'Failed to register eligible account for rerouting transaction',
@@ -727,11 +946,7 @@ export const createTransactionManager = (
 
         if (!result.success && result.status !== 'InsufficientFunds') {
           try {
-            if (isAccountFault(result.status)) {
-              await activeAccountManager.removeAccount(account.address)
-            } else {
-              await activeAccountManager.resyncAccount(account.address)
-            }
+            await activeAccountManager.resyncAccount(account.address, nonce)
           } catch (recoveryError) {
             logger.error(
               recoveryError as Error,

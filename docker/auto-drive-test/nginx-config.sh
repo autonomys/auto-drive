@@ -8,6 +8,7 @@ SRC=${1:?usage: nginx-config.sh <directory with nginx.conf and backend.mainnet.p
 PUBLIC=$SRC/backend.mainnet.public.conf
 
 sed '/ssl_dhparam/d' "$SRC/nginx.conf" >/etc/nginx/nginx.conf
+install -D -m 644 "$SRC/security-headers.conf" /etc/nginx/snippets/security-headers.conf
 : >/etc/nginx/hasura.conf
 rm -f /etc/nginx/sites-enabled/default
 

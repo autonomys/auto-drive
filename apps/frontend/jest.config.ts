@@ -11,6 +11,8 @@ const config: Config = {
     // "services/api", "contexts/network", etc.) → src/<path>
     '^(utils|services|contexts|globalStates|components|hooks|app)/(.+)$':
       '<rootDir>/src/$1/$2',
+    // gql/* → the generated GraphQL types beside src (tsconfig paths alias)
+    '^gql/(.+)$': '<rootDir>/gql/$1',
     // @auto-drive/models → the TypeScript SOURCE of its user/payment types.
     //
     // Two problems, one mapper. The package publishes ESM ("export * from …")

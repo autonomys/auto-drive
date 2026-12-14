@@ -1,4 +1,4 @@
-import { env } from './utils/misc.js'
+import { corsOrigin, env } from './utils/misc.js'
 
 export const config = {
   port: env('AUTH_PORT', '3000'),
@@ -9,7 +9,7 @@ export const config = {
       'postgresql://postgres:postgres@localhost:5432/postgres',
     ),
   },
-  corsAllowedOrigins: process.env.CORS_ALLOWED_ORIGINS,
+  corsAllowedOrigins: corsOrigin(process.env.CORS_ALLOWED_ORIGINS),
   jwtSecret: env('JWT_SECRET'),
   jwtSecretAlgorithm: env('JWT_SECRET_ALGORITHM', 'RS256'),
   apiSecret: env('API_SECRET'),

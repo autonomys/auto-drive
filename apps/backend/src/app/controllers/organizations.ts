@@ -870,8 +870,6 @@ organizationsController.post(
   }),
 )
 
-// The origin is a query parameter: nginx decodes "%2F" in a path, which would
-// split it.
 organizationsController.delete(
   '/:organizationId/partner-origins',
   asyncSafeHandler(async (req: Request, res: Response) => {

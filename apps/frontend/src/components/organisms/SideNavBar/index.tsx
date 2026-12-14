@@ -47,7 +47,9 @@ export const SideNavbar = ({ networkId }: SideNavbarProps) => {
 
   const session = useContext(SessionContext);
 
-  const isLoggedIn = !!session?.data;
+  // A session whose token refresh failed has every call rejected: offer
+  // "Log In" rather than a signed-in UI with neither log in nor out.
+  const isLoggedIn = !!session?.data && !session.data.error;
   const isAdmin = isLoggedIn && user?.role === UserRole.Admin;
 
   const collapsed = state === 'collapsed';

@@ -15,9 +15,15 @@ export class NoFundedSignerError extends Error {
   }
 }
 
+export type NonceOutcome = 'unused' | 'included' | 'confirmed'
+
 export type AccountState = {
   pair: KeyringPair
   nonce: number
+  inFlightNonces: Set<number>
+  // Past the last nonce confirmed here. The node a resync asks can be behind
+  // the one that reported the confirmation.
+  confirmedUpTo: number
   unfundedUntil?: number // epoch ms; excluded from selection while set and in the future
   lastKnownFree?: bigint
 }
@@ -60,7 +66,7 @@ export const createAccountManager = async (
   const accountStates: Map<string, AccountState> = new Map()
 
   // All account operations are serialized through this single limiter
-  // to avoid race conditions with concurrent registrations, removals, and reroutes.
+  // to avoid race conditions with concurrent registrations, resyncs, and reroutes.
   const uniqueExec = pLimit(1)
   let trxCounter = 0
   let lastAllUnfundedAlertTime = 0
@@ -136,12 +142,10 @@ export const createAccountManager = async (
     const now = Date.now()
 
     for (const { account, nonce, freeBalance } of results) {
-      const existing = accountStates.get(account.address)
-      let unfundedUntil = existing?.unfundedUntil
+      let unfundedUntil: number | undefined
 
       // If initial balance is known to be below minSignerBalance, start cooldown
       if (
-        unfundedUntil === undefined &&
         freeBalance !== undefined &&
         freeBalance < config.chain.minSignerBalance
       ) {
@@ -158,6 +162,8 @@ export const createAccountManager = async (
       accountStates.set(account.address, {
         pair: account,
         nonce,
+        inFlightNonces: new Set(),
+        confirmedUpTo: 0,
         unfundedUntil,
         lastKnownFree: freeBalance,
       })
@@ -168,13 +174,6 @@ export const createAccountManager = async (
     let hasExpiredCooldown = false
     try {
       return await uniqueExec(async () => {
-        if (accountStates.size === 0) {
-          logger.warn(
-            'No accounts available, reinitializing before registration',
-          )
-          await initAccounts()
-        }
-
         const now = Date.now()
 
         const canQueryBalances =
@@ -210,7 +209,11 @@ export const createAccountManager = async (
 
         const selected = eligible[trxCounter % eligible.length]
         trxCounter++
-        const nonce = selected.nonce
+        // The node's next index does not count a transaction still on its way
+        // to the node, so a resync can rewind below a nonce that is still held
+        let nonce = selected.nonce
+        while (selected.inFlightNonces.has(nonce)) nonce++
+        selected.inFlightNonces.add(nonce)
         selected.nonce = nonce + 1
         return { account: selected.pair, nonce }
       })
@@ -262,38 +265,39 @@ export const createAccountManager = async (
       }
     })
 
-  const removeAccount = (address: string) =>
+  // Serialized so that a resync already waiting on the node, whose index can
+  // predate this transaction, cannot undo the move past a used nonce. Only a
+  // confirmed nonce raises the floor, since an included one can be reorged out
+  // and dropped.
+  const releaseNonce = (
+    address: string,
+    nonce: number,
+    outcome: NonceOutcome,
+  ) =>
     uniqueExec(async () => {
-      accountStates.delete(address)
-      logger.warn(
-        'Removed account %s from pool (%d remaining)',
-        address,
-        accountStates.size,
-      )
-
-      if (accountStates.size === 0) {
-        logger.warn('All accounts removed, reinitializing')
-        await initAccounts()
+      const state = accountStates.get(address)
+      if (!state) return
+      state.inFlightNonces.delete(nonce)
+      if (outcome === 'unused') return
+      state.nonce = Math.max(state.nonce, nonce + 1)
+      if (outcome === 'confirmed') {
+        state.confirmedUpTo = Math.max(state.confirmedUpTo, nonce + 1)
       }
     })
 
-  const resyncAccount = (address: string) =>
+  const resyncAccount = (address: string, failedNonce: number) =>
     uniqueExec(async () => {
-      let state = accountStates.get(address)
-      if (!state) {
-        const fresh = accountsProvider()
-        const pair = fresh.find((a) => a.address === address)
-        if (pair) {
-          state = { pair, nonce: 0 }
-          accountStates.set(address, state)
-        }
-      }
+      const state = accountStates.get(address)
+      if (!state) return
 
-      if (state) {
-        const nonce = await getOnChainNonce(api, address)
-        state.nonce = nonce
-        logger.info('Resynced account %s to on-chain nonce %d', address, nonce)
+      try {
+        const onChainNonce = await getOnChainNonce(api, address)
+        state.nonce = Math.max(onChainNonce, state.confirmedUpTo)
+      } catch (error) {
+        state.nonce = Math.min(state.nonce, failedNonce)
+        throw error
       }
+      logger.info('Resynced account %s to nonce %d', address, state.nonce)
     })
 
   // Concurrent callers (each registration that sees an expired cooldown, plus
@@ -385,7 +389,7 @@ export const createAccountManager = async (
 
   return {
     registerTransaction,
-    removeAccount,
+    releaseNonce,
     resyncAccount,
     markUnfunded,
     refreshBalances,

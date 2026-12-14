@@ -68,6 +68,9 @@ const addressParameter = {
 const endUsersAccess = (scopes: string) =>
   `For an API key of the organization itself (a key with scopes needs ${scopes}) and for its organization admins, signed in.`
 
+const concurrentChange =
+  'The change conflicted with concurrent ones and nothing was changed: send it again'
+
 // A refused enrollment never says whether an address has an Auto Drive user.
 const enrollmentConflict =
   'An entry conflicts with an existing user or end user: an address with another Auto Drive user or enrolled with another customer reference, a customer reference another end user has (removed or not), or another quota for an end user who is not removed. The message names neither the entry nor the reason. Also: more end users that are not removed than the organization may have, or an archived organization.'
@@ -203,6 +206,7 @@ export const organizations = {
           },
           '404': { description: 'Not a partner organization' },
           '409': { description: enrollmentConflict },
+          '503': { description: concurrentChange },
         },
       },
       get: {
@@ -293,6 +297,7 @@ export const organizations = {
             description:
               'Not a partner organization, or not an end user of the organization who is not removed',
           },
+          '503': { description: concurrentChange },
         },
       },
       delete: {
@@ -313,6 +318,7 @@ export const organizations = {
             description:
               'Not a partner organization, or not an end user of the organization',
           },
+          '503': { description: concurrentChange },
         },
       },
     },
@@ -653,7 +659,7 @@ export const organizations = {
         type: 'string',
         enum: ['files', 'end_user_enrollment', 'end_user_removal', 'usage'],
         description:
-          '`files`: /uploads, /objects, /downloads and /s3. `usage`: the usage report routes. `end_user_enrollment`: enrolling and listing the end users of the organization. `end_user_removal`: listing and removing them.',
+          '`files`: /uploads, /objects, /downloads and /s3. `usage`: the usage report routes. `end_user_enrollment`: enrolling and listing the end users of the organization, and changing their quotas. `end_user_removal`: listing and removing them.',
       },
     },
   },

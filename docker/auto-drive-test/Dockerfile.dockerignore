@@ -13,6 +13,7 @@
 !submodules/files-gateway
 !nginx/nginx.conf
 !nginx/backend.mainnet.public.conf
+!nginx/snippets/security-headers.conf
 !docker/auto-drive-test
 
 **/.env*

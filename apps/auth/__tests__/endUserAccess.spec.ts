@@ -73,6 +73,7 @@ const SERVICE = [
   'DELETE /organizations/:organizationId/members/:publicId',
   'POST /organizations/:organizationId/end-users',
   'GET /organizations/:organizationId/end-users',
+  'GET /organizations/:organizationId/end-users/count',
   'DELETE /organizations/:organizationId/end-users/:address',
   'PATCH /organizations/:organizationId/end-users/:address',
   'GET /organizations/:organizationId/partner-origins',
@@ -399,7 +400,7 @@ describe('Partner end user access', () => {
     const member = await UsersUseCases.onboardUser(createUnonboardedUser())
     signedIn = member!
 
-    const signIn = await send(EXCHANGE, 'custom-jwt')
+    const signIn = await send(EXCHANGE, member!.oauthProvider)
     const cookie = signIn.headers.get('set-cookie')?.split(';')[0]
     expect(cookie).toMatch(/^refreshToken=/)
     const response = await fetch(`${baseUrl}/users/@me/refreshToken`, {

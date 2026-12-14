@@ -2,7 +2,6 @@ import { describe, it, expect } from '@jest/globals'
 import {
   hasReachedConfirmationDepth,
   isStillCanonical,
-  isAccountFault,
   isInsufficientFundsError,
 } from '../../../src/infrastructure/services/upload/onchainPublisher/confirmation.js'
 
@@ -35,27 +34,6 @@ describe('confirmation helpers', () => {
 
     it('is false when a reorg replaced the inclusion block', () => {
       expect(isStillCanonical('0xdef', '0xabc')).toBe(false)
-    })
-  })
-
-  describe('isAccountFault', () => {
-    it('treats only Invalid as an account fault that evicts the signer', () => {
-      expect(isAccountFault('Invalid')).toBe(true)
-    })
-
-    it('treats chain/infrastructure and balance failures as non-evicting', () => {
-      for (const status of [
-        'Reorged',
-        'Timeout',
-        'Usurped',
-        'ConfirmationError',
-        'Failed',
-        'InsufficientFunds',
-        'InBlock',
-        undefined,
-      ]) {
-        expect(isAccountFault(status)).toBe(false)
-      }
     })
   })
 

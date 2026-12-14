@@ -120,6 +120,125 @@ describe('createAccountManager — wallet health and cooldown', () => {
     manager.stop()
   })
 
+  // What the transaction manager does when a transaction fails
+  const fail = async (
+    manager: Awaited<ReturnType<typeof createAccountManager>>,
+    nonce: number,
+  ) => {
+    await manager.releaseNonce(alice.address, nonce, 'unused')
+    return manager.resyncAccount(alice.address, nonce)
+  }
+
+  it('does not reissue a nonce still on its way to the node after a resync', async () => {
+    const api = makeMockApi()
+    const manager = await createAccountManager(api, () => [alice])
+
+    // 10, 11 and 12 are registered and all three fail
+    for (let i = 0; i < 3; i++) await manager.registerTransaction()
+
+    await fail(manager, 10)
+    // The retry takes 10 and has not reached the node, which still reports 10
+    expect((await manager.registerTransaction()).nonce).toBe(10)
+
+    await fail(manager, 11)
+    expect((await manager.registerTransaction()).nonce).toBe(11)
+
+    // A chain that has moved further on still wins
+    nonces[alice.address] = 20
+    await fail(manager, 12)
+    expect((await manager.registerTransaction()).nonce).toBe(20)
+
+    manager.stop()
+  })
+
+  it('reuses the failed nonces when the nonce lookup fails during a resync', async () => {
+    const api = makeMockApi()
+    const manager = await createAccountManager(api, () => [alice])
+
+    for (let i = 0; i < 3; i++) await manager.registerTransaction()
+
+    const nextIndex = api.rpc.system.accountNextIndex as unknown as jest.Mock<
+      (addr: string) => Promise<unknown>
+    >
+    nextIndex.mockRejectedValue(new Error('RPC unavailable'))
+    for (const failedNonce of [12, 10, 11]) {
+      await expect(fail(manager, failedNonce)).rejects.toThrow(
+        'RPC unavailable',
+      )
+    }
+
+    expect((await manager.registerTransaction()).nonce).toBe(10)
+
+    manager.stop()
+  })
+
+  it('rewinds to the next index the node reports when it falls below a nonce no longer held', async () => {
+    const api = makeMockApi()
+    const manager = await createAccountManager(api, () => [alice])
+
+    for (let i = 0; i < 4; i++) await manager.registerTransaction()
+
+    // 10 times out here while the node still holds all four
+    nonces[alice.address] = 14
+    await fail(manager, 10)
+
+    // The node then drops all four
+    nonces[alice.address] = 10
+    for (const nonce of [11, 12, 13]) await fail(manager, nonce)
+
+    expect((await manager.registerTransaction()).nonce).toBe(10)
+
+    manager.stop()
+  })
+
+  it('rewinds below a nonce whose transaction reached a block but did not confirm', async () => {
+    const api = makeMockApi()
+    const manager = await createAccountManager(api, () => [alice])
+
+    for (let i = 0; i < 2; i++) await manager.registerTransaction()
+
+    // 10 is reorged out and dropped, and 11 never reaches the node
+    await manager.releaseNonce(alice.address, 10, 'included')
+    await manager.resyncAccount(alice.address, 10)
+    await fail(manager, 11)
+
+    expect((await manager.registerTransaction()).nonce).toBe(10)
+
+    manager.stop()
+  })
+
+  it('moves past a used nonce even when a resync in progress reads an older index', async () => {
+    const api = makeMockApi()
+    const manager = await createAccountManager(api, () => [alice])
+
+    for (let i = 0; i < 2; i++) await manager.registerTransaction()
+
+    // 11 fails, and its resync asks the node before 10 has reached it
+    let answer!: () => void
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    const nextIndex = api.rpc.system.accountNextIndex as unknown as jest.Mock<
+      (addr: string) => Promise<unknown>
+    >
+    nextIndex.mockImplementationOnce(async () => {
+      await answered
+      return { toNumber: () => 10 }
+    })
+    await manager.releaseNonce(alice.address, 11, 'unused')
+    const resync = manager.resyncAccount(alice.address, 11)
+
+    // 10 is confirmed before that answer arrives
+    nonces[alice.address] = 11
+    const confirmed = manager.releaseNonce(alice.address, 10, 'confirmed')
+    answer()
+    await Promise.all([resync, confirmed])
+
+    expect((await manager.registerTransaction()).nonce).toBe(11)
+
+    manager.stop()
+  })
+
   it('re-admits a topped-up wallet after cooldown expires', async () => {
     jest.useFakeTimers()
     const api = makeMockApi()
@@ -255,23 +374,8 @@ describe('createAccountManager — wallet health and cooldown', () => {
 
       manager.stop()
     } finally {
-      ;(config.chain as Record<string, unknown>).signerBalanceCheckIntervalMs = origInterval
+      ;(config.chain as Record<string, unknown>).signerBalanceCheckIntervalMs =
+        origInterval
     }
-  })
-
-  it('preserves unfunded status across removeAccount/initAccounts', async () => {
-    const api = makeMockApi()
-    const manager = await createAccountManager(api, () => [alice, bob])
-
-    await manager.markUnfunded(alice.address)
-
-    // Removing bob empties the pool, triggering reinitialization
-    await manager.removeAccount(bob.address)
-
-    // Even after reinitialization, Alice must still be marked unfunded
-    const states = manager.getAccountStates()
-    expect(states.get(alice.address)?.unfundedUntil).toBeDefined()
-
-    manager.stop()
   })
 })
