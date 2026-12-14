@@ -193,12 +193,12 @@ const createFileInFolder = async (
 ): Promise<FileUpload> => {
   const upload = await uploadsRepository.getUploadEntryById(uploadId)
   if (!upload) {
-    throw new Error('Upload not found')
+    throw new ObjectNotFoundError('Upload not found')
   }
   await checkPermissions(upload, user)
 
   if (upload.type !== UploadType.FOLDER) {
-    throw new Error('Upload is not a folder')
+    throw new BadRequestError('Upload is not a folder')
   }
 
   // A folder upload has one customer reference, set when it is created, and
@@ -284,7 +284,7 @@ const uploadChunk = async (
   const upload = await uploadsRepository.getUploadEntryById(uploadId)
   if (!upload) {
     logger.error('Upload not found (uploadId=%s)', uploadId)
-    throw new Error('Upload not found')
+    throw new ObjectNotFoundError('Upload not found')
   }
   await checkPermissions(upload, user)
   // Refuses at once a part sent while a completion holds the row lock for its
@@ -374,7 +374,7 @@ const completeUpload = async (
   const upload = await uploadsRepository.getUploadEntryById(uploadId)
   if (!upload) {
     logger.warn('Upload not found (uploadId=%s)', uploadId)
-    throw new Error('Upload not found')
+    throw new ObjectNotFoundError('Upload not found')
   }
   await checkPermissions(upload, user)
 
@@ -431,7 +431,7 @@ const completeUpload = async (
     const current = await uploadsRepository.getUploadEntryById(uploadId)
     if (!current) {
       logger.warn('Upload not found (uploadId=%s)', uploadId)
-      throw new Error('Upload not found')
+      throw new ObjectNotFoundError('Upload not found')
     }
     if (current.status === UploadStatus.MIGRATING) {
       // The winner finished the whole completion — an easy window to hit for a
