@@ -10,7 +10,8 @@ import {
 import express from 'express'
 import http, { IncomingHttpHeaders, Server } from 'http'
 import { AddressInfo } from 'net'
-import { Readable } from 'stream'
+import { randomBytes } from 'crypto'
+import { PassThrough, Readable } from 'stream'
 import { deflateSync } from 'zlib'
 import { ok } from 'neverthrow'
 import { DownloadMetadata } from '@autonomys/file-server'
@@ -240,6 +241,26 @@ describe('GET /objects/:id/public decompression handling', () => {
     expect(res.body).toEqual(plain)
   })
 
+  it('inflates a multi-chunk stream that is still open after the header peek', async () => {
+    const plain = randomBytes(256 * 1024)
+    const compressed = deflateSync(plain)
+
+    mockPublicDownload(baseMetadata(), async () => {
+      const source = new PassThrough()
+      source.write(compressed.subarray(0, 1024))
+      setImmediate(() => source.end(compressed.subarray(1024)))
+      return source
+    })
+
+    const res = await rawGet(port, '/objects/pub-chunks/public', {
+      'sec-fetch-dest': 'image',
+      'sec-fetch-mode': 'no-cors',
+    })
+
+    expect(res.status).toBe(200)
+    expect(res.body.equals(plain)).toBe(true)
+  })
+
   it('streams uncompressed files unchanged', async () => {
     const plain = Buffer.from('uncompressed-file-contents')
 
@@ -304,10 +325,101 @@ describe('GET /objects/:id/public decompression handling', () => {
     })
 
     expect(res.status).toBe(500)
+    // The file's own representation headers must not label the JSON error.
+    expect(res.headers['content-type']).toMatch(/^application\/json\b/)
+    expect(res.headers['content-disposition']).toBeUndefined()
     expect(JSON.parse(res.body.toString('utf8'))).toEqual({
       error: 'Failed to stream data',
       details: 'upstream read failure',
     })
+  })
+
+  it('returns 500 JSON when the source stream failed before it was handed over', async () => {
+    mockPublicDownload(baseMetadata(), async () => {
+      const failed = new PassThrough()
+      failed.on('error', () => {})
+      failed.destroy(new Error('upstream gone'))
+      // Let the error and close events fire before the controller listens.
+      await new Promise((resolve) => setImmediate(resolve))
+      return failed
+    })
+
+    const res = await rawGet(port, '/objects/pub-failed/public', {
+      'sec-fetch-dest': 'image',
+      'sec-fetch-mode': 'no-cors',
+    })
+
+    expect(res.status).toBe(500)
+    expect(JSON.parse(res.body.toString('utf8'))).toEqual({
+      error: 'Failed to stream data',
+      details: 'upstream gone',
+    })
+  })
+
+  it('destroys the source stream when the client left before streaming started', async () => {
+    const compressed = deflateSync(randomBytes(256 * 1024))
+    const source = new PassThrough()
+    source.on('error', () => {})
+    source.write(compressed.subarray(0, 1024))
+    source.write(compressed.subarray(1024))
+
+    let markStarted!: () => void
+    const started = new Promise<void>((resolve) => (markStarted = resolve))
+    let release!: () => void
+    const released = new Promise<void>((resolve) => (release = resolve))
+    mockPublicDownload(baseMetadata(), async () => {
+      markStarted()
+      await released
+      return source
+    })
+
+    const serverSocketClosed = new Promise<void>((resolve) =>
+      server.once('connection', (socket) =>
+        socket.once('close', () => resolve()),
+      ),
+    )
+    const req = http.request({
+      hostname: '127.0.0.1',
+      port,
+      path: '/objects/pub-abort/public',
+      headers: { 'sec-fetch-dest': 'image', 'sec-fetch-mode': 'no-cors' },
+      agent: false,
+    })
+    req.on('error', () => {})
+    req.end()
+
+    await started
+    req.destroy()
+    await serverSocketClosed
+    release()
+
+    const closed = await new Promise<boolean>((resolve) => {
+      source.once('close', () => resolve(true))
+      setTimeout(() => resolve(source.destroyed), 2000)
+    })
+    expect(closed).toBe(true)
+  })
+
+  it('serves misflagged text raw when its first bytes only resemble a ZLIB header', async () => {
+    // "80" passes the method and checksum tests but sets FDICT.
+    const csv = Buffer.from('80,12,3\n')
+
+    mockPublicDownload(
+      baseMetadata({
+        name: 'numbers.csv',
+        mimeType: 'text/csv',
+        size: BigInt(csv.length),
+      }),
+      async () => Readable.from([csv]),
+    )
+
+    const res = await rawGet(port, '/objects/pub-csv/public', {
+      'sec-fetch-dest': 'empty',
+      'sec-fetch-mode': 'cors',
+    })
+
+    expect(res.status).toBe(200)
+    expect(res.body).toEqual(csv)
   })
 
   it('snapshots peeked bytes so reusing a pooled Buffer does not corrupt decompression', async () => {
@@ -355,5 +467,10 @@ describe('GET /objects/:id/public decompression handling', () => {
     expect(isValidZlibHeader(Buffer.from([0x78, 0xda]))).toBe(true)
     expect(isValidZlibHeader(Buffer.from([0x78]))).toBe(false)
     expect(isValidZlibHeader(Buffer.from('Hello'))).toBe(false)
+    // Pass the method and checksum tests, but set FDICT or CINFO > 7.
+    expect(isValidZlibHeader(Buffer.from('80'))).toBe(false)
+    expect(isValidZlibHeader(Buffer.from('(4'))).toBe(false)
+    expect(isValidZlibHeader(Buffer.from([0x78, 0xbb]))).toBe(false)
+    expect(isValidZlibHeader(Buffer.from([0x88, 0x1c]))).toBe(false)
   })
 })

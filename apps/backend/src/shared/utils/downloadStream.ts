@@ -1,13 +1,17 @@
 import { Request, Response } from 'express'
-import { Readable, pipeline } from 'stream'
+import { Readable, finished, pipeline } from 'stream'
 import { createInflate } from 'zlib'
 import { Logger } from '../../infrastructure/drivers/logger.js'
 
-// Validate ZLIB header (RFC 1950): CMF byte has method=8 (deflate)
-// in low nibble, and (CMF * 256 + FLG) must be divisible by 31.
+// Validate ZLIB header (RFC 1950): CMF byte has method=8 (deflate) in the low
+// nibble and a window size (CINFO) of at most 7 in the high nibble, FLG asks
+// for no preset dictionary (FDICT, which inflate here cannot supply), and
+// (CMF * 256 + FLG) must be divisible by 31.
 export const isValidZlibHeader = (chunk: Buffer): boolean =>
   chunk.length >= 2 &&
   (chunk[0] & 0x0f) === 8 &&
+  chunk[0] >> 4 <= 7 &&
+  (chunk[1] & 0x20) === 0 &&
   (chunk[0] * 256 + chunk[1]) % 31 === 0
 
 const readPrefix = (sourceStream: Readable, minBytes = 2): Promise<Buffer> =>
@@ -15,10 +19,11 @@ const readPrefix = (sourceStream: Readable, minBytes = 2): Promise<Buffer> =>
     const chunks: Buffer[] = []
     let totalBytes = 0
 
-    const cleanup = () => {
+    const settle = (err?: Error | null) => {
       sourceStream.removeListener('data', onData)
-      sourceStream.removeListener('error', onError)
-      sourceStream.removeListener('end', onEnd)
+      stopWatching()
+      if (err) reject(err)
+      else resolve(chunks.length === 1 ? chunks[0] : Buffer.concat(chunks))
     }
 
     const onData = (chunk: Buffer | Uint8Array) => {
@@ -29,55 +34,31 @@ const readPrefix = (sourceStream: Readable, minBytes = 2): Promise<Buffer> =>
       totalBytes += buf.length
       if (totalBytes >= minBytes) {
         sourceStream.pause()
-        cleanup()
-        resolve(chunks.length === 1 ? chunks[0] : Buffer.concat(chunks))
+        settle()
       }
     }
 
-    const onError = (err: Error) => {
-      cleanup()
-      reject(err)
-    }
-
-    const onEnd = () => {
-      cleanup()
-      resolve(
-        chunks.length === 0
-          ? Buffer.alloc(0)
-          : chunks.length === 1
-            ? chunks[0]
-            : Buffer.concat(chunks),
-      )
-    }
-
+    // Settles on end, error or close, and also when the stream failed or
+    // closed before this was called, which a plain 'error' listener misses.
+    const stopWatching = finished(sourceStream, settle)
     sourceStream.on('data', onData)
-    sourceStream.on('error', onError)
-    sourceStream.on('end', onEnd)
     sourceStream.resume()
   })
 
-const prependChunk = async function* (first: Buffer, rest: Readable) {
-  if (first.length > 0) yield first
-  yield* rest
-}
-
-const handlePipelineError = (
-  res: Response,
+// pipeline has already destroyed every stream, the response included, when
+// this runs, so nothing more can be sent. A client that went away is routine.
+const logPipelineError = (
   logger: Logger,
   logMessage: string,
   context: string,
 ) => {
-  return (err: Error | null) => {
+  return (err: NodeJS.ErrnoException | null) => {
     if (!err) return
-    logger.error(logMessage, context, err)
-    if (!res.headersSent) {
-      res.status(500).json({
-        error: 'Failed to stream data',
-        details: err.message,
-      })
-    } else {
-      res.destroy()
+    if (err.code === 'ERR_STREAM_PREMATURE_CLOSE') {
+      logger.debug(logMessage, context, err)
+      return
     }
+    logger.error(logMessage, context, err)
   }
 }
 
@@ -111,7 +92,7 @@ export const streamDownloadResponse = async (
     pipeline(
       sourceStream,
       res,
-      handlePipelineError(res, logger, 'Error streaming data for %s', context),
+      logPipelineError(logger, 'Error streaming data for %s', context),
     )
     return
   }
@@ -120,16 +101,42 @@ export const streamDownloadResponse = async (
   // data is actually uncompressed (upload-side metadata mismatch).
   // Validate the ZLIB header on the leading bytes BEFORE committing to
   // the decompression pipeline to avoid a crash mid-stream.
-  const firstChunk = await readPrefix(sourceStream, 2)
-  const combinedStream = Readable.from(prependChunk(firstChunk, sourceStream))
+  let firstChunk: Buffer
+  try {
+    firstChunk = await readPrefix(sourceStream, 2)
+  } catch (error) {
+    // The caller answers with JSON, which must not carry the file's headers.
+    res.removeHeader('Content-Type')
+    res.removeHeader('Content-Disposition')
+    res.removeHeader('Accept-Ranges')
+    throw error
+  }
 
-  if (isValidZlibHeader(firstChunk)) {
+  const isZlib = isValidZlibHeader(firstChunk)
+  if (!isZlib && firstChunk.length > 0) {
+    logger.warn(
+      'Invalid ZLIB header for %s — metadata claims compression ' +
+        'but stored data is not compressed. Serving raw data.',
+      context,
+    )
+  }
+
+  // Put the peeked bytes back and pipe the source itself, so that pipeline
+  // destroys it if the client is gone or anything else fails. If the peek
+  // read the whole body, the source has ended and cannot take them back.
+  let body = sourceStream
+  if (sourceStream.readableEnded) {
+    body = Readable.from([firstChunk])
+  } else {
+    sourceStream.unshift(firstChunk)
+  }
+
+  if (isZlib) {
     pipeline(
-      combinedStream,
+      body,
       createInflate(),
       res,
-      handlePipelineError(
-        res,
+      logPipelineError(
         logger,
         'Error streaming/decompressing data for %s',
         context,
@@ -138,19 +145,10 @@ export const streamDownloadResponse = async (
     return
   }
 
-  if (firstChunk.length > 0) {
-    logger.warn(
-      'Invalid ZLIB header for %s — metadata claims compression ' +
-        'but stored data is not compressed. Serving raw data.',
-      context,
-    )
-  }
-
   pipeline(
-    combinedStream,
+    body,
     res,
-    handlePipelineError(
-      res,
+    logPipelineError(
       logger,
       'Error streaming raw fallback data for %s',
       context,
