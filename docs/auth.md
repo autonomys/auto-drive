@@ -179,9 +179,9 @@ yarn workspace auth lambda:build
 
 #### `POST /users/@me/accessToken`: Creates JWT session tokens for a signed-in user. Answers 403 for any API key, personal or organization, and for a session token
 
-#### `POST /users/@me/refreshToken`: Refreshes access token using refresh token. Partner end users get none: 403 for one issued to them earlier
+#### `POST /users/@me/refreshToken`: Refreshes access token using refresh token. Answers 401 for a refresh token that is missing, expired, invalidated or not issued by this service. Partner end users get none: 403 for one issued to them earlier
 
-#### `DELETE /users/@me/invalidateToken`: Invalidates a refresh token
+#### `DELETE /users/@me/invalidateToken`: Invalidates a refresh token. Answers 400 for a token that has expired or was not issued by this service
 
 #### `GET /users/@me`: Gets current user information with organization: `organizationId`, the user's `organizationRole` and, for partner end users, `customerReference`, `uploadQuotaBytes` and `endUserRemovedAt` (all three null for everyone else). With an API key, also the key's `apiKeyId` and `apiKeyScopes` (null for full access)
 
@@ -309,7 +309,7 @@ ALTER TABLE users.organization_membership_changes ADD COLUMN enrollment_signatur
 
 #### `POST /organizations/:organizationId/partner-origins`: Adds a partner origin (`{ origin, actor }`), stored lower case without a trailing slash. 400 unless it is an https origin (no path), 404 for an unknown organization, 409 if any organization has it already, if it is in `WEB3_AUTH_ALLOWED_ORIGINS` (a partner origin takes precedence, so it would lock out the explorer's wallet users) or if the organization is archived
 
-#### `DELETE /organizations/:organizationId/partner-origins?origin=`: Removes the partner origin given as `origin`, a query parameter because proxies decode `%2F` in a path. 400 without one, 404 if it is not an origin of this organization, 409 while the organization has end users, removed ones included
+#### `DELETE /organizations/:organizationId/partner-origins?origin=`: Removes the partner origin given in the `origin` query parameter. 400 without one, 404 if it is not an origin of this organization, 409 while the organization has end users, removed ones included
 
 ### API key scopes
 

@@ -266,6 +266,15 @@ export const config = {
     // transactionTimeoutMs or run under sustained congestion. The real cure is
     // the confirmation-watch fix (separate PR); this is containment.
     taskTimeoutMs: positiveIntEnv('PUBLISH_TASK_TIMEOUT_MS', 3600000),
+    // Spreads publisher submissions evenly across blocks: at most this many new
+    // transactions are submitted per new chain head, or per 30 s when no head
+    // arrives. 0 turns pacing off. Each transaction holds its slot for at least
+    // CHAIN_CONFIRMATION_DEPTH + 1 blocks, so a value of at least
+    // MAX_CONCURRENT_UPLOADS / (CHAIN_CONFIRMATION_DEPTH + 1) keeps throughput.
+    maxSubmissionsPerBlock: nonNegativeIntEnv(
+      'PUBLISH_MAX_SUBMISSIONS_PER_BLOCK',
+      0,
+    ),
   },
   publishingRecovery: {
     intervalMs: Number(env('PUBLISHING_RECOVERY_INTERVAL_MS', '300000')), // 5 minutes
