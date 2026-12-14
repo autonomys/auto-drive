@@ -25,7 +25,10 @@ import {
   UploadType,
   UserWithOrganization,
 } from '@auto-drive/models'
-import { BadRequestError } from '../../../src/errors/index.js'
+import {
+  BadRequestError,
+  ObjectNotFoundError,
+} from '../../../src/errors/index.js'
 import { MetadataType } from '@autonomys/auto-dag-data'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -199,6 +202,41 @@ describe('UploadsUseCases.completeUpload idempotency', () => {
     await expect(
       UploadsUseCases.completeUpload(mockUser, upload.id),
     ).rejects.toThrow(/Upload not found/)
+  })
+
+  // Migration removes the upload once it has copied the nodes out. A retry that
+  // read the row as MIGRATING just before then finds no root node: the upload is
+  // gone, so the client gets a 404, not a 500.
+  it('reports a not-found upload when migration removed it mid-retry', async () => {
+    jest
+      .spyOn(uploadsRepository, 'getUploadEntryById')
+      .mockResolvedValueOnce(upload)
+      .mockResolvedValue(null)
+    jest
+      .spyOn(BlockstoreUseCases, 'getUploadCID')
+      .mockRejectedValue(
+        new UnrecoverableUploadError('Upload not found', upload.id),
+      )
+
+    await expect(
+      UploadsUseCases.completeUpload(mockUser, upload.id),
+    ).rejects.toBeInstanceOf(ObjectNotFoundError)
+  })
+
+  // A MIGRATING row without a single root node is broken, not gone.
+  it('keeps the error when the row is still there', async () => {
+    jest
+      .spyOn(uploadsRepository, 'getUploadEntryById')
+      .mockResolvedValue(upload)
+    const broken = new UnrecoverableUploadError(
+      'Invalid number of blockstore entries',
+      upload.id,
+    )
+    jest.spyOn(BlockstoreUseCases, 'getUploadCID').mockRejectedValue(broken)
+
+    await expect(
+      UploadsUseCases.completeUpload(mockUser, upload.id),
+    ).rejects.toBe(broken)
   })
 
   // The winner can fail fast (insufficient credits, a gap in the stored parts)

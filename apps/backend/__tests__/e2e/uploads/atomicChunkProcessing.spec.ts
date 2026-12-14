@@ -28,7 +28,11 @@ import { filePartsRepository } from '../../../src/infrastructure/repositories/up
 import { fileProcessingInfoRepository } from '../../../src/infrastructure/repositories/uploads/fileProcessingInfo.js'
 import { uploadsRepository } from '../../../src/infrastructure/repositories/uploads/uploads.js'
 import { toBlockstoreRow } from '../../../src/infrastructure/services/upload/uploadProcessorCache/blockstore.js'
-import { BadRequestError, ConflictError } from '../../../src/errors/index.js'
+import {
+  BadRequestError,
+  ConflictError,
+  ObjectNotFoundError,
+} from '../../../src/errors/index.js'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -401,15 +405,35 @@ describe('atomic per-part processing', () => {
     ).rejects.toBeInstanceOf(ConflictError)
     await uploadsRepository.releaseUploadCompletionClaim(uploadId)
 
+    // Past completion the upload answers as gone, as it will once migration has
+    // removed the row.
     await expectCleanResult(uploadId, name, file)
     const rows = await chunkRows(uploadId)
     await expect(
       UploadsUseCases.uploadChunk(user, uploadId, 1, late),
-    ).rejects.toBeInstanceOf(BadRequestError)
+    ).rejects.toBeInstanceOf(ObjectNotFoundError)
     expect(await chunkRows(uploadId)).toBe(rows)
     expect(
       await filePartsRepository.getPartIndicesGreaterThan(uploadId, 0),
     ).toEqual([])
+  })
+
+  // An abort can finish between a part's first read of the upload and its row
+  // lock. The part then finds the upload gone and answers 404, not 500.
+  it('answers not found for a part that loses the race with an abort', async () => {
+    const uploadId = await createUpload('aborted.bin')
+    const pending = await uploadsRepository.getUploadEntryById(uploadId)
+    expect((await UploadsUseCases.abortUpload(user, uploadId)).isOk()).toBe(
+      true,
+    )
+
+    jest
+      .spyOn(uploadsRepository, 'getUploadEntryById')
+      .mockResolvedValueOnce(pending)
+    await expect(
+      UploadsUseCases.uploadChunk(user, uploadId, 0, randomBytes(1000)),
+    ).rejects.toBeInstanceOf(ObjectNotFoundError)
+    expect(await chunkRows(uploadId)).toBe(0)
   })
 
   // A checked-out client has no pool 'error' listener, so without one of its own
