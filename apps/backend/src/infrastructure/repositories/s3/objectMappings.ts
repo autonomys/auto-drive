@@ -1,6 +1,7 @@
 import { S3ObjectListing } from '@autonomys/file-server'
 import pg from 'pg'
 import { getDatabase } from '../../drivers/pg.js'
+import { escapeLikePattern } from '../../../shared/utils/misc.js'
 import { ownershipSQL } from '../objects/ownership.js'
 
 export type { S3ObjectListing }
@@ -329,10 +330,7 @@ const listObjectVersions = async (
 ): Promise<S3ObjectVersionListingRow[]> => {
   const db = await getDatabase()
 
-  const escapedPrefix = prefix
-    .replace(/\\/g, '\\\\')
-    .replace(/%/g, '\\%')
-    .replace(/_/g, '\\_')
+  const escapedPrefix = escapeLikePattern(prefix)
 
   // Scope filter shared by the key-selection CTE and the row fetch. ov.key alone
   // is not unique across owners/buckets, so it is re-applied on the outer query.
@@ -706,12 +704,8 @@ const listObjects = async (
   `
 
   // Escape LIKE special characters so literal occurrences in the prefix
-  // don't accidentally match unrelated keys. Backslash must be escaped first
-  // (before we introduce new backslashes for % and _).
-  const escapedPrefix = prefix
-    .replace(/\\/g, '\\\\')
-    .replace(/%/g, '\\%')
-    .replace(/_/g, '\\_')
+  // don't accidentally match unrelated keys.
+  const escapedPrefix = escapeLikePattern(prefix)
 
   let text: string
   let values: unknown[]
