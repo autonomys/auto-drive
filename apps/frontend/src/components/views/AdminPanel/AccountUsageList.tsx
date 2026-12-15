@@ -19,7 +19,7 @@ import {
   TableBodyCell,
 } from '@/components/molecules/Table/TableBody';
 import { UsageDaysPicker } from '@/components/views/UsageReport/UsageDaysPicker';
-import { formatBytes } from '@/utils/number';
+import { formatStorageSize } from '@/utils/number';
 import { formatCid } from '@/utils/table';
 import { formatAi3 } from '@/utils/credits';
 import { useDebounce } from '@/hooks/useDebounce';
@@ -30,7 +30,7 @@ import {
   UsageDays,
 } from '@/utils/usageReport';
 
-const bytes = (value: string) => formatBytes(Number(value));
+const bytes = (value: string) => formatStorageSize(Number(value));
 
 // The most rows the backend returns; a full page means the list is cut off.
 const ACCOUNT_LIMIT = 1000;
@@ -82,15 +82,17 @@ export const AccountUsageList = () => {
               <TableHeadCell>Uploads</TableHeadCell>
               <TableHeadCell>Upload size</TableHeadCell>
               <TableHeadCell>AI3 value</TableHeadCell>
+              <TableHeadCell>Paid with free credits</TableHeadCell>
               <TableHeadCell>Download size</TableHeadCell>
-              <TableHeadCell>Credits granted</TableHeadCell>
+              <TableHeadCell>Credits purchased</TableHeadCell>
+              <TableHeadCell>Free credits granted</TableHeadCell>
             </TableHeadRow>
           </TableHead>
           <TableBody>
             {!range || isLoading || error || !accounts?.length ? (
               <TableBodyRow>
                 <TableBodyCell
-                  colSpan={6}
+                  colSpan={8}
                   className='py-6 text-center text-gray-500'
                 >
                   {!range ? (
@@ -134,8 +136,14 @@ export const AccountUsageList = () => {
                   <TableBodyCell>
                     {formatAi3(BigInt(account.ai3Value))}
                   </TableBodyCell>
+                  <TableBodyCell>
+                    {bytes(account.freeCreditBytes)}
+                  </TableBodyCell>
                   <TableBodyCell>{bytes(account.downloadBytes)}</TableBodyCell>
                   <TableBodyCell>{bytes(account.grantedBytes)}</TableBodyCell>
+                  <TableBodyCell>
+                    {bytes(account.freeCreditsGrantedBytes)}
+                  </TableBodyCell>
                 </TableBodyRow>
               ))
             )}

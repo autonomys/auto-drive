@@ -1,3 +1,4 @@
+import pg from 'pg'
 import { getDatabase } from '../../drivers/pg.js'
 
 type Ownership = {
@@ -48,22 +49,45 @@ const updateDeletedAt = async (
   })
 }
 
+// Moves the user's ownership of a cid to Trash at `markedAsDeleted`, unless it
+// is already there or the user has none. Returns whether it moved.
+const markAsDeletedIfActive = async (
+  provider: string,
+  userId: string,
+  cid: string,
+  markedAsDeleted: Date,
+  client?: pg.PoolClient,
+): Promise<boolean> => {
+  const db = client ?? (await getDatabase())
+
+  const result = await db.query({
+    text: 'UPDATE object_ownership SET marked_as_deleted = $1 WHERE cid = $2 AND oauth_provider = $3 AND oauth_user_id = $4 AND marked_as_deleted IS NULL',
+    values: [markedAsDeleted, cid, provider, userId],
+  })
+  return (result.rowCount ?? 0) > 0
+}
+
+// Takes the user's ownership of a cid out of Trash. Returns whether it was there.
+const restoreIfDeleted = async (
+  provider: string,
+  userId: string,
+  cid: string,
+  client?: pg.PoolClient,
+): Promise<boolean> => {
+  const db = client ?? (await getDatabase())
+
+  const result = await db.query({
+    text: 'UPDATE object_ownership SET marked_as_deleted = NULL WHERE cid = $1 AND oauth_provider = $2 AND oauth_user_id = $3 AND marked_as_deleted IS NOT NULL',
+    values: [cid, provider, userId],
+  })
+  return (result.rowCount ?? 0) > 0
+}
+
 const getOwnerships = async (cid: string): Promise<Ownership[]> => {
   const db = await getDatabase()
 
   const result = await db.query<Ownership>({
     text: 'SELECT * FROM object_ownership WHERE cid = $1 AND marked_as_deleted IS NULL',
-    values: [cid],
-  })
-
-  return result.rows
-}
-
-const getDeletedOwnerships = async (cid: string): Promise<Ownership[]> => {
-  const db = await getDatabase()
-
-  const result = await db.query<Ownership>({
-    text: 'SELECT * FROM object_ownership WHERE cid = $1 AND marked_as_deleted IS NOT NULL',
     values: [cid],
   })
 
@@ -80,6 +104,29 @@ const getAllOwnerships = async (cid: string): Promise<Ownership[]> => {
   })
 
   return result.rows
+}
+
+// Whether the user has a row, removed or not, for the cid or for a root object
+// that contains it: an admin row (they uploaded it) only, if `adminOnly`.
+const isOwner = async (
+  cid: string,
+  provider: string,
+  userId: string,
+  adminOnly = false,
+): Promise<boolean> => {
+  const db = await getDatabase()
+
+  const result = await db.query<{ owned: boolean }>({
+    text: `SELECT EXISTS (
+        SELECT 1 FROM object_ownership
+        WHERE oauth_provider = $2 AND oauth_user_id = $3
+          AND (cid = $1 OR cid IN (SELECT root_cid FROM metadata WHERE head_cid = $1))
+          AND (is_admin OR NOT $4)
+      ) AS owned`,
+    values: [cid, provider, userId, adminOnly],
+  })
+
+  return result.rows[0].owned
 }
 
 const getAdmins = async (cid: string): Promise<Ownership[]> => {
@@ -174,9 +221,11 @@ export const ownershipRepository = {
   setUserAsOwner,
   setUserAsAdmin,
   updateDeletedAt,
+  markAsDeletedIfActive,
+  restoreIfDeleted,
   getOwnerships,
-  getDeletedOwnerships,
   getAllOwnerships,
+  isOwner,
   getAdmins,
   getAdminOwnershipState,
 }

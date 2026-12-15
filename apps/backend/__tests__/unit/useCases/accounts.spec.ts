@@ -73,6 +73,12 @@ describe('AccountsUseCases', () => {
         isPartner: false,
         maxPurchasedBytes: null,
         creditExpiryDays: null,
+        monthlyFreeUploadBytes: 0,
+        maxEndUserQuotaBytes: 0,
+        defaultEndUserQuotaBytes: null,
+        dailyUploadLimitBytes: null,
+        dailyUploadLimitOff: false,
+        endUserDownloadMultiple: 3,
         uploadLimit: 1000,
         downloadLimit: 1000,
       }
@@ -103,6 +109,8 @@ describe('AccountsUseCases', () => {
           downloadLimit: 5000,
           maxPurchasedBytes: null,
           creditExpiryDays: null,
+          monthlyFreeUploadBytes: 0,
+          endUserDownloadMultiple: 3,
         },
         'pub1',
         undefined,
@@ -120,6 +128,12 @@ describe('AccountsUseCases', () => {
         downloadLimit: 1000,
         maxPurchasedBytes: 5000,
         creditExpiryDays: 30,
+        monthlyFreeUploadBytes: 0,
+        maxEndUserQuotaBytes: 0,
+        defaultEndUserQuotaBytes: null,
+        dailyUploadLimitBytes: null,
+        dailyUploadLimitOff: false,
+        endUserDownloadMultiple: 3,
       }
       jest.spyOn(accountsRepository, 'getById').mockResolvedValue(account)
       const updateSpy = jest
@@ -172,6 +186,12 @@ describe('AccountsUseCases', () => {
         isPartner: true,
         maxPurchasedBytes: null,
         creditExpiryDays: null,
+        monthlyFreeUploadBytes: 0,
+        maxEndUserQuotaBytes: 0,
+        defaultEndUserQuotaBytes: null,
+        dailyUploadLimitBytes: null,
+        dailyUploadLimitOff: false,
+        endUserDownloadMultiple: 3,
         uploadLimit: 0,
         downloadLimit: 1000,
       })
@@ -217,6 +237,12 @@ describe('AccountsUseCases', () => {
         isPartner: false,
         maxPurchasedBytes: null,
         creditExpiryDays: null,
+        monthlyFreeUploadBytes: 0,
+        maxEndUserQuotaBytes: 0,
+        defaultEndUserQuotaBytes: null,
+        dailyUploadLimitBytes: null,
+        dailyUploadLimitOff: false,
+        endUserDownloadMultiple: 3,
       }
 
       jest
@@ -246,6 +272,12 @@ describe('AccountsUseCases', () => {
         isPartner: false,
         maxPurchasedBytes: null,
         creditExpiryDays: null,
+        monthlyFreeUploadBytes: 0,
+        maxEndUserQuotaBytes: 0,
+        defaultEndUserQuotaBytes: null,
+        dailyUploadLimitBytes: null,
+        dailyUploadLimitOff: false,
+        endUserDownloadMultiple: 3,
       }
 
       const initSpy = jest
@@ -276,6 +308,12 @@ describe('AccountsUseCases', () => {
         isPartner: false,
         maxPurchasedBytes: null,
         creditExpiryDays: null,
+        monthlyFreeUploadBytes: 0,
+        maxEndUserQuotaBytes: 0,
+        defaultEndUserQuotaBytes: null,
+        dailyUploadLimitBytes: null,
+        dailyUploadLimitOff: false,
+        endUserDownloadMultiple: 3,
       }
 
       const initSpy = jest
@@ -297,6 +335,12 @@ describe('AccountsUseCases', () => {
       isPartner: false,
       maxPurchasedBytes: null,
       creditExpiryDays: null,
+      monthlyFreeUploadBytes: 0,
+      maxEndUserQuotaBytes: 0,
+      defaultEndUserQuotaBytes: null,
+      dailyUploadLimitBytes: null,
+      dailyUploadLimitOff: false,
+      endUserDownloadMultiple: 3,
       uploadLimit: 1000,
       downloadLimit: 1000,
     }
@@ -487,6 +531,12 @@ describe('AccountsUseCases', () => {
         isPartner: false,
         maxPurchasedBytes: null,
         creditExpiryDays: null,
+        monthlyFreeUploadBytes: 0,
+        maxEndUserQuotaBytes: 0,
+        defaultEndUserQuotaBytes: null,
+        dailyUploadLimitBytes: null,
+        dailyUploadLimitOff: false,
+        endUserDownloadMultiple: 3,
       }
       const member = {
         publicId: 'pub1',
@@ -530,6 +580,12 @@ describe('AccountsUseCases', () => {
         isPartner: false,
         maxPurchasedBytes: null,
         creditExpiryDays: null,
+        monthlyFreeUploadBytes: 0,
+        maxEndUserQuotaBytes: 0,
+        defaultEndUserQuotaBytes: null,
+        dailyUploadLimitBytes: null,
+        dailyUploadLimitOff: false,
+        endUserDownloadMultiple: 3,
       }
       jest.spyOn(accountsRepository, 'getById').mockResolvedValue(account)
       jest.spyOn(AuthManager, 'adminSearchUsers').mockResolvedValue([
@@ -588,6 +644,12 @@ describe('AccountsUseCases', () => {
       isPartner: false,
       maxPurchasedBytes: null,
       creditExpiryDays: null,
+      monthlyFreeUploadBytes: 0,
+      maxEndUserQuotaBytes: 0,
+      defaultEndUserQuotaBytes: null,
+      dailyUploadLimitBytes: null,
+      dailyUploadLimitOff: false,
+      endUserDownloadMultiple: 3,
     }
 
     beforeEach(() => {
@@ -627,6 +689,7 @@ describe('AccountsUseCases', () => {
         ...account,
         pendingUploadCredits: 15,
         pendingDownloadCredits: 10,
+        freeUploadCredits: 0,
         members: [],
         organization: null,
         defaultCreditTerms: {
@@ -680,6 +743,12 @@ describe('AccountsUseCases', () => {
       isPartner: false,
       maxPurchasedBytes: null,
       creditExpiryDays: null,
+      monthlyFreeUploadBytes: 0,
+      maxEndUserQuotaBytes: 0,
+      defaultEndUserQuotaBytes: null,
+      dailyUploadLimitBytes: null,
+      dailyUploadLimitOff: false,
+      endUserDownloadMultiple: 3,
     }
 
     beforeEach(() => {
@@ -774,6 +843,12 @@ describe('AccountsUseCases', () => {
                 isPartner: false,
                 maxPurchasedBytes: null,
                 creditExpiryDays: null,
+                monthlyFreeUploadBytes: 0,
+                maxEndUserQuotaBytes: 0,
+                defaultEndUserQuotaBytes: null,
+                dailyUploadLimitBytes: null,
+                dailyUploadLimitOff: false,
+                endUserDownloadMultiple: 3,
               }
             : null,
         )
@@ -822,6 +897,12 @@ describe('AccountsUseCases', () => {
         isPartner: false,
         maxPurchasedBytes: null,
         creditExpiryDays: null,
+        monthlyFreeUploadBytes: 0,
+        maxEndUserQuotaBytes: 0,
+        defaultEndUserQuotaBytes: null,
+        dailyUploadLimitBytes: null,
+        dailyUploadLimitOff: false,
+        endUserDownloadMultiple: 3,
       })
       jest
         .spyOn(
@@ -848,8 +929,15 @@ describe('AccountsUseCases', () => {
           isPartner: false,
           maxPurchasedBytes: null,
           creditExpiryDays: null,
+          monthlyFreeUploadBytes: 0,
+          maxEndUserQuotaBytes: 0,
+          defaultEndUserQuotaBytes: null,
+          dailyUploadLimitBytes: null,
+          dailyUploadLimitOff: false,
+          endUserDownloadMultiple: 3,
           pendingUploadCredits: 100,
           pendingDownloadCredits: 50,
+          freeUploadCredits: 0,
         },
       })
     })
@@ -864,6 +952,12 @@ describe('AccountsUseCases', () => {
         isPartner: false,
         maxPurchasedBytes: null,
         creditExpiryDays: null,
+        monthlyFreeUploadBytes: 0,
+        maxEndUserQuotaBytes: 0,
+        defaultEndUserQuotaBytes: null,
+        dailyUploadLimitBytes: null,
+        dailyUploadLimitOff: false,
+        endUserDownloadMultiple: 3,
       }
       jest.spyOn(AuthManager, 'getUsersFromPublicIds').mockResolvedValue([
         { publicId: 'pub1', organizationId: 'org1' },
@@ -913,6 +1007,12 @@ describe('AccountsUseCases', () => {
           isPartner: false,
           maxPurchasedBytes: null,
           creditExpiryDays: null,
+          monthlyFreeUploadBytes: 0,
+          maxEndUserQuotaBytes: 0,
+          defaultEndUserQuotaBytes: null,
+          dailyUploadLimitBytes: null,
+          dailyUploadLimitOff: false,
+          endUserDownloadMultiple: 3,
         }))
       jest
         .spyOn(

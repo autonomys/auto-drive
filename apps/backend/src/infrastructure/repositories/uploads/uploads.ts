@@ -14,6 +14,9 @@ export type UploadEntry = {
   oauth_provider: string
   oauth_user_id: string
   upload_options: FileUploadOptions | null
+  customer_reference: string | null
+  // Set by markUploadCharged, in the transaction that charges the upload.
+  charged_at: Date | null
   // Always selected (every read is SELECT *) but previously untyped. Every status
   // transition that anything waits on sets it explicitly — updateUploadEntry,
   // claimUploadForCompletion, releaseUploadCompletionClaim,
@@ -41,11 +44,12 @@ export const createUploadEntry = async (
   oauth_provider: string,
   oauth_user_id: string,
   upload_options: FileUploadOptions | null,
+  customer_reference: string | null = null,
 ): Promise<UploadEntry> => {
   const db = await getDatabase()
 
   const result = await db.query(
-    'INSERT INTO uploads.uploads (id, type, status, name, file_tree, mime_type, root_upload_id, relative_id, oauth_provider, oauth_user_id, upload_options) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING *',
+    'INSERT INTO uploads.uploads (id, type, status, name, file_tree, mime_type, root_upload_id, relative_id, oauth_provider, oauth_user_id, upload_options, customer_reference) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING *',
     [
       id,
       type,
@@ -58,6 +62,7 @@ export const createUploadEntry = async (
       oauth_provider,
       oauth_user_id,
       upload_options,
+      customer_reference,
     ],
   )
 
@@ -192,6 +197,25 @@ export const releaseUploadCompletionClaim = async (
     'UPDATE uploads.uploads SET status = $2, updated_at = NOW() WHERE id = $1 AND status = $3',
     [id, UploadStatus.PENDING, UploadStatus.COMPLETING],
   )
+}
+
+/**
+ * Marks the upload charged, in `client`'s transaction, which must be the one
+ * that charges it. False if it was charged already: a completion retried after
+ * its charge committed, or a second completion under a stale claim. The row
+ * lock makes a concurrent call wait for the first to commit or roll back.
+ */
+export const markUploadCharged = async (
+  id: string,
+  client: Executor,
+): Promise<boolean> => {
+  const result = await client.query(
+    `UPDATE uploads.uploads SET charged_at = NOW()
+     WHERE id = $1 AND charged_at IS NULL
+     RETURNING id`,
+    [id],
+  )
+  return result.rowCount === 1
 }
 
 export const updateUploadStatusByRootUploadId = async (
@@ -336,6 +360,7 @@ export const uploadsRepository = {
   getStatusByCID,
   claimUploadForCompletion,
   releaseUploadCompletionClaim,
+  markUploadCharged,
   getUploadAgeMs,
   updateUploadStatusByRootUploadId,
   deleteEntriesByRootUploadId,

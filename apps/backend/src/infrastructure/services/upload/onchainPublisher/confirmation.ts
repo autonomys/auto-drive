@@ -2,8 +2,8 @@
  * Pure decision helpers for confirmation-depth publishing (issue #706).
  *
  * These are deliberately free of any polkadot/config/network imports so the
- * core logic — "is this transaction durably published?" and "should this
- * failure evict the signing account?" — can be unit-tested in isolation.
+ * core logic — "is this transaction durably published?" and "was this a
+ * fee/balance rejection?" — can be unit-tested in isolation.
  */
 
 /**
@@ -28,11 +28,30 @@ export const isStillCanonical = (
 ): boolean => canonicalHashAtInclusionHeight === inclusionHash
 
 /**
- * Only a genuinely `Invalid` transaction implicates the signing account itself
- * (unusable key / insufficient balance), so it is the sole failure that evicts
- * the account from the pool. Every other failure — reorg, timeout, usurped,
- * RPC/subscription/API blips, submission errors — is a chain or infrastructure
- * event: the account is healthy and must be kept (its nonce is resynced) so a
- * transient incident cannot drain the signer pool (issue #706).
+ * Detects whether a transaction submission error is caused by insufficient funds /
+ * fee payment failure (Substrate RPC error 1010 / "Inability to pay some fees").
+ *
+ * Checks structured error code first if present, falling back to message text.
  */
-export const isAccountFault = (status?: string): boolean => status === 'Invalid'
+export const isInsufficientFundsError = (error: unknown): boolean => {
+  if (!error) return false
+  const msg =
+    typeof error === 'string'
+      ? error
+      : typeof error === 'object' &&
+          'message' in error &&
+          typeof (error as { message?: unknown }).message === 'string'
+        ? (error as { message: string }).message
+        : ''
+  if (!msg) return false
+
+  const lower = msg.toLowerCase()
+  return (
+    lower.includes('inability to pay some fees') ||
+    lower.includes('account balance too low') ||
+    lower.includes('insufficient balance') ||
+    lower.includes('insufficient funds') ||
+    lower.includes('invalid transaction: payment') ||
+    (/\bpayment\b/i.test(msg) && lower.includes('invalid transaction'))
+  )
+}

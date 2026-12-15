@@ -14,6 +14,7 @@ import {
 } from '@auto-drive/ui';
 import { getAuthSession } from 'utils/auth';
 import { getCallbackUrlFromLocation } from 'utils/callbackUrl';
+import { signOut } from 'next-auth/react';
 
 const acceptTouAfterOnboarding = async () => {
   try {
@@ -110,6 +111,17 @@ export const Onboarding = () => {
         >
           Start
         </Button>
+        {/* Signed in with the wrong account or wallet: back out without
+            creating an account. */}
+        <button
+          type='button'
+          className='text-xs text-muted-foreground underline'
+          onClick={() =>
+            signOut({ callbackUrl: ROUTES.globalFeed(defaultNetworkId) })
+          }
+        >
+          Use a different account
+        </button>
       </div>
     </div>
   );

@@ -1,5 +1,8 @@
 import { Router, Request, Response } from 'express'
-import { handleAuth } from '../../infrastructure/services/auth/express.js'
+import {
+  handleAuth,
+  requireApiKeyScope,
+} from '../../infrastructure/services/auth/express.js'
 import { AccountsUseCases } from '../../core/users/accounts.js'
 import {
   USAGE_INTERACTIONS_CSV_HEADER,
@@ -13,8 +16,9 @@ import {
   handleInternalErrorResult,
 } from '../../shared/utils/neverthrow.js'
 import { handleError } from '../../errors/index.js'
-import { AccountModel } from '@auto-drive/models'
+import { AccountModel, ApiKeyScope } from '@auto-drive/models'
 import { z } from 'zod'
+import { serializeCredit } from './credits.js'
 
 const logger = createLogger('http:controllers:accounts')
 
@@ -79,6 +83,8 @@ export const accountController = Router()
 
 accountController.get(
   '/@me',
+  // The account's own figures, and its ID for the usage report routes.
+  requireApiKeyScope(ApiKeyScope.Usage),
   asyncSafeHandler(async (req: Request, res: Response) => {
     const user = await handleAuth(req, res)
     if (!user) {
@@ -238,6 +244,62 @@ accountController.get(
   }),
 )
 
+// Admin-only: the account's free credit batches, newest first.
+accountController.get(
+  '/admin/:id/free-credits',
+  asyncSafeHandler(async (req: Request, res: Response) => {
+    const user = await handleAuth(req, res)
+    if (!user) {
+      return
+    }
+
+    const result = await handleInternalErrorResult(
+      AccountsUseCases.adminGetFreeCredits(user, req.params.id),
+      'Failed to get free credits',
+    )
+    if (result.isErr()) {
+      handleError(result.error, res)
+      return
+    }
+
+    res.json(result.value.map(serializeCredit))
+  }),
+)
+
+// Admin-only: grants a partner account one-time free upload credits.
+accountController.post(
+  '/admin/:id/free-credits',
+  asyncSafeHandler(async (req: Request, res: Response) => {
+    const user = await handleAuth(req, res)
+    if (!user) {
+      return
+    }
+
+    const grant = z
+      .object({
+        uploadBytes: z.number().int().positive().safe(),
+        expiresInDays: z.number().int().min(1).max(36500).optional(),
+        reason: z.string().trim().min(1).max(500),
+      })
+      .safeParse(req.body)
+    if (!grant.success) {
+      res.status(400).json({ error: queryError(grant.error) })
+      return
+    }
+
+    const result = await handleInternalErrorResult(
+      AccountsUseCases.grantFreeCredits(user, req.params.id, grant.data),
+      'Failed to grant free credits',
+    )
+    if (result.isErr()) {
+      handleError(result.error, res)
+      return
+    }
+
+    res.status(201).json(serializeCredit(result.value))
+  }),
+)
+
 // Admin-only: headline usage figures for each account with activity in
 // [from, to), most upload bytes first. `partnersOnly=true` lists partner
 // accounts only.
@@ -302,9 +364,10 @@ accountController.get(
 
 // The account's usage over [from, to), for members of its organisation and
 // Auto Drive admins: JSON, or one of its tables as CSV
-// (`format=csv&table=summary|apiKeys|purchases`).
+// (`format=csv&table=summary|apiKeys|customerReferences|purchases|freeCredits`).
 accountController.get(
   '/:accountId/usage-report',
+  requireApiKeyScope(ApiKeyScope.Usage),
   asyncSafeHandler(async (req: Request, res: Response) => {
     const user = await handleAuth(req, res)
     if (!user) {
@@ -354,6 +417,7 @@ accountController.get(
 // (an array) or CSV (`format=csv`).
 accountController.get(
   '/:accountId/usage-report/interactions',
+  requireApiKeyScope(ApiKeyScope.Usage),
   asyncSafeHandler(async (req: Request, res: Response) => {
     const user = await handleAuth(req, res)
     if (!user) {
@@ -438,7 +502,7 @@ accountController.get(
       return res.status(400).json({ error: 'Invalid date range' })
     }
 
-    const accounts = await handleInternalError(
+    const accounts = await handleInternalErrorResult(
       AccountsUseCases.getTopAccounts(user, {
         limit,
         fromDate,
@@ -513,13 +577,25 @@ accountController.post(
           .max(36500)
           .nullable()
           .optional(),
+        monthlyFreeUploadBytes: z
+          .number()
+          .int()
+          .nonnegative()
+          .safe()
+          .optional(),
+        endUserDownloadMultiple: z
+          .number()
+          .int()
+          .nonnegative()
+          .max(1000)
+          .optional(),
         reason: z.string().trim().max(500).optional(),
       })
       .safeParse(req.body)
     if (!terms.success) {
       res.status(400).json({
         error:
-          'Invalid `maxPurchasedBytes`, `creditExpiryDays` or `reason` in body',
+          'Invalid `maxPurchasedBytes`, `creditExpiryDays`, `monthlyFreeUploadBytes`, `endUserDownloadMultiple` or `reason` in body',
       })
       return
     }

@@ -1,23 +1,37 @@
 import { Router, Request, Response } from 'express'
 import {
+  allowPartnerEndUsers,
   handleAdminAuth,
   handleAuth,
   handleAuthIgnoreOnboarding,
   handleServiceAuth,
   refreshAccessToken,
 } from '../services/authManager/express.js'
-import { UsersUseCases } from '../useCases/index.js'
+import { OrganizationsUseCases, UsersUseCases } from '../useCases/index.js'
 import { DeletionUseCases } from '../useCases/deletion.js'
 import { ApiKeysUseCases } from '../useCases/apikeys.js'
 import { ApiKeyError } from '../errors/apikeys.js'
+import { OrganizationError } from '../errors/organizations.js'
+import { parseCreateApiKeyBody } from './apiKeyBody.js'
 import { DeletionRequestStatus, UserRole } from '@auto-drive/models'
 import { CustomJWTAuth } from '../services/authManager/providers/custom.js'
-import { Web3Auth } from '../services/authManager/providers/web3.js'
+import {
+  WALLET_PROVIDER,
+  Web3Auth,
+} from '../services/authManager/providers/web3.js'
 import { createLogger } from '../drivers/logger.js'
 
 const logger = createLogger('controllers:user')
 
 const userController = Router()
+
+// Partner end users may use only their own user, signing in and closing their
+// account. Every other route refuses them. They get no refresh token,
+// /@me/refreshToken refuses one issued earlier, and /@me/accessToken takes
+// only a wallet signature from them.
+userController.get('/@me', allowPartnerEndUsers())
+userController.post('/@me/accessToken', allowPartnerEndUsers())
+userController.all('/@me/deletion', allowPartnerEndUsers())
 
 userController.post('/@me/onboard', async (req: Request, res: Response) => {
   const user = await handleAuthIgnoreOnboarding(req, res)
@@ -41,17 +55,42 @@ userController.post('/@me/accessToken', async (req: Request, res: Response) => {
   if (!user) {
     return
   }
+  // Sessions are for signing in. API keys, a service user's included, are
+  // used as they are.
+  if (user.apiKeyId) {
+    res.status(403).json({ error: 'Not available to API keys' })
+    return
+  }
+  // A partner end user's session lasts an hour from a wallet signature.
+  // Exchanging the session's own token would extend it without one, even
+  // after the partner removed them.
+  if (
+    req.headers['x-auth-provider'] !== WALLET_PROVIDER &&
+    user.onboarded &&
+    (await OrganizationsUseCases.isPartnerEndUser(user))
+  ) {
+    res
+      .status(403)
+      .json({ error: 'Partner end users sign in with a wallet signature' })
+    return
+  }
+  if (req.headers['x-auth-provider'] === 'custom-jwt') {
+    res.status(403).json({ error: 'Not available to session tokens' })
+    return
+  }
 
   const { accessToken, refreshToken } =
     await CustomJWTAuth.createSessionTokens(user)
 
-  res
-    .cookie('refreshToken', refreshToken, {
+  // Partner end users get none.
+  if (refreshToken) {
+    res.cookie('refreshToken', refreshToken, {
       httpOnly: true,
       secure: true,
       sameSite: 'strict',
     })
-    .json({ accessToken })
+  }
+  res.json({ accessToken })
 })
 
 userController.post('/web3/nonce', (_req: Request, res: Response) => {
@@ -71,7 +110,10 @@ userController.post(
         return
       }
 
-      const accessToken = await refreshAccessToken(refreshToken)
+      const accessToken = await refreshAccessToken(req, res, refreshToken)
+      if (!accessToken) {
+        return
+      }
 
       res.json({ accessToken })
     } catch (error) {
@@ -139,54 +181,6 @@ userController.get('/@me/apiKeys', async (req: Request, res: Response) => {
   }
 })
 
-const parseCreateApiKeyBody = (
-  body: unknown,
-): { name: string | null; expiresAt: Date | null } | { error: string } => {
-  // Allow callers to POST with no body at all — creates an unnamed,
-  // never-expiring key.
-  if (body === undefined || body === null) {
-    return { name: null, expiresAt: null }
-  }
-  if (typeof body !== 'object') {
-    return { error: 'Request body must be a JSON object' }
-  }
-  const { name, expiresAt } = body as {
-    name?: unknown
-    expiresAt?: unknown
-  }
-
-  let parsedName: string | null = null
-  if (name !== undefined && name !== null) {
-    if (typeof name !== 'string') {
-      return { error: 'Attribute `name` must be a string' }
-    }
-    const trimmed = name.trim()
-    if (trimmed.length > 64) {
-      return {
-        error: 'Attribute `name` must be 64 characters or fewer',
-      }
-    }
-    parsedName = trimmed.length === 0 ? null : trimmed
-  }
-
-  let parsedExpiresAt: Date | null = null
-  if (expiresAt !== undefined && expiresAt !== null && expiresAt !== '') {
-    if (typeof expiresAt !== 'string') {
-      return { error: 'Attribute `expiresAt` must be an ISO-8601 string' }
-    }
-    const parsed = new Date(expiresAt)
-    if (Number.isNaN(parsed.getTime())) {
-      return { error: 'Attribute `expiresAt` is not a valid date' }
-    }
-    if (parsed.getTime() <= Date.now()) {
-      return { error: 'Attribute `expiresAt` must be in the future' }
-    }
-    parsedExpiresAt = parsed
-  }
-
-  return { name: parsedName, expiresAt: parsedExpiresAt }
-}
-
 userController.post(
   '/@me/apiKeys/create',
   async (req: Request, res: Response) => {
@@ -195,7 +189,7 @@ userController.post(
       return
     }
 
-    const parsed = parseCreateApiKeyBody(req.body)
+    const parsed = parseCreateApiKeyBody(req.body, { organization: false })
     if ('error' in parsed) {
       res.status(400).json({ error: parsed.error })
       return
@@ -266,6 +260,10 @@ userController.post('/admin/add', async (req: Request, res: Response) => {
 
     res.sendStatus(200)
   } catch (error) {
+    if (error instanceof OrganizationError) {
+      res.status(error.httpStatus).json({ error: error.message })
+      return
+    }
     logger.error(error)
     res.status(500).json({
       error: 'Failed to add user to admins',
@@ -294,6 +292,10 @@ userController.post('/admin/remove', async (req: Request, res: Response) => {
 
     res.sendStatus(200)
   } catch (error) {
+    if (error instanceof OrganizationError) {
+      res.status(error.httpStatus).json({ error: error.message })
+      return
+    }
     logger.error(error)
     res.status(500).json({
       error: 'Failed to remove user from admins',

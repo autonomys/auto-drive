@@ -5,6 +5,8 @@ import {
   optionalBoolEnvironmentVariable,
   env,
   positiveIntEnv,
+  nonNegativeIntEnv,
+  positiveBigIntEnv,
 } from './shared/utils/misc.js'
 import { getAddress, isAddress } from 'viem'
 
@@ -149,7 +151,15 @@ export const config = {
   },
   express: {
     port: Number(env('PORT', '3000')),
+    // Largest JSON body POST /uploads/folder reads (its file tree). The other
+    // routes' JSON and URL-encoded bodies keep body-parser's default, 100 KB.
     requestSizeLimit: env('REQUEST_SIZE_LIMIT', '200mb'),
+    // Largest file part POST /uploads/file/:uploadId/chunk accepts. The default
+    // matches the S3 endpoint's per-request body limit.
+    uploadChunkMaxBytes: positiveIntEnv(
+      'UPLOAD_CHUNK_MAX_BYTES',
+      200 * 1024 * 1024,
+    ),
     corsAllowedOrigins: process.env.CORS_ALLOWED_ORIGINS,
   },
   chain: {
@@ -189,6 +199,28 @@ export const config = {
       'CHAIN_CONFIRMATION_POLL_INTERVAL_MS',
       6000,
     ),
+    // Minimum free balance (in shannons) required for a publisher signer wallet.
+    // Wallets falling below this threshold are marked unfunded and excluded from
+    // transaction registration until topped up. Default: 1 AI3 (10^18 shannons).
+    minSignerBalance: positiveBigIntEnv(
+      'MIN_SIGNER_BALANCE',
+      10n ** 18n,
+    ),
+    // Early-warning alert threshold for publisher signer balances (in shannons).
+    // Default: 100 AI3 (100 * 10^18 shannons).
+    lowSignerBalanceWarn: positiveBigIntEnv(
+      'LOW_SIGNER_BALANCE_WARN',
+      100n * 10n ** 18n,
+    ),
+    // Cooldown duration (in ms) during which an unfunded signer wallet is excluded
+    // from rotation before its balance is re-checked for re-admission. Default: 60s.
+    unfundedCooldownMs: positiveIntEnv('UNFUNDED_COOLDOWN_MS', 60000),
+    // Cadence (in ms) for proactive background checking of publisher signer balances.
+    // Default: 60s. Set to 0 to disable background interval.
+    signerBalanceCheckIntervalMs: nonNegativeIntEnv(
+      'SIGNER_BALANCE_CHECK_INTERVAL_MS',
+      60000,
+    ),
   },
   memoryDownloadCache: {
     maxCacheSize: Number(
@@ -204,6 +236,15 @@ export const config = {
   },
   reconciliation: {
     intervalMs: Number(env('RECONCILIATION_INTERVAL_MS', '300000')), // 5 minutes
+  },
+  reclaim: {
+    batchSize: positiveIntEnv('RECLAIM_BATCH_SIZE', 50),
+    probeTimeoutMs: positiveIntEnv('FILES_GATEWAY_PROBE_TIMEOUT_MS', 10000),
+    sweepTimeoutMs: positiveIntEnv('RECLAIM_SWEEP_TIMEOUT_MS', 60000),
+    maxConsecutiveProbeFailures: positiveIntEnv(
+      'RECLAIM_MAX_CONSECUTIVE_FAILURES',
+      3,
+    ),
   },
   publishing: {
     // Backstop timeout for a single on-chain publishing task (publish-nodes /
@@ -667,7 +708,8 @@ export const config = {
     // accounts.upload_limit / accounts.download_limit and never expire.
     expiryDays: Number(env('CREDIT_EXPIRY_DAYS', '90')),
     // Maximum total purchased credit balance (in bytes) per account, summed
-    // across all active purchased_credits rows.
+    // across active purchased_credits rows that were paid for (free credits
+    // don't count).
     // Default: 100 GiB — matches the economic protection design document.
     maxBytesPerAccount: BigInt(
       env('MAX_CREDITS_PER_USER', String(100 * 1024 ** 3)),
@@ -747,6 +789,9 @@ export const config = {
     downloadInactivityTimeoutMs: Number(
       env('DOWNLOAD_INACTIVITY_TIMEOUT_MS', '300000'),
     ),
+    // The most end users a partner organisation may have enrolled at once,
+    // not counting removed ones. The auth service checks it.
+    partnerMaxEndUsers: positiveIntEnv('PARTNER_MAX_END_USERS', 10000),
   },
   featureFlags: {
     flags: {

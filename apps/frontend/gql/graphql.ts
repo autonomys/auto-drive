@@ -4069,7 +4069,7 @@ export const GetMetadataByHeadCidDocument = gql`
       tx_published_on
     }
     minimumBlockDepth: nodes(
-      order_by: {block_published_on: desc_nulls_last}
+      order_by: {block_published_on: asc_nulls_last}
       limit: 1
     ) {
       block_published_on
@@ -4143,7 +4143,7 @@ export const GetMetadataByHeadCidWithOwnershipDocument = gql`
       tx_published_on
     }
     minimumBlockDepth: nodes(
-      order_by: {block_published_on: desc_nulls_last}
+      order_by: {block_published_on: asc_nulls_last}
       limit: 1
     ) {
       block_published_on

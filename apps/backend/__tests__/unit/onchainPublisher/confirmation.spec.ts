@@ -2,7 +2,7 @@ import { describe, it, expect } from '@jest/globals'
 import {
   hasReachedConfirmationDepth,
   isStillCanonical,
-  isAccountFault,
+  isInsufficientFundsError,
 } from '../../../src/infrastructure/services/upload/onchainPublisher/confirmation.js'
 
 describe('confirmation helpers', () => {
@@ -37,23 +37,70 @@ describe('confirmation helpers', () => {
     })
   })
 
-  describe('isAccountFault', () => {
-    it('treats only Invalid as an account fault that evicts the signer', () => {
-      expect(isAccountFault('Invalid')).toBe(true)
+  describe('isInsufficientFundsError', () => {
+    it('does not treat bare error code 1010 as insufficient funds', () => {
+      expect(isInsufficientFundsError({ code: 1010 })).toBe(false)
+      expect(isInsufficientFundsError({ code: '1010' })).toBe(false)
     })
 
-    it('treats chain/infrastructure failures as transient (no eviction)', () => {
-      for (const status of [
-        'Reorged',
-        'Timeout',
-        'Usurped',
-        'ConfirmationError',
-        'Failed',
-        'InBlock',
-        undefined,
-      ]) {
-        expect(isAccountFault(status)).toBe(false)
-      }
+    it('returns false for non-payment 1010 variants', () => {
+      expect(
+        isInsufficientFundsError(
+          new Error('1010: Invalid Transaction: Transaction is outdated'),
+        ),
+      ).toBe(false)
+      expect(
+        isInsufficientFundsError(
+          new Error('1010: Invalid Transaction: BadProof'),
+        ),
+      ).toBe(false)
+      expect(
+        isInsufficientFundsError(
+          new Error('1010: Invalid Transaction: ExhaustsResources'),
+        ),
+      ).toBe(false)
+      expect(
+        isInsufficientFundsError(
+          new Error('Transaction included at hash 0x1010abcdef'),
+        ),
+      ).toBe(false)
+    })
+
+    it('detects fee payment inability error messages', () => {
+      expect(
+        isInsufficientFundsError(
+          new Error(
+            '1010: Invalid Transaction: Inability to pay some fees , e.g. account balance too low',
+          ),
+        ),
+      ).toBe(true)
+      expect(
+        isInsufficientFundsError(
+          new Error('1010: Invalid Transaction: Payment'),
+        ),
+      ).toBe(true)
+      expect(
+        isInsufficientFundsError({
+          message: 'Inability to pay some fees',
+        }),
+      ).toBe(true)
+      expect(
+        isInsufficientFundsError(
+          new Error('Account has insufficient balance for fees'),
+        ),
+      ).toBe(true)
+    })
+
+    it('returns false for non-balance errors and empty values', () => {
+      expect(
+        isInsufficientFundsError(new Error('WebSocket is not connected')),
+      ).toBe(false)
+      expect(isInsufficientFundsError(new Error('Transaction timeout'))).toBe(
+        false,
+      )
+      expect(isInsufficientFundsError(null)).toBe(false)
+      expect(isInsufficientFundsError(undefined)).toBe(false)
+      expect(isInsufficientFundsError({})).toBe(false)
     })
   })
 })

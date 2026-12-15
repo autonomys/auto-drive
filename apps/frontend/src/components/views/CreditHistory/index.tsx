@@ -3,11 +3,13 @@
 import { useQuery } from '@tanstack/react-query';
 import { useNetwork } from '../../../contexts/network';
 import { useUserStore } from '../../../globalStates/user';
-import { formatBytes } from '../../../utils/number';
+import { formatStorageSize } from '../../../utils/number';
 import { formatDate } from '../../../utils/time';
 import {
   daysUntilExpiry,
+  describeBatchKind,
   getBatchStatus,
+  showsCredits,
   STATUS_CLASSES,
   STATUS_LABEL,
 } from '../../../utils/credits';
@@ -36,7 +38,8 @@ const ConsumptionBar = ({ batch }: { batch: ExpiringCreditBatch }) => {
         />
       </div>
       <p className='text-xs text-muted-foreground'>
-        {formatBytes(consumed, 1)} used of {formatBytes(original, 1)} ({pct}%)
+        {formatStorageSize(consumed, 1)} used of{' '}
+        {formatStorageSize(original, 1)} ({pct}%)
       </p>
     </div>
   );
@@ -48,14 +51,18 @@ const ConsumptionBar = ({ batch }: { batch: ExpiringCreditBatch }) => {
 
 const BatchCard = ({ batch }: { batch: ExpiringCreditBatch }) => {
   const status = getBatchStatus(batch);
-  const daysLeft =
-    !batch.expired ? daysUntilExpiry(new Date(batch.expiresAt)) : null;
+  const daysLeft = !batch.expired
+    ? daysUntilExpiry(new Date(batch.expiresAt))
+    : null;
 
   return (
     <div className='rounded-lg border border-border bg-card p-4 shadow-sm'>
       <div className='flex items-start justify-between gap-2'>
-        <div className='flex-1 min-w-0'>
-          <div className='flex items-center gap-2 flex-wrap'>
+        <div className='min-w-0 flex-1'>
+          <p className='mb-1 text-sm font-medium text-foreground'>
+            {describeBatchKind(batch)}
+          </p>
+          <div className='flex flex-wrap items-center gap-2'>
             <span
               className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${STATUS_CLASSES[status]}`}
             >
@@ -71,20 +78,24 @@ const BatchCard = ({ batch }: { batch: ExpiringCreditBatch }) => {
           <ConsumptionBar batch={batch} />
         </div>
 
-        <div className='text-right text-sm shrink-0'>
+        <div className='shrink-0 text-right text-sm'>
           <p className='font-medium text-foreground'>
-            {formatBytes(Number(BigInt(batch.uploadBytesRemaining)), 1)}{' '}
+            {formatStorageSize(Number(BigInt(batch.uploadBytesRemaining)), 1)}{' '}
             remaining
           </p>
         </div>
       </div>
 
       <div className='mt-3 grid grid-cols-2 gap-x-4 gap-y-1 text-xs text-muted-foreground'>
-        <span>Purchased</span>
+        <span>{batch.kind === 'purchase' ? 'Purchased' : 'Granted'}</span>
         <span className='text-right'>{formatDate(batch.purchasedAt)}</span>
-        <span>Expires</span>
+        <span>{batch.supersededAt ? 'Replaced' : 'Expires'}</span>
         <span className='text-right'>
-          {batch.expired ? (
+          {batch.supersededAt ? (
+            <span title='The monthly free amount changed, so a batch for the rest of the month replaced this one.'>
+              {formatDate(batch.supersededAt)} (monthly amount changed)
+            </span>
+          ) : batch.expired ? (
             <span className='text-red-500'>
               Expired {formatDate(batch.expiresAt)}
             </span>
@@ -127,7 +138,7 @@ const BuyMoreCta = ({ purchaseHref }: { purchaseHref: string }) => (
 
 export const CreditHistoryView = () => {
   const { api, network } = useNetwork();
-  const { account, features } = useUserStore();
+  const { user, account, features, creditSummary } = useUserStore();
 
   // Guard on `account` so we never fire API calls for logged-out users (the
   // store persists `features` to localStorage and `clearUser` may not have
@@ -137,11 +148,26 @@ export const CreditHistoryView = () => {
   const purchaseHref = `/${network.id}/drive/purchase`;
 
   const { data: batches = [], isLoading } = useQuery({
-    queryKey: ['creditBatches'],
+    // Keyed by user: the query cache is kept in localStorage, and a session
+    // that ends without signing out leaves its batches there for whoever
+    // signs in next.
+    queryKey: ['creditBatches', user?.publicId],
     queryFn: () => api.getCreditBatches(),
-    enabled: hasBuyCreditsFeature,
+    enabled: account !== null,
     staleTime: 30_000,
   });
+
+  // Anyone signed in can read their credits, so show whatever the account has.
+  const canSeeHistory =
+    showsCredits(hasBuyCreditsFeature, account, creditSummary) ||
+    batches.length > 0;
+
+  const purchasedBatches = batches.filter(
+    (b: ExpiringCreditBatch) => b.kind === 'purchase',
+  );
+  const freeBatches = batches.filter(
+    (b: ExpiringCreditBatch) => b.kind !== 'purchase',
+  );
 
   // Show CTA when user has no active non-depleted batches or all are expiring
   // within 7 days.
@@ -157,7 +183,7 @@ export const CreditHistoryView = () => {
     return activeBatches.length === 0;
   }, [batches, hasBuyCreditsFeature, isLoading]);
 
-  if (!hasBuyCreditsFeature) {
+  if (!canSeeHistory && !isLoading) {
     return (
       <div className='flex flex-col gap-4'>
         <h1 className='text-2xl font-semibold text-foreground'>
@@ -190,25 +216,48 @@ export const CreditHistoryView = () => {
       {/* Buy more CTA */}
       {showBuyMoreCta && <BuyMoreCta purchaseHref={purchaseHref} />}
 
-      {/* Batch list */}
+      {/* Batch lists: free credits and purchased credits apart */}
       {isLoading ? (
         <div className='flex items-center gap-2 text-sm text-muted-foreground'>
           <RefreshCw className='h-4 w-4 animate-spin' />
           Loading credit history…
         </div>
-      ) : batches.length === 0 ? (
-        <div className='rounded-lg border border-dashed border-border p-8 text-center'>
-          <p className='text-muted-foreground'>No purchases yet.</p>
-          <p className='mt-1 text-sm text-muted-foreground'>
-            Credit batches will appear here once you complete a purchase.
-          </p>
-        </div>
       ) : (
-        <div className='flex flex-col gap-3'>
-          {batches.map((batch: ExpiringCreditBatch) => (
-            <BatchCard key={batch.id} batch={batch} />
-          ))}
-        </div>
+        <>
+          {freeBatches.length > 0 && (
+            <section className='flex flex-col gap-3'>
+              <h2 className='text-lg font-semibold text-foreground'>
+                Free credits
+              </h2>
+              <p className='text-sm text-muted-foreground'>
+                Granted to your organization at no cost. They are used before
+                purchased credits and can&apos;t be refunded.
+              </p>
+              {freeBatches.map((batch) => (
+                <BatchCard key={batch.id} batch={batch} />
+              ))}
+            </section>
+          )}
+          <section className='flex flex-col gap-3'>
+            {freeBatches.length > 0 && (
+              <h2 className='text-lg font-semibold text-foreground'>
+                Purchased credits
+              </h2>
+            )}
+            {purchasedBatches.length === 0 ? (
+              <div className='rounded-lg border border-dashed border-border p-8 text-center'>
+                <p className='text-muted-foreground'>No purchases yet.</p>
+                <p className='mt-1 text-sm text-muted-foreground'>
+                  Credit batches will appear here once you complete a purchase.
+                </p>
+              </div>
+            ) : (
+              purchasedBatches.map((batch) => (
+                <BatchCard key={batch.id} batch={batch} />
+              ))
+            )}
+          </section>
+        </>
       )}
     </div>
   );

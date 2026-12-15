@@ -19,9 +19,11 @@ import {
   Button,
   EXTERNAL_ROUTES,
   NetworkId,
+  ROUTES,
 } from '@auto-drive/ui';
 import { AccountInformation } from '../../molecules/AccountInformation';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
 import { SessionContext } from 'next-auth/react';
 import { AuthModal } from '../../molecules/AuthModal';
 import { SIDEBAR_DEFINITION } from './items';
@@ -30,6 +32,9 @@ import { AskForCreditsButton } from '../../atoms/AskForCredits';
 import { BuyMoreCreditsButton } from '../../atoms/BuyMoreCreditsButton';
 import { useSearchParams } from 'next/navigation';
 import { CALLBACK_URL_PARAM, sanitizeCallbackUrl } from '@/utils/callbackUrl';
+import { purchasedUploadBytesLeft, showsCredits } from '@/utils/credits';
+
+dayjs.extend(utc);
 
 export type SideNavbarProps = {
   networkId: NetworkId;
@@ -42,7 +47,9 @@ export const SideNavbar = ({ networkId }: SideNavbarProps) => {
 
   const session = useContext(SessionContext);
 
-  const isLoggedIn = !!session?.data;
+  // A session whose token refresh failed has every call rejected: offer
+  // "Log In" rather than a signed-in UI with neither log in nor out.
+  const isLoggedIn = !!session?.data && !session.data.error;
   const isAdmin = isLoggedIn && user?.role === UserRole.Admin;
 
   const collapsed = state === 'collapsed';
@@ -62,6 +69,13 @@ export const SideNavbar = ({ networkId }: SideNavbarProps) => {
     if (callbackUrl && loggedOut) setIsAuthModalOpen(true);
   }, [callbackUrl, loggedOut]);
 
+  // A partner's monthly free credits are issued at the start of each UTC
+  // month, which is not local midnight.
+  const freeCreditsIssueDate = useMemo(
+    () => dayjs.utc().add(1, 'month').startOf('month').toDate(),
+    [],
+  );
+
   const renewalDate = useMemo(() => {
     const date = dayjs().add(1, 'month').startOf('month');
     return date.toDate();
@@ -71,13 +85,11 @@ export const SideNavbar = ({ networkId }: SideNavbarProps) => {
     if (e.onlyAdmin) {
       return isAdmin;
     }
+    if (e.onlyPartner) {
+      return isLoggedIn && !!account?.isPartner;
+    }
     return true;
-  }).map((section) => ({
-    ...section,
-    items: section.items.filter(
-      (item) => !item.onlyPartner || account?.isPartner,
-    ),
-  }));
+  });
 
   // Pay with AI3 is gated solely by the `buyCredits` feature flag — it is
   // available to both OneOff and Monthly accounts. The flag itself enforces
@@ -85,16 +97,16 @@ export const SideNavbar = ({ networkId }: SideNavbarProps) => {
   // (see core/featureFlags). Account model is not part of the gate.
   const hasBuyCreditsFeature = features.buyCredits && isLoggedIn;
 
-  // creditSummary is always loaded for any logged-in user (see SessionEnsurer),
-  // so we can safely derive purchasedBytesRemaining from it regardless of the
-  // feature flag.  This is needed to separate free vs. purchased bytes in the
-  // progress bar even when the buy-credits UI is hidden.
-  const purchasedBytesRemaining = useMemo(() => {
-    if (!creditSummary) return 0;
-    // uploadBytesRemaining is a decimal-string bigint from the API.
-    // Max safe value is 100 GiB which is well within Number's safe range.
-    return Number(creditSummary.uploadBytesRemaining);
-  }, [creditSummary]);
+  // Separates free from purchased bytes even when the buy-credits UI is
+  // hidden.
+  const purchasedBytesRemaining = useMemo(
+    () => purchasedUploadBytesLeft(creditSummary, account),
+    [creditSummary, account],
+  );
+
+  // Free credits granted to a partner. Read from the account, so they show
+  // whether or not the buy-credits feature is on.
+  const freeCreditBytesRemaining = account?.freeUploadCredits ?? 0;
 
   // Total bytes originally purchased (sum of upload_bytes_original for active rows).
   // Used to render a "X used out of Y total" progress bar in the purchased credits section.
@@ -106,18 +118,27 @@ export const SideNavbar = ({ networkId }: SideNavbarProps) => {
     return Number(creditSummary.totalPurchasedBytesOriginal);
   }, [creditSummary]);
 
-  // account.pendingUploadCredits = freeRemaining + purchasedRemaining.
-  // Strip out the purchased portion so the free-quota progress bar only
+  // account.pendingUploadCredits = freeRemaining + purchasedRemaining +
+  // free credits. Strip out the credits so the free-quota progress bar only
   // reflects the free allocation.
-  const freeRemaining = (account?.pendingUploadCredits ?? 0) - purchasedBytesRemaining;
+  const freeRemaining =
+    (account?.pendingUploadCredits ?? 0) -
+    purchasedBytesRemaining -
+    freeCreditBytesRemaining;
+
+  const showPurchasedCredits = showsCredits(
+    hasBuyCreditsFeature,
+    account,
+    creditSummary,
+  );
 
   const nextExpiryDate = useMemo(() => {
-    if (!hasBuyCreditsFeature || !creditSummary?.nextExpiryDate) return null;
+    if (!showPurchasedCredits || !creditSummary?.nextExpiryDate) return null;
     return new Date(creditSummary.nextExpiryDate);
-  }, [hasBuyCreditsFeature, creditSummary]);
+  }, [showPurchasedCredits, creditSummary]);
 
-  const creditHistoryHref = hasBuyCreditsFeature
-    ? `/${networkId}/drive/credits`
+  const creditHistoryHref = showPurchasedCredits
+    ? ROUTES.credits(networkId)
     : undefined;
 
   return (
@@ -154,8 +175,14 @@ export const SideNavbar = ({ networkId }: SideNavbarProps) => {
             renewalDate={renewalDate}
             uploadLimit={account?.uploadLimit ?? 0}
             uploadPending={freeRemaining}
-            purchasedBytesRemaining={hasBuyCreditsFeature ? purchasedBytesRemaining : 0}
-            purchasedBytesTotal={hasBuyCreditsFeature ? purchasedBytesTotal : 0}
+            isPartner={!!account?.isPartner}
+            monthlyFreeUploadBytes={account?.monthlyFreeUploadBytes ?? 0}
+            freeCreditsIssueDate={freeCreditsIssueDate}
+            freeCreditBytesRemaining={freeCreditBytesRemaining}
+            purchasedBytesRemaining={
+              showPurchasedCredits ? purchasedBytesRemaining : 0
+            }
+            purchasedBytesTotal={showPurchasedCredits ? purchasedBytesTotal : 0}
             nextExpiryDate={nextExpiryDate}
             creditHistoryHref={creditHistoryHref}
           />
