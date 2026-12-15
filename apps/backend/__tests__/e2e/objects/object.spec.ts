@@ -394,6 +394,16 @@ describe('Object', () => {
         expect(await searchCids('b', expected.length)).toEqual(expected)
       })
 
+      it('should list name matches first and respect the limit', async () => {
+        const nameMatches = [cids['back\\slash.txt'], cids['backslash.txt']]
+        const results = await ObjectUseCases.searchByCIDOrName('b', 3, filter)
+        const found = results.map((e) => e.cid)
+
+        expect(found).toHaveLength(3)
+        expect(found.slice(0, 2).sort()).toEqual(nameMatches.sort())
+        expect(nameMatches).not.toContain(found[2])
+      })
+
       it('should return an object once when it has several roots', async () => {
         const cid = cids['my_file.txt']
         const byName = await ObjectUseCases.searchMetadataByName(
