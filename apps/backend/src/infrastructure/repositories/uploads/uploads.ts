@@ -257,8 +257,11 @@ const getUploadEntriesByRelativeId = async (
 ): Promise<UploadEntry | null> => {
   const db = await getDatabase()
 
+  // md5(relative_id) for the index: see getFileInFolder.
   const result = await db.query(
-    'SELECT * FROM uploads.uploads WHERE relative_id = $1 AND root_upload_id = $2',
+    `SELECT * FROM uploads.uploads
+      WHERE root_upload_id = $2 AND md5(relative_id) = md5($1)
+        AND relative_id = $1`,
     [relative_id, root_upload_id],
   )
 
@@ -266,7 +269,9 @@ const getUploadEntriesByRelativeId = async (
 }
 
 // The file of a folder upload with this relative ID: the oldest, should an
-// older process have created more than one.
+// older process have created more than one. Matched on md5(relative_id) too,
+// which is what uploads_root_upload_id_relative_id_md5_idx indexes, as a
+// relative ID can be too long for an index entry.
 const getFileInFolder = async (
   root_upload_id: string,
   relative_id: string,
@@ -276,7 +281,8 @@ const getFileInFolder = async (
 
   const result = await db.query(
     `SELECT * FROM uploads.uploads
-      WHERE root_upload_id = $1 AND relative_id = $2 AND type = $3
+      WHERE root_upload_id = $1 AND md5(relative_id) = md5($2)
+        AND relative_id = $2 AND type = $3
       ORDER BY created_at, id
       LIMIT 1`,
     [root_upload_id, relative_id, UploadType.FILE],
@@ -349,14 +355,18 @@ const getStatusByCID = async (cid: string): Promise<UploadStatus | null> => {
   return result.rows.at(0)?.status ?? null
 }
 
+// Returns the IDs of the rows it deleted.
 const deleteEntriesByRootUploadId = async (
   rootUploadId: string,
-): Promise<void> => {
-  const db = await getDatabase()
+  executor?: Executor,
+): Promise<string[]> => {
+  const db = executor ?? (await getDatabase())
 
-  await db.query('DELETE FROM uploads.uploads WHERE root_upload_id = $1', [
-    rootUploadId,
-  ])
+  const result = await db.query<{ id: string }>(
+    'DELETE FROM uploads.uploads WHERE root_upload_id = $1 RETURNING id',
+    [rootUploadId],
+  )
+  return result.rows.map((r) => r.id)
 }
 
 // Root uploads that have been MIGRATING longer than the staleness window.

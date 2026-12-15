@@ -15,9 +15,10 @@ import { z } from 'zod'
 import { createLogger } from '../../infrastructure/drivers/logger.js'
 import { asyncSafeHandler } from '../../shared/utils/express.js'
 import { handleInternalError } from '../../shared/utils/neverthrow.js'
-import { handleError } from '../../errors/index.js'
+import { BadRequestError, handleError } from '../../errors/index.js'
 import { config } from '../../config.js'
 import { parseCustomerReference } from '../../core/uploads/customerReference.js'
+import { err, ok, Result } from 'neverthrow'
 
 const logger = createLogger('http:controllers:upload')
 
@@ -38,6 +39,20 @@ const readJson = (req: Request, res: Response, limit?: string) =>
       resolve(!err)
     })
   })
+
+// The MIME type a file upload is created with: a string, or none. false counts
+// as none, as mime-types' lookup() answers it for an unknown type. Anything
+// else is refused before the upload is created.
+const parseMimeType = (
+  value: unknown,
+): Result<string | null, BadRequestError> =>
+  value === undefined || value === null || value === false
+    ? ok(null)
+    : typeof value === 'string'
+      ? ok(value)
+      : err(
+          new BadRequestError('Invalid field: mimeType must be a string or null'),
+        )
 
 const uploadController = Router()
 uploadController.use(requireApiKeyScope(ApiKeyScope.Files))
@@ -90,12 +105,18 @@ uploadController.post(
       return
     }
 
-    const { mimeType, filename, uploadOptions } = req.body
+    const { filename, uploadOptions } = req.body
 
     if (typeof filename !== 'string') {
       res.status(400).json({
         error: 'Missing or invalid field: filename',
       })
+      return
+    }
+
+    const mimeType = parseMimeType(req.body.mimeType)
+    if (mimeType.isErr()) {
+      handleError(mimeType.error, res)
       return
     }
 
@@ -121,7 +142,7 @@ uploadController.post(
       UploadsUseCases.createFileUpload(
         user,
         filename,
-        mimeType ?? null,
+        mimeType.value,
         safeUploadOptions.data,
         null,
         null,
@@ -223,7 +244,7 @@ uploadController.post(
     }
 
     const { uploadId } = req.params
-    const { name, mimeType, relativeId, uploadOptions } = req.body
+    const { name, relativeId, uploadOptions } = req.body
 
     if (typeof name !== 'string') {
       logger.error('Invalid name', {
@@ -242,6 +263,12 @@ uploadController.post(
       res.status(400).json({
         error: 'Missing or invalid field: relativeId',
       })
+      return
+    }
+
+    const mimeType = parseMimeType(req.body.mimeType)
+    if (mimeType.isErr()) {
+      handleError(mimeType.error, res)
       return
     }
 
@@ -272,7 +299,7 @@ uploadController.post(
         uploadId,
         relativeId,
         name,
-        mimeType ?? null,
+        mimeType.value,
         safeUploadOptions.data,
         customerReference.value,
       ),
@@ -332,7 +359,9 @@ uploadController.post(
     }
 
     const uploadChunkResult = await handleInternalError(
-      UploadsUseCases.uploadChunk(user, uploadId, index, chunk),
+      UploadsUseCases.uploadChunk(user, uploadId, index, chunk, {
+        answerCompleted: true,
+      }),
       'Failed to upload chunk',
     )
     if (uploadChunkResult.isErr()) {

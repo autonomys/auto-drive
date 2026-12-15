@@ -87,6 +87,23 @@ const getUploadFilePartsSize = async (
     .then((result) => BigInt(result.rows.at(0)?.total_size ?? '0').valueOf())
 }
 
+// The indexes of an upload's stored parts, in order, and their total size, in
+// one statement, so a part stored meanwhile counts in both or in neither.
+const getReceivedParts = async (
+  uploadId: string,
+): Promise<{ indices: number[]; bytes: number }> => {
+  const db = await getDatabase()
+
+  const result = await db.query<{ indices: number[]; bytes: string }>(
+    `SELECT COALESCE(array_agg(part_index ORDER BY part_index), '{}') AS indices,
+            COALESCE(SUM(LENGTH(data)), 0) AS bytes
+       FROM uploads.file_parts WHERE upload_id = $1`,
+    [uploadId],
+  )
+  const { indices, bytes } = result.rows[0]
+  return { indices, bytes: Number(bytes) }
+}
+
 const deleteChunksByUploadId = async (uploadId: string): Promise<void> => {
   const db = await getDatabase()
 
@@ -101,5 +118,6 @@ export const filePartsRepository = {
   getChunkByUploadIdAndPartIndex,
   getPartIndicesGreaterThan,
   getUploadFilePartsSize,
+  getReceivedParts,
   deleteChunksByUploadId,
 }

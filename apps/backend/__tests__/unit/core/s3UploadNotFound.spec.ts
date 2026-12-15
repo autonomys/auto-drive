@@ -31,7 +31,8 @@ describe('missing or invalid uploadId error handling (#1014)', () => {
 
   it('UploadsUseCases throws ObjectNotFoundError when uploadId is missing', async () => {
     jest.spyOn(uploadsRepository, 'getUploadEntryById').mockResolvedValue(null)
-    // A missing row is also checked against the completed uploads.
+    // A missing row is also checked against the completed uploads, by
+    // createFileInFolder.
     jest
       .spyOn(completedUploadsRepository, 'getCompletedUpload')
       .mockResolvedValue(null)
@@ -84,10 +85,12 @@ describe('missing or invalid uploadId error handling (#1014)', () => {
 
   it('S3UseCases.uploadPart and completeMultipartUpload return err(ObjectNotFoundError) when uploadId is missing', async () => {
     jest.spyOn(uploadsRepository, 'getUploadEntryById').mockResolvedValue(null)
-    // A missing row is also checked against the completed uploads.
-    jest
-      .spyOn(completedUploadsRepository, 'getCompletedUpload')
-      .mockResolvedValue(null)
+    // S3 answers a completed upload as not found too, so the completed
+    // uploads aren't read.
+    const completed = jest.spyOn(
+      completedUploadsRepository,
+      'getCompletedUpload',
+    )
 
     const partRes = await S3UseCases.uploadPart(user, {
       Bucket: 'bucket',
@@ -113,5 +116,6 @@ describe('missing or invalid uploadId error handling (#1014)', () => {
       expect(completeRes.error).toBeInstanceOf(ObjectNotFoundError)
       expect(completeRes.error.message).toBe('Upload missing-id not found')
     }
+    expect(completed).not.toHaveBeenCalled()
   })
 })

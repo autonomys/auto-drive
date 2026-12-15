@@ -24,7 +24,11 @@ export const uploads = {
                 type: 'object',
                 properties: {
                   filename: { type: 'string' },
-                  mimeType: { type: 'string' },
+                  mimeType: {
+                    type: 'string',
+                    description:
+                      'The MIME type of the file. Leave it out, or send null or false, when it is unknown.',
+                  },
                   uploadOptions: {
                     $ref: '#/components/schemas/UploadOptions',
                   },
@@ -131,7 +135,8 @@ export const uploads = {
                   },
                   mimeType: {
                     type: 'string',
-                    description: 'The mime type of the file',
+                    description:
+                      'The MIME type of the file. Leave it out, or send null or false, when it is unknown.',
                   },
                   relativeId: {
                     type: 'string',
@@ -264,7 +269,7 @@ export const uploads = {
           },
           '400': {
             description:
-              'The upload cannot be completed: parts are missing, its parts changed since an earlier attempt, or it failed or was aborted',
+              'The upload cannot be completed: parts are missing, its parts changed since an earlier attempt, a file of a folder upload is not completed or was never created, or the upload failed',
           },
           '402': {
             description:
@@ -275,7 +280,7 @@ export const uploads = {
           },
           '404': {
             description:
-              'No such upload, or a completed upload that belongs to someone else',
+              'No such upload, which includes an aborted upload, or a completed upload that belongs to someone else',
           },
           '409': {
             description:

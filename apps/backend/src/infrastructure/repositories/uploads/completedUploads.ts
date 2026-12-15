@@ -54,6 +54,22 @@ const getCompletedUpload = async (
   return result.rows.at(0) ?? null
 }
 
+// Deletes the records of these uploads, if they have any.
+const deleteCompletedUploads = async (
+  uploadIds: string[],
+  executor?: Executor,
+): Promise<void> => {
+  if (uploadIds.length === 0) {
+    return
+  }
+  const db = executor ?? (await getDatabase())
+
+  await db.query(
+    'DELETE FROM uploads.completed_uploads WHERE upload_id = ANY($1::text[])',
+    [uploadIds],
+  )
+}
+
 /**
  * Deletes up to `limit` records completed more than `olderThanMs` ago, oldest
  * first, and returns how many it deleted.
@@ -80,5 +96,6 @@ const deleteCompletedBefore = async (
 export const completedUploadsRepository = {
   recordCompletion,
   getCompletedUpload,
+  deleteCompletedUploads,
   deleteCompletedBefore,
 }

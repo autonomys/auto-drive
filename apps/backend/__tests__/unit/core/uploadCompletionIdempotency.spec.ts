@@ -502,7 +502,7 @@ describe('UploadsUseCases.abortUpload with a completion claim', () => {
     stubUploadAgeMs(1_000)
     const remove = jest
       .spyOn(uploadsRepository, 'deleteEntriesByRootUploadId')
-      .mockResolvedValue(undefined)
+      .mockResolvedValue([])
 
     const result = await UploadsUseCases.abortUpload(mockUser, upload.id)
 
@@ -520,22 +520,14 @@ describe('UploadsUseCases.abortUpload with a completion claim', () => {
       status: UploadStatus.COMPLETING,
     })
     stubUploadAgeMs(config.uploads.completionClaimStaleMs + 1_000)
-    jest
+    const remove = jest
       .spyOn(uploadsRepository, 'deleteEntriesByRootUploadId')
-      .mockResolvedValue(undefined)
-    jest
-      .spyOn(blockstoreRepository, 'deleteBlockstoreEntries')
-      .mockResolvedValue(undefined)
-    jest
-      .spyOn(filePartsRepository, 'deleteChunksByUploadId')
-      .mockResolvedValue(undefined)
-    jest
-      .spyOn(fileProcessingInfoRepository, 'deleteFileProcessingInfo')
-      .mockResolvedValue(undefined)
+      .mockResolvedValue([])
 
     const result = await UploadsUseCases.abortUpload(mockUser, upload.id)
 
     expect(result.isOk()).toBe(true)
+    expect(remove).toHaveBeenCalledWith(upload.id, expect.anything())
   })
 
   // The decision must come from the age Postgres computes, not from parsing
@@ -556,7 +548,7 @@ describe('UploadsUseCases.abortUpload with a completion claim', () => {
     stubUploadAgeMs(2_000)
     const remove = jest
       .spyOn(uploadsRepository, 'deleteEntriesByRootUploadId')
-      .mockResolvedValue(undefined)
+      .mockResolvedValue([])
 
     const result = await UploadsUseCases.abortUpload(mockUser, upload.id)
 

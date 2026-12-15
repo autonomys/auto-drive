@@ -38,14 +38,15 @@ describe('UploadsUseCases.abortUpload', () => {
     jest.restoreAllMocks()
   })
 
-  // Spies on the four teardown calls removeUploadArtifacts makes.
+  // Spies on every call that can tear an upload down. Abort deletes only the
+  // rows, which cascade to the rest.
   const spyArtifactDeletes = () => ({
     blockstore: jest
       .spyOn(blockstoreRepository, 'deleteBlockstoreEntries')
       .mockResolvedValue(undefined as any),
     uploads: jest
       .spyOn(uploadsRepository, 'deleteEntriesByRootUploadId')
-      .mockResolvedValue(undefined as any),
+      .mockResolvedValue([]),
     parts: jest
       .spyOn(filePartsRepository, 'deleteChunksByUploadId')
       .mockResolvedValue(undefined as any),
@@ -63,8 +64,7 @@ describe('UploadsUseCases.abortUpload', () => {
     const result = await UploadsUseCases.abortUpload(mockUser, 'upload123')
 
     expect(result.isOk()).toBe(true)
-    expect(spies.blockstore).toHaveBeenCalledWith('upload123')
-    expect(spies.uploads).toHaveBeenCalledWith('upload123')
+    expect(spies.uploads).toHaveBeenCalledWith('upload123', expect.anything())
   })
 
   it('returns NoSuchUpload for an unknown upload id', async () => {

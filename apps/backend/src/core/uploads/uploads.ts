@@ -401,11 +401,18 @@ const assertAcceptsParts = (
   }
 }
 
+/**
+ * With `answerCompleted`, a part sent to an upload whose nodes were already
+ * migrated, which removes its row, is refused with 400 to its owner, saying the
+ * upload is completed. Without it, such an upload is not found, which S3
+ * answers as NoSuchUpload, as the S3 specification says.
+ */
 const uploadChunk = async (
   user: UserWithOrganization,
   uploadId: string,
   index: number,
   chunkData: Buffer,
+  { answerCompleted = false }: { answerCompleted?: boolean } = {},
 ): Promise<void> => {
   logger.trace(
     'uploadChunk invoked (uploadId=%s, partIndex=%d, userId=%s)',
@@ -416,7 +423,9 @@ const uploadChunk = async (
   const upload = await uploadsRepository.getUploadEntryById(uploadId)
   if (!upload) {
     logger.warn('Upload not found (uploadId=%s)', uploadId)
-    throw await missingUploadError(user, uploadId, 'parts')
+    throw answerCompleted
+      ? await missingUploadError(user, uploadId, 'parts')
+      : uploadNotFound(uploadId)
   }
   await checkPermissions(upload, user)
   // Refuses at once a part sent while a completion holds the row lock for its
@@ -978,8 +987,8 @@ const abortUpload = async (
   // when it lets the claim be re-taken.
   //
   // A LIVE completion stays non-abortable on purpose: it is not stranded, it is
-  // working, and racing removeUploadArtifacts against it would pull rows out from
-  // under a running DAG build.
+  // working, and tearing the upload down would pull rows out from under a
+  // running DAG build.
   //
   // The age is computed by Postgres (see getUploadAgeMs) because getting it wrong
   // in the positive direction breaks exactly the promise the paragraph above
@@ -996,10 +1005,23 @@ const abortUpload = async (
     return err(new ObjectNotFoundError('Upload not found'))
   }
 
-  // removeUploadArtifacts deletes the blockstore entries, the upload rows keyed
-  // by this root_upload_id (a standalone file upload is its own root), the
-  // buffered file parts, and the file-processing-info row.
-  await removeUploadArtifacts(uploadId)
+  // Deletes the upload rows keyed by this root_upload_id (a standalone file
+  // upload is its own root); their blockstore entries, parts and processing
+  // rows go with them (ON DELETE CASCADE).
+  //
+  // The completion records of files completed in a folder upload go too, or
+  // they would answer completed, with a CID, for files whose nodes are gone.
+  // Not in removeUploadArtifacts, as migration keeps them. Deleted after the
+  // rows, in the same transaction: a file completing meanwhile writes its
+  // record only while its row exists, so the record is either committed before
+  // the rows are deleted, and deleted here, or never written.
+  await withTransaction(async (client) => {
+    const removed = await uploadsRepository.deleteEntriesByRootUploadId(
+      uploadId,
+      client,
+    )
+    await completedUploadsRepository.deleteCompletedUploads(removed, client)
+  })
   logger.info('Aborted multipart upload (uploadId=%s)', uploadId)
   return ok()
 }
@@ -1175,14 +1197,12 @@ const getUploadProgress = async (
   if (upload.type === UploadType.FILE) {
     // Every part stays stored at its index, processed or not, until the
     // upload's nodes are migrated.
-    const [receivedChunks, uploadedBytes] = await Promise.all([
-      filePartsRepository.getPartIndicesGreaterThan(uploadId, -1),
-      filePartsRepository.getUploadFilePartsSize(uploadId),
-    ])
+    const { indices, bytes } =
+      await filePartsRepository.getReceivedParts(uploadId)
     return {
       ...progress,
-      receivedChunks,
-      uploadedBytes: Number(uploadedBytes ?? 0),
+      receivedChunks: indices,
+      uploadedBytes: bytes,
     }
   }
 

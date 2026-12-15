@@ -27,6 +27,7 @@ import {
   ObjectNotFoundError,
 } from '../../../src/errors/index.js'
 import { v4 } from 'uuid'
+import { randomBytes } from 'node:crypto'
 import { getDatabase } from '../../../src/infrastructure/drivers/pg.js'
 import { completedUploadsPruneJob } from '../../../src/infrastructure/services/completedUploadsPruneJob.js'
 
@@ -169,12 +170,20 @@ describe('Upload progress', () => {
       ).rejects.toThrow(ObjectNotFoundError)
     })
 
-    it('refuses a part sent after completion', async () => {
+    // S3 specifies NoSuchUpload for a part sent to a completed upload.
+    it('refuses a part sent after completion, as completed over REST only', async () => {
       await expect(
-        UploadsUseCases.uploadChunk(user, uploadId, 3, part(1)),
+        UploadsUseCases.uploadChunk(user, uploadId, 3, part(1), {
+          answerCompleted: true,
+        }),
       ).rejects.toThrow(BadRequestError)
       await expect(
-        UploadsUseCases.uploadChunk(someoneElse, uploadId, 3, part(1)),
+        UploadsUseCases.uploadChunk(user, uploadId, 3, part(1)),
+      ).rejects.toThrow(ObjectNotFoundError)
+      await expect(
+        UploadsUseCases.uploadChunk(someoneElse, uploadId, 3, part(1), {
+          answerCompleted: true,
+        }),
       ).rejects.toThrow(ObjectNotFoundError)
     })
   })
@@ -451,5 +460,93 @@ describe('Upload progress', () => {
         UploadsUseCases.createFileInFolder(user, folderId, 'c', 'c.txt', null),
       ).rejects.toThrow(BadRequestError)
     })
+  })
+
+  // A client could otherwise delete its copy of a file whose nodes are gone.
+  it('forgets the completed files of an aborted folder upload', async () => {
+    const folderId = (
+      await UploadsUseCases.createFolderUpload(
+        user,
+        'folder',
+        {
+          name: 'folder',
+          type: 'folder',
+          id: 'folder',
+          children: [
+            { type: 'file', name: 'a.txt', id: 'a' },
+            { type: 'file', name: 'b.txt', id: 'b' },
+          ],
+        },
+        null,
+      )
+    ).id
+    const file = await UploadsUseCases.createFileInFolder(
+      user,
+      folderId,
+      'a',
+      'a.txt',
+      null,
+    )
+    await UploadsUseCases.uploadChunk(user, file.id, 0, Buffer.from('a'))
+    await UploadsUseCases.completeUpload(user, file.id)
+
+    expect((await UploadsUseCases.abortUpload(user, folderId)).isOk()).toBe(
+      true,
+    )
+
+    await expect(
+      UploadsUseCases.getUploadProgress(user, file.id),
+    ).rejects.toThrow(ObjectNotFoundError)
+    await expect(
+      UploadsUseCases.completeUpload(user, file.id, { answerCompleted: true }),
+    ).rejects.toThrow(ObjectNotFoundError)
+    await expect(
+      UploadsUseCases.getUploadProgress(user, folderId),
+    ).rejects.toThrow(ObjectNotFoundError)
+  })
+
+  // A btree entry holds at most 2,704 bytes, and a path can be longer. Random,
+  // so Postgres can't compress it to fit.
+  it('takes relative IDs too long for an index entry', async () => {
+    const longId = () => randomBytes(3200).toString('hex')
+    const fileId = longId()
+    const tree: FolderTreeFolder = {
+      name: 'folder',
+      type: 'folder',
+      id: 'folder',
+      children: [
+        {
+          type: 'folder',
+          name: 'sub',
+          id: longId(),
+          children: [{ type: 'file', name: 'deep.txt', id: fileId }],
+        },
+      ],
+    }
+    const folderId = (
+      await UploadsUseCases.createFolderUpload(user, 'folder', tree, null)
+    ).id
+
+    const file = await UploadsUseCases.createFileInFolder(
+      user,
+      folderId,
+      fileId,
+      'deep.txt',
+      null,
+    )
+    const again = await UploadsUseCases.createFileInFolder(
+      user,
+      folderId,
+      fileId,
+      'deep.txt',
+      null,
+    )
+    expect(again.id).toBe(file.id)
+
+    await UploadsUseCases.uploadChunk(user, file.id, 0, Buffer.from('deep'))
+    await UploadsUseCases.completeUpload(user, file.id)
+    await expect(
+      UploadsUseCases.completeUpload(user, folderId),
+    ).resolves.toEqual(expect.any(String))
   })
 })
