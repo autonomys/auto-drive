@@ -109,10 +109,12 @@ describe('Upload name byte length', () => {
     })
 
     it.each(fittingNames)('accepts %s', async (_, name) => {
+      // A relative ID per name: a second file with the same one would be the
+      // first, returned again.
       const upload = await UploadsUseCases.createFileInFolder(
         user,
         folderUploadId,
-        'file',
+        `file-${name.length}`,
         name,
         null,
       )

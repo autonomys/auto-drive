@@ -14,6 +14,7 @@ import {
   Upload,
   UploadStatus,
   UploadType,
+  FolderTree,
   FolderTreeFolder,
 } from '@auto-drive/models'
 import { UploadsUseCases } from './uploads.js'
@@ -21,6 +22,7 @@ import { getUploadBlockstore } from '../../infrastructure/services/upload/upload
 import { uploadsRepository } from '../../infrastructure/repositories/uploads/uploads.js'
 import { createLogger } from '../../infrastructure/drivers/logger.js'
 import { UnrecoverableUploadError } from './errors.js'
+import { BadRequestError } from '../../errors/index.js'
 
 const logger = createLogger('useCases:uploads:blockstore')
 
@@ -226,16 +228,29 @@ const processFileTree = async (
   )
 }
 
+const treeFileIds = (tree: FolderTree): string[] =>
+  tree.type === 'file' ? [tree.id] : tree.children.flatMap(treeFileIds)
+
 const processFolderUpload = async (upload: FolderUpload): Promise<CID> => {
   logger.debug('processFolderUpload invoked (uploadId=%s)', upload.id)
   const files = await UploadsUseCases.getFileFromFolderUpload(upload.id)
 
-  const allCompleted = files.every((f) =>
-    [UploadStatus.MIGRATING].includes(f.status),
-  )
-  if (!allCompleted) {
-    logger.warn('Not all files are being uploaded (uploadId=%s)', upload.id)
-    throw new Error('Not all files are being uploaded')
+  // 400, as the client can fix both by completing or creating the file. Both
+  // are checked before the tree is built, which creates its subfolders' rows.
+  const unfinished = files.find((f) => f.status !== UploadStatus.MIGRATING)
+  if (unfinished) {
+    logger.warn('Not all files are completed (uploadId=%s)', upload.id)
+    throw new BadRequestError(
+      `Upload ${upload.id} has a file that is not completed: ${unfinished.id} (relative ID ${unfinished.relative_id})`,
+    )
+  }
+  const created = new Set(files.map((f) => f.relative_id))
+  const missing = treeFileIds(upload.fileTree).find((id) => !created.has(id))
+  if (missing !== undefined) {
+    logger.warn('A file was never created (uploadId=%s)', upload.id)
+    throw new BadRequestError(
+      `Upload ${upload.id} has no file with relative ID ${missing}`,
+    )
   }
 
   const fileTree = upload.fileTree

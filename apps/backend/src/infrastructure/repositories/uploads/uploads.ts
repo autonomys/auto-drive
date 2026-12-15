@@ -45,8 +45,9 @@ export const createUploadEntry = async (
   oauth_user_id: string,
   upload_options: FileUploadOptions | null,
   customer_reference: string | null = null,
+  executor?: Executor,
 ): Promise<UploadEntry> => {
-  const db = await getDatabase()
+  const db = executor ?? (await getDatabase())
 
   const result = await db.query(
     'INSERT INTO uploads.uploads (id, type, status, name, file_tree, mime_type, root_upload_id, relative_id, oauth_provider, oauth_user_id, upload_options, customer_reference) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING *',
@@ -92,8 +93,9 @@ export const getUploadEntryById = async (
 // the original migration is still running.
 export const updateUploadEntry = async (
   upload: UploadEntry,
+  executor?: Executor,
 ): Promise<UploadEntry> => {
-  const db = await getDatabase()
+  const db = executor ?? (await getDatabase())
 
   const result = await db.query(
     'UPDATE uploads.uploads SET status = $2, file_tree = $3, mime_type = $4, root_upload_id = $5, relative_id = $6, upload_options = $7, updated_at = NOW() WHERE id = $1 RETURNING *',
@@ -255,12 +257,65 @@ const getUploadEntriesByRelativeId = async (
 ): Promise<UploadEntry | null> => {
   const db = await getDatabase()
 
+  // md5(relative_id) for the index: see getFileInFolder.
   const result = await db.query(
-    'SELECT * FROM uploads.uploads WHERE relative_id = $1 AND root_upload_id = $2',
+    `SELECT * FROM uploads.uploads
+      WHERE root_upload_id = $2 AND md5(relative_id) = md5($1)
+        AND relative_id = $1`,
     [relative_id, root_upload_id],
   )
 
   return result.rows.at(0) ?? null
+}
+
+// The file of a folder upload with this relative ID: the oldest, should an
+// older process have created more than one. Matched on md5(relative_id) too,
+// which is what uploads_root_upload_id_relative_id_md5_idx indexes, as a
+// relative ID can be too long for an index entry.
+const getFileInFolder = async (
+  root_upload_id: string,
+  relative_id: string,
+  executor?: Executor,
+): Promise<UploadEntry | null> => {
+  const db = executor ?? (await getDatabase())
+
+  const result = await db.query(
+    `SELECT * FROM uploads.uploads
+      WHERE root_upload_id = $1 AND md5(relative_id) = md5($2)
+        AND relative_id = $2 AND type = $3
+      ORDER BY created_at, id
+      LIMIT 1`,
+    [root_upload_id, relative_id, UploadType.FILE],
+  )
+
+  return result.rows.at(0) ?? null
+}
+
+// Reads and locks an upload's row until `client`'s transaction ends.
+const lockUploadEntry = async (
+  id: string,
+  client: Executor,
+): Promise<UploadEntry | null> => {
+  const result = await client.query(
+    'SELECT * FROM uploads.uploads WHERE id = $1 FOR NO KEY UPDATE',
+    [id],
+  )
+
+  return result.rows.at(0) ?? null
+}
+
+// When the upload was created. created_at is `timestamp`, written in the
+// session's time zone, so Postgres converts it rather than node-postgres, which
+// would read it in the process's.
+const getUploadCreatedAt = async (id: string): Promise<Date | null> => {
+  const db = await getDatabase()
+
+  const result = await db.query<{ created_at: Date }>(
+    'SELECT created_at::timestamptz AS created_at FROM uploads.uploads WHERE id = $1',
+    [id],
+  )
+
+  return result.rows.at(0)?.created_at ?? null
 }
 
 const getUploadsByRoot = async (uploadId: string): Promise<UploadEntry[]> => {
@@ -300,14 +355,18 @@ const getStatusByCID = async (cid: string): Promise<UploadStatus | null> => {
   return result.rows.at(0)?.status ?? null
 }
 
+// Returns the IDs of the rows it deleted.
 const deleteEntriesByRootUploadId = async (
   rootUploadId: string,
-): Promise<void> => {
-  const db = await getDatabase()
+  executor?: Executor,
+): Promise<string[]> => {
+  const db = executor ?? (await getDatabase())
 
-  await db.query('DELETE FROM uploads.uploads WHERE root_upload_id = $1', [
-    rootUploadId,
-  ])
+  const result = await db.query<{ id: string }>(
+    'DELETE FROM uploads.uploads WHERE root_upload_id = $1 RETURNING id',
+    [rootUploadId],
+  )
+  return result.rows.map((r) => r.id)
 }
 
 // Root uploads that have been MIGRATING longer than the staleness window.
@@ -356,6 +415,9 @@ export const uploadsRepository = {
   deleteUploadEntry,
   getUploadsByRoot,
   getUploadEntriesByRelativeId,
+  getFileInFolder,
+  lockUploadEntry,
+  getUploadCreatedAt,
   getUploadsByStatus,
   getStatusByCID,
   claimUploadForCompletion,

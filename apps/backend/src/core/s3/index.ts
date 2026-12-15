@@ -602,6 +602,7 @@ const uploadPart = async (
   // AWS uses 1-indexed part numbers; we use 0-indexed internally.
   const zeroIndexedPartNumber = params.PartNumber - 1
 
+  // An unknown upload is returned, for the route to answer NoSuchUpload.
   try {
     await UploadsUseCases.uploadChunk(
       user,
