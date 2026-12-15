@@ -234,6 +234,7 @@ describe('user content served from the shared origin', () => {
 
       expect(response.status).toBe(200)
       expect(response.headers.get('content-type')).toMatch(/^text\/html/)
+      expect(response.headers.get('vary')).toMatch(/sec-fetch-site/i)
       expect(await response.text()).toBe(page)
     },
   )

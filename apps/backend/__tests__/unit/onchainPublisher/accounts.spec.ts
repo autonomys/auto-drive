@@ -172,6 +172,25 @@ describe('createAccountManager — wallet health and cooldown', () => {
     manager.stop()
   })
 
+  it('stays past a confirmed nonce when the nonce lookup fails during a resync', async () => {
+    const api = makeMockApi()
+    const manager = await createAccountManager(api, () => [alice])
+
+    for (let i = 0; i < 2; i++) await manager.registerTransaction()
+
+    // 11 confirms, so 10 was used even though its own watch then fails
+    await manager.releaseNonce(alice.address, 11, 'confirmed')
+    const nextIndex = api.rpc.system.accountNextIndex as unknown as jest.Mock<
+      (addr: string) => Promise<unknown>
+    >
+    nextIndex.mockRejectedValue(new Error('RPC unavailable'))
+    await expect(fail(manager, 10)).rejects.toThrow('RPC unavailable')
+
+    expect((await manager.registerTransaction()).nonce).toBe(12)
+
+    manager.stop()
+  })
+
   it('rewinds to the next index the node reports when it falls below a nonce no longer held', async () => {
     const api = makeMockApi()
     const manager = await createAccountManager(api, () => [alice])
@@ -233,6 +252,24 @@ describe('createAccountManager — wallet health and cooldown', () => {
     const confirmed = manager.releaseNonce(alice.address, 10, 'confirmed')
     answer()
     await Promise.all([resync, confirmed])
+
+    expect((await manager.registerTransaction()).nonce).toBe(11)
+
+    manager.stop()
+  })
+
+  it('stays past a confirmed nonce when resyncing an unfunded wallet', async () => {
+    jest.useFakeTimers()
+    const api = makeMockApi()
+    const manager = await createAccountManager(api, () => [alice])
+
+    for (let i = 0; i < 2; i++) await manager.registerTransaction()
+
+    // 10 confirms, 11 is refused for fees, and the node asked is still at 10
+    await manager.releaseNonce(alice.address, 10, 'confirmed')
+    await manager.releaseNonce(alice.address, 11, 'unused')
+    await manager.markUnfunded(alice.address)
+    await jest.advanceTimersByTimeAsync(config.chain.unfundedCooldownMs + 100)
 
     expect((await manager.registerTransaction()).nonce).toBe(11)
 
