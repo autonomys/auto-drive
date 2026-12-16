@@ -441,6 +441,43 @@ describe('atomic per-part processing', () => {
     expect(await chunkRows(uploadId)).toBe(0)
   })
 
+  // Likewise for a completion whose nodes are migrated before the part takes the
+  // lock: the part gets the answer the next call gets.
+  it('answers completed over REST for a part that loses the race with a completion', async () => {
+    const uploadId = await createUpload('completed.bin')
+    await UploadsUseCases.uploadChunk(user, uploadId, 0, randomBytes(1000))
+    const pending = await uploadsRepository.getUploadEntryById(uploadId)
+    await UploadsUseCases.completeUpload(user, uploadId)
+    await UploadsUseCases.processMigration(uploadId)
+
+    const firstRead = jest.spyOn(uploadsRepository, 'getUploadEntryById')
+    firstRead.mockResolvedValueOnce(pending)
+    await expect(
+      UploadsUseCases.uploadChunk(user, uploadId, 1, randomBytes(1000), {
+        answerCompleted: true,
+      }),
+    ).rejects.toBeInstanceOf(BadRequestError)
+    firstRead.mockResolvedValueOnce(pending)
+    await expect(
+      UploadsUseCases.uploadChunk(user, uploadId, 1, randomBytes(1000)),
+    ).rejects.toBeInstanceOf(ObjectNotFoundError)
+  })
+
+  it('accepts a stored part when the upload is removed before the drain', async () => {
+    const uploadId = await createUpload('removed-before-drain.bin')
+    const { processNextPart } = UploadFileProcessingUseCase
+    const drain = jest
+      .spyOn(UploadFileProcessingUseCase, 'processNextPart')
+      .mockImplementationOnce(async (id) => {
+        expect((await UploadsUseCases.abortUpload(user, id)).isOk()).toBe(true)
+        return processNextPart(id)
+      })
+
+    await UploadsUseCases.uploadChunk(user, uploadId, 0, randomBytes(1000))
+    expect(drain).toHaveBeenCalledTimes(1)
+    expect(await uploadsRepository.getUploadEntryById(uploadId)).toBeNull()
+  })
+
   // A checked-out client has no pool 'error' listener, so without one of its own
   // a dropped connection's 'error' event would crash the process.
   it('survives the connection dropping mid-transaction and keeps the original error', async () => {

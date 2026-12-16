@@ -437,12 +437,14 @@ const uploadChunk = async (
     index,
     user.oauthUserId,
   )
+  const missingUpload = async () =>
+    answerCompleted
+      ? missingUploadError(user, uploadId, 'parts')
+      : uploadNotFound(uploadId)
   const upload = await uploadsRepository.getUploadEntryById(uploadId)
   if (!upload) {
     logger.warn('Upload not found (uploadId=%s)', uploadId)
-    throw answerCompleted
-      ? await missingUploadError(user, uploadId, 'parts')
-      : uploadNotFound(uploadId)
+    throw await missingUpload()
   }
   await checkPermissions(upload, user)
   if (upload.type !== UploadType.FILE) {
@@ -521,9 +523,18 @@ const uploadChunk = async (
         }
         return true
       },
-    )
+    ).catch(async (error) => {
+      // Aborted, or completed and migrated, since the first read.
+      throw error instanceof ObjectNotFoundError ? await missingUpload() : error
+    })
     if (stored) {
-      await drainLoop(uploadId)
+      await drainLoop(uploadId).catch((error) => {
+        // The part is stored. If the upload was removed since, nothing is left
+        // to drain.
+        if (!(error instanceof ObjectNotFoundError)) {
+          throw error
+        }
+      })
     }
   })
 }
