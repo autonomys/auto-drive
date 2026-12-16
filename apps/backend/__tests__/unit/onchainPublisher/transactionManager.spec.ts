@@ -1,7 +1,16 @@
-import { afterEach, describe, expect, it, jest } from '@jest/globals'
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  jest,
+} from '@jest/globals'
 import type { ApiPromise } from '@polkadot/api'
 import type { SubmittableExtrinsic } from '@polkadot/api/types'
 import type { KeyringPair } from '@polkadot/keyring/types'
+import { cryptoWaitReady } from '../../../src/shared/utils/polkadot.js'
 import {
   submitTransaction,
   createTransactionManager,
@@ -236,6 +245,460 @@ describe('submitTransaction signing options', () => {
 
     controller.abort()
     await expect(result).resolves.toMatchObject({ status: 'Aborted' })
+  })
+})
+
+describe('createTransactionManager submission pacing', () => {
+  const signer = {
+    address: '5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY',
+  } as KeyringPair
+  const originalMaxSubmissionsPerBlock =
+    config.publishing.maxSubmissionsPerBlock
+  const originalMaxConcurrentUploads = config.params.maxConcurrentUploads
+  // Captured before fake timers replace it, to let promise chains settle
+  const realSetImmediate = setImmediate
+  const settle = async () => {
+    for (let i = 0; i < 5; i++) {
+      await new Promise((resolve) => realSetImmediate(resolve))
+    }
+  }
+
+  beforeAll(async () => {
+    await cryptoWaitReady()
+  })
+
+  beforeEach(() => {
+    jest.useFakeTimers()
+    config.params.maxConcurrentUploads = 40
+  })
+
+  afterEach(() => {
+    jest.useRealTimers()
+    config.publishing.maxSubmissionsPerBlock = originalMaxSubmissionsPerBlock
+    config.params.maxConcurrentUploads = originalMaxConcurrentUploads
+  })
+
+  // Submitted transactions never reach a block, so each one holds its slot
+  // until its task is aborted
+  const createManager = (
+    maxSubmissionsPerBlock: number,
+    { sendCurrentHeadOnSubscribe = true } = {},
+  ) => {
+    config.publishing.maxSubmissionsPerBlock = maxSubmissionsPerBlock
+    let headNumber = 0
+    const header = (number: number) => ({ number: { toNumber: () => number } })
+    const headCallbacks: HeadHandler[] = []
+    const statusCallbacks: Array<(result: unknown) => unknown> = []
+    const signAndSend = jest.fn(
+      async (
+        _keyPair: unknown,
+        _opts: unknown,
+        cb: (result: unknown) => unknown,
+      ) => {
+        statusCallbacks.push(cb)
+        return () => {}
+      },
+    )
+    const api = {
+      tx: {
+        system: {
+          remark: jest.fn(() => ({
+            hash: { toString: () => TX_HASH },
+            signAndSend,
+          })),
+        },
+      },
+      rpc: {
+        chain: {
+          subscribeNewHeads: jest.fn(async (cb: HeadHandler) => {
+            headCallbacks.push(cb)
+            // A node first sends the head that is already current
+            if (sendCurrentHeadOnSubscribe) {
+              void Promise.resolve().then(() => cb(header(headNumber)))
+            }
+            return () => {}
+          }),
+          getHeader: jest.fn(async () => header(headNumber)),
+        },
+      },
+      once: jest.fn(),
+      off: jest.fn(),
+    }
+    let nextNonce = 0
+    const accountManager = {
+      registerTransaction: jest.fn(async () => ({
+        account: signer,
+        nonce: nextNonce++,
+      })),
+      releaseNonce: jest.fn(async () => {}),
+      markUnfunded: jest.fn(async () => {}),
+      resyncAccount: jest.fn(async () => {}),
+      refreshBalances: jest.fn(async () => {}),
+      getAccountStates: jest.fn(() => new Map()),
+      stop: jest.fn(),
+    }
+    const txManager = createTransactionManager(
+      api as unknown as ApiPromise,
+      accountManager as unknown as Awaited<
+        ReturnType<typeof createAccountManager>
+      >,
+    )
+
+    const submit = (count: number) => {
+      const controller = new AbortController()
+      const results = txManager.submit(
+        Array.from({ length: count }, (_, i) => ({
+          module: 'system',
+          method: 'remark',
+          params: [`tx-${i}`],
+        })),
+        controller.signal,
+      )
+      return { controller, results }
+    }
+
+    const pushHead = async (number = headNumber + 1) => {
+      headNumber = number
+      for (const cb of headCallbacks) cb(header(number))
+      await settle()
+    }
+
+    // A new block the subscription does not report
+    const advanceChainSilently = () => {
+      headNumber++
+    }
+
+    const sentNonces = () =>
+      signAndSend.mock.calls.map(([, opts]) => (opts as { nonce: number }).nonce)
+
+    // Settles every submitted transaction at once, freeing their slots together
+    const failSubmitted = async () => {
+      for (const cb of statusCallbacks.splice(0)) {
+        cb({
+          status: {
+            isInBlock: false,
+            isInvalid: true,
+            isUsurped: false,
+            type: 'Invalid',
+          },
+        })
+      }
+      await settle()
+    }
+
+    return {
+      api,
+      accountManager,
+      signAndSend,
+      submit,
+      pushHead,
+      advanceChainSilently,
+      sentNonces,
+      failSubmitted,
+    }
+  }
+
+  it.each([4, 3])(
+    'submits a burst of 40 in ceil(40 / K) rounds of K, one per new head (K=%d)',
+    async (perBlock) => {
+      const { signAndSend, submit, pushHead } = createManager(perBlock)
+      const { controller, results } = submit(40)
+      await settle()
+
+      const rounds = [signAndSend.mock.calls.length]
+      while (signAndSend.mock.calls.length < 40 && rounds.length < 50) {
+        const before = signAndSend.mock.calls.length
+        await pushHead()
+        rounds.push(signAndSend.mock.calls.length - before)
+      }
+
+      const expectedRounds = Math.ceil(40 / perBlock)
+      expect(rounds).toHaveLength(expectedRounds)
+      expect(rounds.slice(0, -1)).toEqual(
+        Array(expectedRounds - 1).fill(perBlock),
+      )
+      expect(rounds.at(-1)).toBe(40 - perBlock * (expectedRounds - 1))
+
+      controller.abort()
+      await results
+    },
+  )
+
+  it('still submits only K at once when a burst follows an idle spell of several heads', async () => {
+    const { signAndSend, submit, pushHead } = createManager(4)
+    const first = submit(1)
+    await settle()
+    for (let i = 0; i < 5; i++) await pushHead()
+
+    const burst = submit(40)
+    await settle()
+    expect(signAndSend).toHaveBeenCalledTimes(1 + 4)
+
+    first.controller.abort()
+    burst.controller.abort()
+    await Promise.all([first.results, burst.results])
+  })
+
+  it('spreads submissions when all slots free on the same head', async () => {
+    config.params.maxConcurrentUploads = 8
+    const { signAndSend, submit, pushHead, failSubmitted } = createManager(4)
+    const { controller, results } = submit(16)
+    await settle()
+    await pushHead()
+    expect(signAndSend).toHaveBeenCalledTimes(8)
+
+    await failSubmitted()
+    await pushHead()
+    expect(signAndSend).toHaveBeenCalledTimes(12)
+    await pushHead()
+    expect(signAndSend).toHaveBeenCalledTimes(16)
+
+    controller.abort()
+    await results
+  })
+
+  it('releases no round for a head it has already seen, such as the current one sent on subscribing', async () => {
+    const { signAndSend, submit, pushHead } = createManager(4, {
+      sendCurrentHeadOnSubscribe: false,
+    })
+    const { controller, results } = submit(12)
+    await settle()
+    expect(signAndSend).toHaveBeenCalledTimes(4)
+
+    // The current head, arriving after the starting allowance is spent
+    await pushHead(0)
+    expect(signAndSend).toHaveBeenCalledTimes(4)
+    // The same head again, as after resubscribing
+    await pushHead(0)
+    expect(signAndSend).toHaveBeenCalledTimes(4)
+
+    await pushHead()
+    expect(signAndSend).toHaveBeenCalledTimes(8)
+
+    controller.abort()
+    await results
+  })
+
+  it.each([1, 2, 9])(
+    'submits K per head in nonce order, holding no nonce back, when nonce registration is held up across %d head(s)',
+    async (heldHeads) => {
+      const { accountManager, submit, pushHead, sentNonces } = createManager(4)
+      let resume!: () => void
+      const held = new Promise<void>((resolve) => (resume = resolve))
+      const register =
+        accountManager.registerTransaction.getMockImplementation()!
+      accountManager.registerTransaction.mockImplementation(async () => {
+        await held
+        return register()
+      })
+      const { controller, results } = submit(40)
+      await settle()
+      for (let i = 0; i < heldHeads; i++) await pushHead()
+      // The places of the four still registering are kept for them
+      expect(accountManager.registerTransaction).toHaveBeenCalledTimes(4)
+
+      resume()
+      await settle()
+      expect(sentNonces()).toEqual([0, 1, 2, 3])
+      for (let round = 1; round <= heldHeads; round++) {
+        await pushHead()
+        expect(sentNonces()).toEqual(
+          Array.from({ length: 4 * (round + 1) }, (_, nonce) => nonce),
+        )
+        expect(accountManager.registerTransaction).toHaveBeenCalledTimes(
+          sentNonces().length,
+        )
+      }
+
+      controller.abort()
+      await results
+    },
+  )
+
+  it('counts a submission that finishes registering after a head against the new round', async () => {
+    const { accountManager, submit, pushHead, sentNonces } = createManager(1)
+    let resume!: () => void
+    const held = new Promise<void>((resolve) => (resume = resolve))
+    const register = accountManager.registerTransaction.getMockImplementation()!
+    accountManager.registerTransaction.mockImplementationOnce(async () => {
+      await held
+      return register()
+    })
+    const first = submit(1)
+    await settle()
+    await pushHead()
+    resume()
+    await settle()
+    expect(sentNonces()).toEqual([0])
+
+    const second = submit(1)
+    await settle()
+    expect(sentNonces()).toEqual([0])
+    await pushHead()
+    expect(sentNonces()).toEqual([0, 1])
+
+    first.controller.abort()
+    second.controller.abort()
+    await Promise.all([first.results, second.results])
+  })
+
+  it('gives a kept place back when registration fails after a head', async () => {
+    const { accountManager, submit, pushHead, sentNonces } = createManager(1)
+    let fail!: (error: Error) => void
+    accountManager.registerTransaction.mockImplementationOnce(
+      () => new Promise((_, reject) => (fail = reject)) as never,
+    )
+    const { controller, results } = submit(2)
+    await settle()
+    await pushHead()
+    expect(sentNonces()).toEqual([])
+
+    fail(new Error('Failed to read the on-chain nonce'))
+    await settle()
+    expect(sentNonces()).toEqual([0])
+
+    controller.abort()
+    await results
+  })
+
+  it('resends at once on another wallet when the node refuses a submission for fees in the same round', async () => {
+    const { accountManager, signAndSend, submit, pushHead, sentNonces } =
+      createManager(1)
+    signAndSend.mockRejectedValueOnce(
+      new Error('1010: Invalid Transaction: Inability to pay some fees'),
+    )
+    const { controller, results } = submit(2)
+    await settle()
+    expect(accountManager.markUnfunded).toHaveBeenCalledTimes(1)
+    expect(sentNonces()).toEqual([0, 1])
+
+    await pushHead()
+    expect(sentNonces()).toEqual([0, 1, 2])
+
+    controller.abort()
+    await results
+  })
+
+  it('waits for a place before taking a nonce to resend when a head arrives before the node refuses a submission for fees', async () => {
+    const { accountManager, signAndSend, submit, pushHead, sentNonces } =
+      createManager(1)
+    let refuse!: (error: Error) => void
+    signAndSend.mockImplementationOnce(
+      () => new Promise((_, reject) => (refuse = reject)) as never,
+    )
+    const { controller, results } = submit(3)
+    await settle()
+    await pushHead()
+    expect(sentNonces()).toEqual([0, 1])
+
+    refuse(new Error('1010: Invalid Transaction: Inability to pay some fees'))
+    await settle()
+    expect(accountManager.markUnfunded).toHaveBeenCalledTimes(1)
+    expect(sentNonces()).toEqual([0, 1])
+    expect(accountManager.registerTransaction).toHaveBeenCalledTimes(2)
+
+    await pushHead()
+    expect(sentNonces()).toEqual([0, 1, 2])
+    await pushHead()
+    expect(sentNonces()).toEqual([0, 1, 2, 3])
+
+    controller.abort()
+    await results
+  })
+
+  it('follows new heads by polling when the subscription stops delivering', async () => {
+    const { signAndSend, submit, advanceChainSilently } = createManager(4)
+    const { controller, results } = submit(12)
+    await settle()
+    expect(signAndSend).toHaveBeenCalledTimes(4)
+
+    advanceChainSilently()
+    await jest.advanceTimersByTimeAsync(config.chain.confirmationPollIntervalMs)
+    await settle()
+    expect(signAndSend).toHaveBeenCalledTimes(8)
+
+    controller.abort()
+    await results
+  })
+
+  it('takes no nonce for transactions of an aborted task still waiting for a slot when K is 0', async () => {
+    config.params.maxConcurrentUploads = 2
+    const { accountManager, signAndSend, submit } = createManager(0)
+    const { controller, results } = submit(5)
+    await settle()
+    expect(signAndSend).toHaveBeenCalledTimes(2)
+
+    controller.abort()
+    await expect(results).resolves.toEqual(
+      Array(5).fill(expect.objectContaining({ status: 'Aborted' })),
+    )
+    expect(accountManager.registerTransaction).toHaveBeenCalledTimes(2)
+    expect(accountManager.resyncAccount).toHaveBeenCalledTimes(2)
+  })
+
+  it('submits all 40 at once and opens no head subscription when K is 0', async () => {
+    const { api, signAndSend, submit } = createManager(0)
+    const { controller, results } = submit(40)
+    await settle()
+
+    expect(signAndSend).toHaveBeenCalledTimes(40)
+    expect(api.rpc.chain.subscribeNewHeads).not.toHaveBeenCalled()
+
+    controller.abort()
+    await results
+  })
+
+  it('releases the next round on the fallback timer when no head arrives, measured from the last head', async () => {
+    const { signAndSend, submit, pushHead } = createManager(4)
+    const { controller, results } = submit(16)
+    await settle()
+    expect(signAndSend).toHaveBeenCalledTimes(4)
+
+    await jest.advanceTimersByTimeAsync(29_999)
+    await settle()
+    expect(signAndSend).toHaveBeenCalledTimes(4)
+
+    await jest.advanceTimersByTimeAsync(1)
+    await settle()
+    expect(signAndSend).toHaveBeenCalledTimes(8)
+
+    await jest.advanceTimersByTimeAsync(15_000)
+    await pushHead()
+    expect(signAndSend).toHaveBeenCalledTimes(12)
+
+    await jest.advanceTimersByTimeAsync(15_000)
+    await settle()
+    expect(signAndSend).toHaveBeenCalledTimes(12)
+
+    await jest.advanceTimersByTimeAsync(15_000)
+    await settle()
+    expect(signAndSend).toHaveBeenCalledTimes(16)
+
+    controller.abort()
+    await results
+  })
+
+  it('lets transactions of an aborted task leave the queue without using up the allowance or a nonce', async () => {
+    const { accountManager, signAndSend, submit, pushHead } = createManager(1)
+    const aborted = submit(3)
+    await settle()
+    const waiting = submit(1)
+    await settle()
+    expect(signAndSend).toHaveBeenCalledTimes(1)
+
+    aborted.controller.abort()
+    await expect(aborted.results).resolves.toEqual(
+      Array(3).fill(expect.objectContaining({ status: 'Aborted' })),
+    )
+    expect(signAndSend).toHaveBeenCalledTimes(1)
+    expect(accountManager.registerTransaction).toHaveBeenCalledTimes(1)
+    expect(accountManager.resyncAccount).toHaveBeenCalledTimes(1)
+
+    await pushHead()
+    expect(signAndSend).toHaveBeenCalledTimes(2)
+
+    waiting.controller.abort()
+    await waiting.results
   })
 })
 

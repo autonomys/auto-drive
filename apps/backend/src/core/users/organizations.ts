@@ -266,6 +266,20 @@ const roleOf = (
   organization.memberships.find((m) => m.publicId === publicId)?.role ?? null
 
 /**
+ * Who may set what a partner's end users and keys can spend (the per-person
+ * maximum and default, and the daily upload limit): its admins, signed in. No
+ * API key can, so a leaked one can't raise them, and Auto Drive admins can't
+ * either. The routes enforce it and the overview reports it.
+ */
+export const canSetEndUserLimits = (
+  executor: UserWithOrganization,
+  organization: OrganizationWithMembers,
+): boolean =>
+  !executor.apiKeyId &&
+  executor.organizationId === organization.id &&
+  roleOf(organization, executor.publicId) === OrganizationRole.Admin
+
+/**
  * Who may manage an organization's members: Auto Drive admins, and the
  * organization's own admins. Signed in only, so an API key can't change who
  * is in the organization.
@@ -696,15 +710,27 @@ const getOverview = async (
   if (partnerAccount.isErr()) return err(partnerAccount.error)
   const account = partnerAccount.value
 
+  // Asked for alongside the organization. The page doesn't need the count to
+  // work: whatever goes wrong, it leaves it out.
+  const counting = AuthManager.countOrganizationEndUsers(organizationId).catch(
+    (error: unknown) => err(error),
+  )
   const organization = await AuthManager.getOrganization(organizationId)
   if (organization.isErr()) return err(organization.error)
 
   // Issues this month's free credits, so the balance below includes them.
   await AccountsUseCases.ensureMonthlyFreeCredits(account)
-  const [remaining, free] = await Promise.all([
+  const [remaining, free, endUsers] = await Promise.all([
     purchasedCreditsRepository.getRemainingCredits(account.id),
     purchasedCreditsRepository.getFreeCreditSummary(account.id),
+    counting,
   ])
+  if (endUsers.isErr()) {
+    logger.warn('Failed to count end users', {
+      organizationId,
+      error: endUsers.error,
+    })
+  }
   const terms = AccountsUseCases.getCreditTerms(account)
 
   const viewerRole = roleOf(organization.value, executor.publicId)
@@ -738,6 +764,9 @@ const getOverview = async (
       maxPurchasedBytes: terms.maxBytes.toString(),
       creditExpiryDays: terms.expiryDays,
     },
+    activeEndUserCount: endUsers.isOk() ? endUsers.value.activeCount : null,
+    maxEndUsers: config.params.partnerMaxEndUsers,
+    canSetEndUserLimits: canSetEndUserLimits(executor, organization.value),
     maxEndUserQuotaBytes: account.maxEndUserQuotaBytes.toString(),
     defaultEndUserQuotaBytes:
       account.defaultEndUserQuotaBytes?.toString() ?? null,

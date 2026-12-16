@@ -80,6 +80,7 @@ const UPLOADS = [
 ]
 // Removed end users keep these.
 const OWN_FILES = [
+  'GET /uploads/:uploadId',
   'GET /objects/roots',
   'GET /objects/roots/deleted',
   'GET /objects/:cid/summary',
