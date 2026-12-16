@@ -70,6 +70,12 @@ const anonymiseUserData = async (request: DeletionRequest): Promise<void> => {
     },
   )
 
+  // Completion records name the user's files and serve only the user.
+  await db.query(
+    'DELETE FROM uploads.completed_uploads WHERE oauth_provider = $1 AND oauth_user_id = $2',
+    [request.oauthProvider, request.oauthUserId],
+  )
+
   // Look up the user's account via their organization, before auth removes
   // the membership. Auth removes it only at the end, so a failed request still
   // forfeits if it is run again. Auth never retries a failed request: it has

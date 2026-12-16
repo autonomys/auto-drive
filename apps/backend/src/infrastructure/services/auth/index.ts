@@ -517,6 +517,13 @@ const listOrganizationEndUsers = (
     `/${encodeURIComponent(organizationId)}/end-users?limit=${limit}&offset=${offset}`,
   )
 
+// How many of the organisation's end users are not removed: what the cap
+// counts.
+const countOrganizationEndUsers = (organizationId: string) =>
+  organizationRequest<{ activeCount: number }>(
+    `/${encodeURIComponent(organizationId)}/end-users/count`,
+  )
+
 // Succeeds for an end user already removed.
 const removeOrganizationEndUser = (
   organizationId: string,
@@ -599,6 +606,7 @@ export const AuthManager = {
   removeOrganizationMember,
   enrollOrganizationEndUsers,
   listOrganizationEndUsers,
+  countOrganizationEndUsers,
   removeOrganizationEndUser,
   setOrganizationEndUserQuota,
   listPartnerOrigins,

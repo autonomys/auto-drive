@@ -49,6 +49,7 @@ export const applyUserContentHeaders = (req: Request, res: Response) => {
   if (isSandboxExempt(contentType)) return
   const essence = contentTypeEssence(contentType)
   res.vary('Sec-Fetch-Dest')
+  res.vary('Sec-Fetch-Site')
   res.vary('Service-Worker')
 
   if (!isFrameRequest(req)) {
