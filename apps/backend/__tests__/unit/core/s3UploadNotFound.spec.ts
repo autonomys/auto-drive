@@ -10,6 +10,7 @@ import {
   UploadEntry,
   uploadsRepository,
 } from '../../../src/infrastructure/repositories/uploads/uploads.js'
+import { completedUploadsRepository } from '../../../src/infrastructure/repositories/uploads/completedUploads.js'
 import {
   BadRequestError,
   ObjectNotFoundError,
@@ -30,6 +31,11 @@ describe('missing or invalid uploadId error handling (#1014)', () => {
 
   it('UploadsUseCases throws ObjectNotFoundError when uploadId is missing', async () => {
     jest.spyOn(uploadsRepository, 'getUploadEntryById').mockResolvedValue(null)
+    // A missing row is also checked against the completed uploads, by
+    // createFileInFolder.
+    jest
+      .spyOn(completedUploadsRepository, 'getCompletedUpload')
+      .mockResolvedValue(null)
 
     await expect(
       UploadsUseCases.uploadChunk(user, 'missing-id', 0, Buffer.from('a')),
@@ -79,6 +85,12 @@ describe('missing or invalid uploadId error handling (#1014)', () => {
 
   it('S3UseCases.uploadPart and completeMultipartUpload return err(ObjectNotFoundError) when uploadId is missing', async () => {
     jest.spyOn(uploadsRepository, 'getUploadEntryById').mockResolvedValue(null)
+    // S3 answers a completed upload as not found too, so the completed
+    // uploads aren't read.
+    const completed = jest.spyOn(
+      completedUploadsRepository,
+      'getCompletedUpload',
+    )
 
     const partRes = await S3UseCases.uploadPart(user, {
       Bucket: 'bucket',
@@ -90,7 +102,7 @@ describe('missing or invalid uploadId error handling (#1014)', () => {
     expect(partRes.isErr()).toBe(true)
     if (partRes.isErr()) {
       expect(partRes.error).toBeInstanceOf(ObjectNotFoundError)
-      expect(partRes.error.message).toBe('Upload not found')
+      expect(partRes.error.message).toBe('Upload missing-id not found')
     }
 
     const completeRes = await S3UseCases.completeMultipartUpload(user, {
@@ -102,7 +114,8 @@ describe('missing or invalid uploadId error handling (#1014)', () => {
     expect(completeRes.isErr()).toBe(true)
     if (completeRes.isErr()) {
       expect(completeRes.error).toBeInstanceOf(ObjectNotFoundError)
-      expect(completeRes.error.message).toBe('Upload not found')
+      expect(completeRes.error.message).toBe('Upload missing-id not found')
     }
+    expect(completed).not.toHaveBeenCalled()
   })
 })

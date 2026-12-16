@@ -87,7 +87,7 @@ const withFileProcessingLock = async <T>(
     // since the caller read it.
     if (!info) {
       logger.warn('File processing info not found (uploadId=%s)', uploadId)
-      throw new ObjectNotFoundError('Upload not found')
+      throw new ObjectNotFoundError(`Upload ${uploadId} not found`)
     }
     return fn(client, info)
   })

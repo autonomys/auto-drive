@@ -1,5 +1,5 @@
 import { createServer } from 'net'
-import { randomBytes } from 'crypto'
+import { randomBytes, randomUUID } from 'crypto'
 import { jest } from '@jest/globals'
 import { UploadStatus } from '@auto-drive/models'
 import { config } from '../../src/config.js'
@@ -192,6 +192,65 @@ describe('Upload routes answer client errors with their own status', () => {
     })
   })
 
+  describe('mimeType', () => {
+    const createFolder = () =>
+      UploadsUseCases.createFolderUpload(
+        user,
+        'folder',
+        {
+          name: 'folder',
+          type: 'folder',
+          id: 'folder',
+          children: [{ name: 'LICENSE', type: 'file', id: 'license' }],
+        },
+        null,
+      )
+    const createFile = (folderId: string, mimeType: unknown) =>
+      postJson(`/uploads/folder/${folderId}/file`, {
+        name: 'LICENSE',
+        mimeType,
+        relativeId: 'license',
+        uploadOptions: null,
+      })
+
+    // mime-types' lookup() answers false for a file with no known type.
+    it('takes false as no type, so the same file is answered again', async () => {
+      const folder = await createFolder()
+      const responses = []
+      for (const mimeType of [false, false, null, undefined]) {
+        responses.push(await createFile(folder.id, mimeType))
+      }
+      expect(responses.map((r) => r.status)).toEqual([200, 200, 200, 200])
+      const files = await Promise.all(responses.map((r) => r.json()))
+      expect(new Set(files.map((f) => f.id)).size).toBe(1)
+      expect(files[0].mimeType).toBeNull()
+    })
+
+    it('answers 400 for any other value that is not a string, creating nothing', async () => {
+      const folder = await createFolder()
+      for (const mimeType of [5, true, {}, ['text/plain']]) {
+        const response = await createFile(folder.id, mimeType)
+        expect({
+          status: response.status,
+          body: await response.json(),
+        }).toEqual({
+          status: 400,
+          body: { error: 'Invalid field: mimeType must be a string or null' },
+        })
+      }
+      expect(
+        await uploadsRepository.getFileInFolder(folder.id, 'license'),
+      ).toBeNull()
+
+      const file = await postJson('/uploads/file', {
+        filename: 'LICENSE',
+        mimeType: 5,
+        uploadOptions: null,
+      })
+      expect(file.status).toBe(400)
+    })
+  })
+
   describe('POST /uploads/file/:uploadId/chunk', () => {
     it('answers 400 when a processed part is replaced with different content', async () => {
       const upload = await createUpload()
@@ -202,8 +261,30 @@ describe('Upload routes answer client errors with their own status', () => {
       const response = await postChunk(upload.id, 0, Buffer.from('second'))
       expect(response.status).toBe(400)
       expect(await response.json()).toEqual({
-        error: 'Cannot replace already-processed part 0 with different content',
+        error: 'Cannot replace part 0 with different content',
       })
+    })
+
+    // Part 1 waits for part 0, so it is stored but not processed yet.
+    it('answers 400 when a part not yet processed is replaced with different content', async () => {
+      const upload = await createUpload()
+      const first = randomBytes(64)
+      expect((await postChunk(upload.id, 1, first)).status).toBe(200)
+
+      const response = await postChunk(upload.id, 1, randomBytes(64))
+      expect(response.status).toBe(400)
+      expect(await response.json()).toEqual({
+        error: 'Cannot replace part 1 with different content',
+      })
+      // The same bytes again change nothing.
+      expect((await postChunk(upload.id, 1, first)).status).toBe(200)
+      expect(
+        await (
+          await fetch(`${base}/uploads/${upload.id}`, {
+            headers: authHeaders(),
+          })
+        ).json(),
+      ).toMatchObject({ receivedChunks: [1], uploadedBytes: 64 })
     })
   })
 
@@ -277,6 +358,56 @@ describe('Upload routes answer client errors with their own status', () => {
       expect((await response.json()).error).toMatch(/gap in sequence/)
     })
 
+    it('answers 400 for a folder upload with a file not completed or never created', async () => {
+      const folder = await UploadsUseCases.createFolderUpload(
+        user,
+        'folder',
+        {
+          name: 'folder',
+          type: 'folder',
+          id: 'folder',
+          children: [
+            { name: 'a.txt', type: 'file', id: 'a' },
+            { name: 'b.txt', type: 'file', id: 'b' },
+          ],
+        },
+        null,
+      )
+      const a = await UploadsUseCases.createFileInFolder(
+        user,
+        folder.id,
+        'a',
+        'a.txt',
+        null,
+      )
+
+      const unfinished = await postComplete(folder.id)
+      expect({
+        status: unfinished.status,
+        body: await unfinished.json(),
+      }).toEqual({
+        status: 400,
+        body: {
+          error: `Upload ${folder.id} has a file that is not completed: ${a.id} (relative ID a)`,
+        },
+      })
+
+      expect((await postChunk(a.id, 0, Buffer.from('a'))).status).toBe(200)
+      expect((await postComplete(a.id)).status).toBe(200)
+      const missing = await postComplete(folder.id)
+      expect({
+        status: missing.status,
+        body: await missing.json(),
+      }).toEqual({
+        status: 400,
+        body: { error: `Upload ${folder.id} has no file with relative ID b` },
+      })
+      // Handed back, so it completes once the file is sent.
+      expect(
+        (await uploadsRepository.getUploadEntryById(folder.id))?.status,
+      ).toBe(UploadStatus.PENDING)
+    })
+
     it('answers 400 when the upload has failed', async () => {
       const upload = await createUpload()
       await uploadsRepository.updateUploadStatusByRootUploadId(
@@ -322,6 +453,41 @@ describe('Upload routes answer client errors with their own status', () => {
         status: 402,
         body: { error: 'Not enough upload credits' },
       })
+    })
+  })
+
+  describe('GET /uploads/:uploadId', () => {
+    const getProgress = (uploadId: string, token?: string) =>
+      fetch(`${base}/uploads/${uploadId}`, { headers: authHeaders(token) })
+
+    it('answers the progress of an upload as JSON', async () => {
+      const upload = await createUpload()
+      expect((await postChunk(upload.id, 1, randomBytes(64))).status).toBe(200)
+
+      const response = await getProgress(upload.id)
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({
+        id: upload.id,
+        type: 'file',
+        status: UploadStatus.PENDING,
+        name: 'file.bin',
+        createdAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/),
+        cid: null,
+        receivedChunks: [1],
+        uploadedBytes: 64,
+      })
+    })
+
+    it('answers 404 for an unknown upload and for one owned by another user', async () => {
+      const upload = await createUpload()
+      expect((await getProgress(randomUUID())).status).toBe(404)
+      expect((await getProgress(upload.id, 'no-credits')).status).toBe(404)
+    })
+
+    it('makes chunk and complete answer 404 for an unknown upload', async () => {
+      const unknown = randomUUID()
+      expect((await postChunk(unknown, 0, randomBytes(64))).status).toBe(404)
+      expect((await postComplete(unknown)).status).toBe(404)
     })
   })
 
@@ -409,10 +575,11 @@ describe('Upload routes answer client errors with their own status', () => {
         },
       })
 
-      for (const headers of [{}, referenced('cust-folder')]) {
+      // A relativeId names one file, so each case creates its own.
+      for (const [i, headers] of [{}, referenced('cust-folder')].entries()) {
         const file = await postJson(
           `/uploads/folder/${folderId}/file`,
-          fileInFolder,
+          { ...fileInFolder, relativeId: `file-${i}` },
           headers,
         )
         expect(file.status).toBe(200)
@@ -473,13 +640,17 @@ describe('Upload routes answer client errors with their own status', () => {
     it('answers 404 for chunk upload with an unknown uploadId', async () => {
       const response = await postChunk(missingUploadId, 0, Buffer.from('data'))
       expect(response.status).toBe(404)
-      expect(await response.json()).toEqual({ error: 'Upload not found' })
+      expect(await response.json()).toEqual({
+        error: `Upload ${missingUploadId} not found`,
+      })
     })
 
     it('answers 404 for complete upload with an unknown uploadId', async () => {
       const response = await postComplete(missingUploadId)
       expect(response.status).toBe(404)
-      expect(await response.json()).toEqual({ error: 'Upload not found' })
+      expect(await response.json()).toEqual({
+        error: `Upload ${missingUploadId} not found`,
+      })
     })
 
     it('answers 404 for creating a file under an unknown folder uploadId', async () => {
@@ -493,7 +664,9 @@ describe('Upload routes answer client errors with their own status', () => {
         },
       )
       expect(response.status).toBe(404)
-      expect(await response.json()).toEqual({ error: 'Upload not found' })
+      expect(await response.json()).toEqual({
+        error: `Upload ${missingUploadId} not found`,
+      })
     })
 
     it('answers 400 for creating a file under a non-folder uploadId', async () => {
@@ -506,7 +679,7 @@ describe('Upload routes answer client errors with their own status', () => {
       })
       expect(response.status).toBe(400)
       expect(await response.json()).toEqual({
-        error: 'Upload is not a folder',
+        error: `Upload ${upload.id} is not a folder upload`,
       })
     })
 
@@ -519,23 +692,25 @@ describe('Upload routes answer client errors with their own status', () => {
       )
       const response = await postChunk(folder.id, 0, Buffer.from('data'))
       expect(response.status).toBe(400)
-      expect(await response.json()).toEqual({ error: 'Upload is not a file' })
+      expect(await response.json()).toEqual({
+        error: `Upload ${folder.id} is not a file upload`,
+      })
     })
 
-    it('answers 404 for a chunk sent to a completed upload', async () => {
+    it('answers 400 for a chunk sent to a completed upload', async () => {
       const upload = await createUpload()
       await uploadsRepository.updateUploadStatusByRootUploadId(
         upload.id,
         UploadStatus.MIGRATING,
       )
       const response = await postChunk(upload.id, 0, Buffer.from('data'))
-      expect(response.status).toBe(404)
+      expect(response.status).toBe(400)
       expect(await response.json()).toEqual({
         error: `Upload ${upload.id} is migrating and no longer accepts parts`,
       })
     })
 
-    it('answers 404 for creating a file under a completed folder', async () => {
+    it('answers 400 for creating a file under a completed folder', async () => {
       const folder = await UploadsUseCases.createFolderUpload(
         user,
         'folder',
@@ -552,7 +727,7 @@ describe('Upload routes answer client errors with their own status', () => {
         relativeId: 'file',
         uploadOptions: null,
       })
-      expect(response.status).toBe(404)
+      expect(response.status).toBe(400)
       expect(await response.json()).toEqual({
         error: `Upload ${folder.id} is migrating and no longer accepts files`,
       })

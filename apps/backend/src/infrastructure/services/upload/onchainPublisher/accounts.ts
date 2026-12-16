@@ -250,11 +250,11 @@ export const createAccountManager = async (
       // Resync nonce from chain because fee rejection did not consume nonce on-chain
       try {
         const nonce = await getOnChainNonce(api, address)
-        state.nonce = nonce
+        state.nonce = Math.max(nonce, state.confirmedUpTo)
         logger.info(
-          'Resynced account %s to on-chain nonce %d after unfunded mark',
+          'Resynced account %s to nonce %d after unfunded mark',
           address,
-          nonce,
+          state.nonce,
         )
       } catch (err) {
         logger.warn(
@@ -294,7 +294,10 @@ export const createAccountManager = async (
         const onChainNonce = await getOnChainNonce(api, address)
         state.nonce = Math.max(onChainNonce, state.confirmedUpTo)
       } catch (error) {
-        state.nonce = Math.min(state.nonce, failedNonce)
+        state.nonce = Math.max(
+          Math.min(state.nonce, failedNonce),
+          state.confirmedUpTo,
+        )
         throw error
       }
       logger.info('Resynced account %s to nonce %d', address, state.nonce)

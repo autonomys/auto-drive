@@ -405,13 +405,18 @@ describe('atomic per-part processing', () => {
     ).rejects.toBeInstanceOf(ConflictError)
     await uploadsRepository.releaseUploadCompletionClaim(uploadId)
 
-    // Past completion the upload answers as gone, as it will once migration has
-    // removed the row.
+    // Past completion the upload answers as it will once migration has removed
+    // the row: as gone to S3, as completed over REST.
     await expectCleanResult(uploadId, name, file)
     const rows = await chunkRows(uploadId)
     await expect(
       UploadsUseCases.uploadChunk(user, uploadId, 1, late),
     ).rejects.toBeInstanceOf(ObjectNotFoundError)
+    await expect(
+      UploadsUseCases.uploadChunk(user, uploadId, 1, late, {
+        answerCompleted: true,
+      }),
+    ).rejects.toBeInstanceOf(BadRequestError)
     expect(await chunkRows(uploadId)).toBe(rows)
     expect(
       await filePartsRepository.getPartIndicesGreaterThan(uploadId, 0),

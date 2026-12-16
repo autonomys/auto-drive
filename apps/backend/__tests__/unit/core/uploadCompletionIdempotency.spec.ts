@@ -14,6 +14,7 @@ import {
   UploadCompletionInProgressError,
 } from '../../../src/core/uploads/errors.js'
 import { uploadsRepository } from '../../../src/infrastructure/repositories/uploads/uploads.js'
+import { completedUploadsRepository } from '../../../src/infrastructure/repositories/uploads/completedUploads.js'
 import { blockstoreRepository } from '../../../src/infrastructure/repositories/uploads/blockstore.js'
 import { fileProcessingInfoRepository } from '../../../src/infrastructure/repositories/uploads/fileProcessingInfo.js'
 import { filePartsRepository } from '../../../src/infrastructure/repositories/uploads/fileParts.js'
@@ -67,6 +68,12 @@ const entry = (cid: string) =>
 describe('UploadsUseCases.completeUpload idempotency', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    jest
+      .spyOn(completedUploadsRepository, 'getCompletedUpload')
+      .mockResolvedValue(null)
+    jest
+      .spyOn(completedUploadsRepository, 'recordCompletion')
+      .mockResolvedValue()
   })
 
   afterEach(() => {
@@ -201,12 +208,87 @@ describe('UploadsUseCases.completeUpload idempotency', () => {
 
     await expect(
       UploadsUseCases.completeUpload(mockUser, upload.id),
-    ).rejects.toThrow(/Upload not found/)
+    ).rejects.toThrow(ObjectNotFoundError)
   })
 
-  // Migration removes the upload once it has copied the nodes out. A retry that
-  // read the row as MIGRATING just before then finds no root node: the upload is
-  // gone, so the client gets a 404, not a 500.
+  // Migration removes the row. A client whose completion answer was lost can
+  // still learn the CID over REST; S3 doesn't ask for it.
+  describe('after migration removed the row', () => {
+    const completed = {
+      upload_id: upload.id,
+      type: UploadType.FILE,
+      name: 'file.bin',
+      oauth_provider: 'google',
+      oauth_user_id: 'user1',
+      cid: CID,
+      created_at: new Date(),
+      completed_at: new Date(),
+    }
+
+    beforeEach(() => {
+      jest
+        .spyOn(uploadsRepository, 'getUploadEntryById')
+        .mockResolvedValue(null)
+    })
+
+    it('answers the CID from the completion record', async () => {
+      jest
+        .spyOn(completedUploadsRepository, 'getCompletedUpload')
+        .mockResolvedValue(completed)
+
+      await expect(
+        UploadsUseCases.completeUpload(mockUser, upload.id, {
+          answerCompleted: true,
+        }),
+      ).resolves.toBe(CID)
+    })
+
+    it('answers 404 for a completed upload owned by another user', async () => {
+      jest
+        .spyOn(completedUploadsRepository, 'getCompletedUpload')
+        .mockResolvedValue({ ...completed, oauth_user_id: 'user2' })
+
+      await expect(
+        UploadsUseCases.completeUpload(mockUser, upload.id, {
+          answerCompleted: true,
+        }),
+      ).rejects.toThrow(ObjectNotFoundError)
+    })
+
+    it('answers 404 without answerCompleted', async () => {
+      jest
+        .spyOn(completedUploadsRepository, 'getCompletedUpload')
+        .mockResolvedValue(completed)
+
+      await expect(
+        UploadsUseCases.completeUpload(mockUser, upload.id),
+      ).rejects.toThrow(ObjectNotFoundError)
+    })
+  })
+
+  // Migration removes the upload once it has copied the nodes out, so a retry
+  // that read the row as MIGRATING just before then finds no root node.
+  it('answers the CID from the record when migration removed the upload mid-retry', async () => {
+    jest
+      .spyOn(uploadsRepository, 'getUploadEntryById')
+      .mockResolvedValueOnce(upload)
+      .mockResolvedValue(null)
+    jest
+      .spyOn(completedUploadsRepository, 'getCompletedUpload')
+      .mockResolvedValue({ cid: CID } as any)
+    jest
+      .spyOn(BlockstoreUseCases, 'getUploadCID')
+      .mockRejectedValue(
+        new UnrecoverableUploadError('Upload not found', upload.id),
+      )
+    jest.spyOn(uploadsRepository, 'getUploadAgeMs').mockResolvedValue(null)
+
+    await expect(
+      UploadsUseCases.completeUpload(mockUser, upload.id),
+    ).resolves.toBe(CID)
+  })
+
+  // Without a record the upload is gone, so the client gets a 404, not a 500.
   it('reports a not-found upload when migration removed it mid-retry', async () => {
     jest
       .spyOn(uploadsRepository, 'getUploadEntryById')
@@ -413,6 +495,7 @@ describe('UploadsUseCases.completeUpload idempotency', () => {
         mime_type: 'text/plain',
         status: UploadStatus.MIGRATING,
       }),
+      expect.anything(),
     )
   })
 
@@ -474,7 +557,7 @@ describe('UploadsUseCases.abortUpload with a completion claim', () => {
     stubUploadAgeMs(1_000)
     const remove = jest
       .spyOn(uploadsRepository, 'deleteEntriesByRootUploadId')
-      .mockResolvedValue(undefined)
+      .mockResolvedValue([])
 
     const result = await UploadsUseCases.abortUpload(mockUser, upload.id)
 
@@ -492,22 +575,14 @@ describe('UploadsUseCases.abortUpload with a completion claim', () => {
       status: UploadStatus.COMPLETING,
     })
     stubUploadAgeMs(config.uploads.completionClaimStaleMs + 1_000)
-    jest
+    const remove = jest
       .spyOn(uploadsRepository, 'deleteEntriesByRootUploadId')
-      .mockResolvedValue(undefined)
-    jest
-      .spyOn(blockstoreRepository, 'deleteBlockstoreEntries')
-      .mockResolvedValue(undefined)
-    jest
-      .spyOn(filePartsRepository, 'deleteChunksByUploadId')
-      .mockResolvedValue(undefined)
-    jest
-      .spyOn(fileProcessingInfoRepository, 'deleteFileProcessingInfo')
-      .mockResolvedValue(undefined)
+      .mockResolvedValue([])
 
     const result = await UploadsUseCases.abortUpload(mockUser, upload.id)
 
     expect(result.isOk()).toBe(true)
+    expect(remove).toHaveBeenCalledWith(upload.id, expect.anything())
   })
 
   // The decision must come from the age Postgres computes, not from parsing
@@ -528,7 +603,7 @@ describe('UploadsUseCases.abortUpload with a completion claim', () => {
     stubUploadAgeMs(2_000)
     const remove = jest
       .spyOn(uploadsRepository, 'deleteEntriesByRootUploadId')
-      .mockResolvedValue(undefined)
+      .mockResolvedValue([])
 
     const result = await UploadsUseCases.abortUpload(mockUser, upload.id)
 
