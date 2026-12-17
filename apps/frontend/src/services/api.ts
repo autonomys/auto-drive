@@ -15,6 +15,7 @@ import {
   OrganizationOverview,
   OrganizationRole,
   PaginatedResult,
+  PartnerEndUser,
   PartnerOrganization,
   ReceivedOrganizationInvitation,
   Banner,
@@ -645,6 +646,18 @@ export const createApiService = ({
             ? { dailyUploadLimitBytes: null, acknowledgeNoDailyLimit: true }
             : { dailyUploadLimitBytes },
       },
+    ),
+  /**
+   * Organization admins: end users in the order they were first enrolled,
+   * removed ones included.
+   */
+  getOrganizationEndUsers: (
+    organizationId: string,
+    limit: number,
+    offset: number,
+  ): Promise<{ endUsers: PartnerEndUser[]; totalCount: number }> =>
+    adminRequest(
+      `${apiBaseUrl}/organizations/${encodeURIComponent(organizationId)}/end-users?${new URLSearchParams({ limit: String(limit), offset: String(offset) })}`,
     ),
   /** Files uploaded with the organization's API keys, newest first. */
   getOrganizationFiles: (
