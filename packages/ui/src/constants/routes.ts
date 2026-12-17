@@ -1,5 +1,8 @@
 import { defaultNetworkId, NetworkId } from "./networks.js";
 
+const gatewayUrl =
+  process.env.NEXT_PUBLIC_GATEWAY_URL || "https://gateway.autonomys.xyz";
+
 export const EXTERNAL_ROUTES = {
   autonomys: "https://autonomys.xyz/",
   academy: "https://academy.autonomys.xyz/",
@@ -34,8 +37,7 @@ export const EXTERNAL_ROUTES = {
   spaceAcres:
     "https://api.github.com/repos/autonomys/space-acres/releases/latest",
   farmerDocs: "https://docs.autonomys.xyz/category/farming",
-  gatewayObjectDownload: (cid: string) =>
-    `https://gateway.autonomys.xyz/file/${cid}`,
+  gatewayObjectDownload: (cid: string) => `${gatewayUrl}/file/${cid}`,
   fileExplorer: (provider?: string) =>
     provider
       ? `https://explorer.ai3.storage/authenticate?provider=${provider}`

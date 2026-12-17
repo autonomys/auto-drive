@@ -1,4 +1,4 @@
-import { EXTERNAL_ROUTES, Network, NetworkId, evmChains } from '@auto-drive/ui';
+import { NetworkId, evmChains } from '@auto-drive/ui';
 import { mainnet, sepolia } from 'viem/chains';
 import securityHeaders from '../../securityHeaders';
 
@@ -23,17 +23,27 @@ const policies = (env: NodeJS.ProcessEnv) => {
 const origin = (url: string) => new URL(url).origin;
 const keyword = (name: string) => `'${name}'`;
 
+const previewDirectives = [
+  'img-src',
+  'media-src',
+  'object-src',
+  'frame-src',
+  'connect-src',
+];
+
 // The endpoints are read from the environment when the module loads, so load a
 // fresh copy with nothing set.
-const defaultApi = () => {
+const defaults = () => {
   const env = jest.replaceProperty(process, 'env', {});
-  let networks: Partial<Record<NetworkId, Network>> = {};
+  let ui = {} as typeof import('@auto-drive/ui');
   jest.isolateModules(() => {
-    ({ networks } =
-      jest.requireActual<typeof import('@auto-drive/ui')>('@auto-drive/ui'));
+    ui = jest.requireActual('@auto-drive/ui');
   });
   env.restore();
-  return networks[NetworkId.MAINNET]!;
+  return {
+    api: ui.networks[NetworkId.MAINNET]!,
+    gateway: origin(ui.EXTERNAL_ROUTES.gatewayObjectDownload('cid')),
+  };
 };
 
 describe('securityHeaders', () => {
@@ -52,7 +62,7 @@ describe('securityHeaders', () => {
 
   it('reports on the hosts the bundle uses by default', () => {
     const { reportOnly } = policies({});
-    const api = defaultApi();
+    const { api, gateway } = defaults();
 
     for (const url of [
       api.http,
@@ -64,14 +74,7 @@ describe('securityHeaders', () => {
       expect(reportOnly['connect-src']).toContain(origin(url));
     }
 
-    const gateway = origin(EXTERNAL_ROUTES.gatewayObjectDownload('cid'));
-    for (const directive of [
-      'img-src',
-      'media-src',
-      'object-src',
-      'frame-src',
-      'connect-src',
-    ]) {
+    for (const directive of previewDirectives) {
       expect(reportOnly[directive]).toEqual(
         expect.arrayContaining(['blob:', gateway]),
       );
@@ -98,12 +101,30 @@ describe('securityHeaders', () => {
         'https://sepolia.example.test',
       ]),
     );
-    const api = defaultApi();
+    const { api } = defaults();
     for (const url of [api.http, api.download]) {
       expect(reportOnly['connect-src']).not.toContain(origin(url));
     }
     expect(raw).not.toContain('secret-key');
     expect(raw).not.toContain('/key');
+  });
+
+  it('follows the configured gateway, by origin only', () => {
+    const { reportOnly, raw } = policies({
+      NEXT_PUBLIC_GATEWAY_URL: 'https://gateway.example.test/base/path',
+    });
+
+    for (const directive of previewDirectives) {
+      expect(reportOnly[directive]).toContain('https://gateway.example.test');
+    }
+    expect(raw).not.toContain('/base/path');
+    expect(raw).not.toContain(defaults().gateway);
+  });
+
+  it('refuses a relative gateway, which share links cannot use', () => {
+    expect(() => policies({ NEXT_PUBLIC_GATEWAY_URL: '/gateway' })).toThrow(
+      'Invalid URL',
+    );
   });
 
   it('leaves a relative endpoint to self', () => {
@@ -113,7 +134,7 @@ describe('securityHeaders', () => {
       NEXT_PUBLIC_MAINNET_GQL_URL: '/v1/graphql',
       NEXT_PUBLIC_ETH_RPC_URL: '/rpc',
     }).reportOnly['connect-src'];
-    const api = defaultApi();
+    const { api } = defaults();
     const replaced = [
       api.http,
       api.download,

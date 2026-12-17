@@ -11,11 +11,6 @@ const AUTO_EVM_CHRONOS = 'https://auto-evm.chronos.autonomys.xyz';
 const ETH_MAINNET_RPC = 'https://eth.merkle.io';
 const ETH_SEPOLIA_RPC = 'https://sepolia.drpc.org';
 
-// Previews load plain files from the gateway and decoded ones from blob: URLs.
-// Chrome checks a PDF <embed> against frame-src as well as object-src, and
-// WebKit's PDF viewer fetches the embedded data under connect-src.
-const PREVIEWS = ['blob:', GATEWAY];
-
 // Stands in for the app's own origin when an endpoint is a relative path.
 const SAME_ORIGIN = 'http://same-origin.invalid';
 
@@ -24,6 +19,16 @@ const origin = (url) => new URL(url, SAME_ORIGIN).origin;
 
 /** @param {string} name */
 const keyword = (name) => `'${name}'`;
+
+// Previews load plain files from the gateway and decoded ones from blob: URLs.
+// Chrome checks a PDF <embed> against frame-src as well as object-src, and
+// WebKit's PDF viewer fetches the embedded data under connect-src.
+/** @param {NodeJS.ProcessEnv} env */
+const previewSources = (env) => [
+  'blob:',
+  // Share links need a full URL, so a relative gateway is an error here.
+  new URL(env.NEXT_PUBLIC_GATEWAY_URL || GATEWAY).origin,
+];
 
 /** @param {NodeJS.ProcessEnv} env */
 const appOrigins = (env) => {
@@ -70,6 +75,8 @@ const serialize = (directives) =>
  * @returns {{ key: string, value: string }[]}
  */
 const securityHeaders = (env = process.env) => {
+  const previews = previewSources(env);
+
   const enforced = {
     'frame-ancestors': [keyword('none')],
     'base-uri': [keyword('none')],
@@ -97,7 +104,7 @@ const securityHeaders = (env = process.env) => {
     'img-src': [
       keyword('self'),
       'data:',
-      ...PREVIEWS,
+      ...previews,
       // Profile pictures, and the provider logos on next-auth's sign-in page.
       'https://*.googleusercontent.com',
       'https://avatars.githubusercontent.com',
@@ -108,7 +115,7 @@ const securityHeaders = (env = process.env) => {
     'connect-src': [
       keyword('self'),
       ...appOrigins(env),
-      ...PREVIEWS,
+      ...previews,
       // Wallet connection (RainbowKit, WalletConnect, Coinbase, MetaMask).
       'https://*.walletconnect.org',
       'wss://relay.walletconnect.org',
@@ -120,10 +127,10 @@ const securityHeaders = (env = process.env) => {
       'https://metamask-sdk.api.cx.metamask.io',
       'wss://metamask-sdk.api.cx.metamask.io',
     ],
-    'media-src': PREVIEWS,
-    'object-src': PREVIEWS,
+    'media-src': previews,
+    'object-src': previews,
     'frame-src': [
-      ...PREVIEWS,
+      ...previews,
       // StreamSaver's download helper page.
       'https://jimmywarting.github.io',
       'https://verify.walletconnect.org',
