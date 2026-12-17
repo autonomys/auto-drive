@@ -1,7 +1,13 @@
 import { once } from 'events'
+import { deflateSync } from 'zlib'
 import { AddressInfo } from 'net'
 import { Server } from 'http'
 import { jest } from '@jest/globals'
+import {
+  CompressionAlgorithm,
+  EncryptionAlgorithm,
+  FileUploadOptions,
+} from '@autonomys/auto-dag-data'
 import { UserWithOrganization } from '@auto-drive/models'
 import { createDownloadApp } from '../../../src/app/apis/downloadApp.js'
 import { createFrontendApp } from '../../../src/app/apis/frontendApp.js'
@@ -13,6 +19,7 @@ import {
 } from '../../../src/infrastructure/repositories/index.js'
 import { AuthManager } from '../../../src/infrastructure/services/auth/index.js'
 import { config } from '../../../src/config.js'
+import { getDatabase } from '../../../src/infrastructure/drivers/pg.js'
 import { dbMigration } from '../../utils/dbMigrate.js'
 import {
   createMockUser,
@@ -53,12 +60,16 @@ describe('A file uploaded by two users', () => {
       await ObjectUseCases.getRootObjects({ scope: 'user', user }, 100, 0)
     ).rows.map((r) => r.headCid)
 
-  const storedTypes = async (cid: string) => {
-    const rows = await metadataRepository.getAllMetadata()
-    return rows
+  const storedMetadata = async (cid: string) =>
+    (await metadataRepository.getAllMetadata())
       .filter((r) => r.head_cid === cid)
-      .map((r) => r.metadata.type === 'file' && r.metadata.mimeType)
-  }
+      .map((r) => r.metadata)
+
+  const storedTypes = async (cid: string) =>
+    (await storedMetadata(cid)).map((m) => m.type === 'file' && m.mimeType)
+
+  const storedOptions = async (cid: string) =>
+    (await storedMetadata(cid)).map((m) => m.uploadOptions)
 
   beforeAll(async () => {
     jest.replaceProperty(config.params, 'optionalAuth', true)
@@ -244,6 +255,75 @@ describe('A file uploaded by two users', () => {
         'text/csv',
         'text/csv',
       ])
+    })
+  })
+
+  describe('stored upload options', () => {
+    const compressed: FileUploadOptions = {
+      compression: { algorithm: CompressionAlgorithm.ZLIB, level: 8 },
+    }
+    const encrypted: FileUploadOptions = {
+      encryption: { algorithm: EncryptionAlgorithm.AES_256_GCM },
+    }
+
+    it('are those of the file', async () => {
+      const both = { ...compressed, ...encrypted }
+      const zlib = deflateSync('compressed')
+
+      expect(
+        await storedOptions(
+          await uploadFile(first, 'z.txt', zlib, 'text/plain', compressed),
+        ),
+      ).toEqual([compressed])
+      expect(
+        await storedOptions(
+          await uploadFile(first, 'e.txt', 'cipher', 'text/plain', both),
+        ),
+      ).toEqual([both])
+      expect(
+        await storedOptions(
+          await uploadFile(first, 'p.txt', 'plain', 'text/plain', compressed),
+        ),
+      ).toEqual([{}])
+    })
+
+    it.each([
+      ['compression', compressed],
+      ['encryption', encrypted],
+    ])('are none for a folder sent with %s', async (name, options) => {
+      const { folderCid } = await uploadFolder(
+        first,
+        name,
+        [{ name: 'in.txt', content: 'inside', mimeType: 'text/plain' }],
+        options,
+      )
+
+      expect(await storedOptions(folderCid)).toEqual([{}])
+    })
+
+    it('are corrected on every row when the object is uploaded again', async () => {
+      const files = [
+        { name: 'old.txt', content: 'stored before', mimeType: 'text/csv' },
+      ]
+      const { folderCid, childCids } = await uploadFolder(first, 'old', files)
+      const cid = childCids['old.txt']
+      await uploadFile(first, 'old.txt', 'stored before', 'text/csv')
+      const db = await getDatabase()
+      await db.query(
+        'UPDATE metadata SET metadata = jsonb_set(metadata, $1, $2)',
+        [['uploadOptions'], JSON.stringify(compressed)],
+      )
+      expect(await storedOptions(cid)).toEqual([compressed, compressed])
+
+      await uploadFile(second, 'old.txt', 'stored before', 'image/png')
+
+      expect(await storedOptions(cid)).toEqual([{}, {}])
+      expect(await storedTypes(cid)).toEqual(['text/csv', 'text/csv'])
+      expect(await storedOptions(folderCid)).toEqual([compressed])
+
+      await uploadFolder(second, 'old', files)
+
+      expect(await storedOptions(folderCid)).toEqual([{}])
     })
   })
 })

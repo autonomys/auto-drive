@@ -75,7 +75,9 @@ export const uploads = {
                 properties: {
                   fileTree: { $ref: '#/components/schemas/FolderTree' },
                   uploadOptions: {
-                    $ref: '#/components/schemas/UploadOptions',
+                    description:
+                      'Not stored: a folder has no options of its own. Send them with each of its files.',
+                    allOf: [{ $ref: '#/components/schemas/UploadOptions' }],
                   },
                 },
                 required: ['fileTree'],

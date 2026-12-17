@@ -31,10 +31,11 @@ const getMetadata = async (cid: string): Promise<MetadataEntry | undefined> => {
     })
 }
 
-// Stores an object's metadata the first time it is uploaded. Part of it, the
-// MIME type included, is what the uploader sent rather than content the CID
-// covers, so uploading the object again changes nothing, and a new row for it
-// under another root takes the metadata it already has.
+// Stores an object's metadata the first time it is uploaded. The MIME type is
+// what the uploader sent rather than content the CID covers, so uploading the
+// object again keeps it, and a new row for it under another root takes it too.
+// The upload options are content: rows stored when they were still the ones the
+// client sent are corrected.
 const setMetadata = async (
   rootCid: string,
   headCid: string,
@@ -46,7 +47,8 @@ const setMetadata = async (
   // (head_cid), not to one (root_cid, head_cid) row — a new row for already
   // known content must inherit the union of its siblings' tags, or a banned
   // file re-uploaded under a new root would surface as a clean row.
-  return db.query({
+  const stored = stringify(metadata)
+  const result = await db.query({
     text: `INSERT INTO metadata (root_cid, head_cid, metadata, name, tags)
       VALUES ($1, $2, COALESCE((
         SELECT m.metadata
@@ -60,8 +62,16 @@ const setMetadata = async (
         WHERE m.head_cid = $2
       ))
       ON CONFLICT (root_cid, head_cid) DO NOTHING`,
-    values: [rootCid, headCid, stringify(metadata), metadata.name],
+    values: [rootCid, headCid, stored, metadata.name],
   })
+  await db.query({
+    text: `UPDATE metadata
+      SET metadata = jsonb_set(metadata, '{uploadOptions}', $2::jsonb->'uploadOptions')
+      WHERE head_cid = $1
+        AND COALESCE(metadata->'uploadOptions', '{}') <> $2::jsonb->'uploadOptions'`,
+    values: [headCid, stored],
+  })
+  return result
 }
 
 const searchMetadataByCID = async (

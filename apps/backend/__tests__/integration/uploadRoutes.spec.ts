@@ -243,6 +243,21 @@ describe('Upload routes answer client errors with their own status', () => {
       expect(files[1].id).toBe(files[0].id)
     })
 
+    it('answers again a file created when its type was stored as sent', async () => {
+      const folder = await createFolder()
+      const { id } = await (await createFile(folder.id, '')).json()
+      const db = await getDatabase()
+      await db.query('UPDATE uploads.uploads SET mime_type = $1 WHERE id = $2', [
+        '',
+        id,
+      ])
+
+      const again = await createFile(folder.id, '')
+
+      expect(again.status).toBe(200)
+      expect((await again.json()).id).toBe(id)
+    })
+
     it('answers 400 for any other value that is not a string, creating nothing', async () => {
       const folder = await createFolder()
       for (const mimeType of [5, true, {}, ['text/plain']]) {

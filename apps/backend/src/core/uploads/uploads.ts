@@ -309,7 +309,7 @@ const createFileInFolder = async (
   const sameFile = (file: UploadEntry): FileUpload => {
     if (
       file.name !== name ||
-      file.mime_type !== mimeType ||
+      toStoredMimeType(file.mime_type) !== mimeType ||
       !isDeepStrictEqual(asStored(file.upload_options), options)
     ) {
       throw new BadRequestError(
