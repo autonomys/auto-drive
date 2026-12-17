@@ -63,12 +63,11 @@ const allowEndUsers = allowPartnerEndUsers()
 
 const chunkParser = multer({
   limits: {
-    // The parser rejects a file that reaches fileSize, so a part of exactly the
-    // maximum needs one byte more.
-    fileSize: config.express.uploadChunkMaxBytes + 1,
+    fileSize: config.express.uploadChunkMaxBytes,
     files: 1,
     fields: 4,
     fieldSize: 1024,
+    fieldNestingDepth: 0,
   },
 }).single('file')
 
