@@ -1,9 +1,4 @@
-import {
-  EXTERNAL_ROUTES,
-  NetworkId,
-  evmChains,
-  networks,
-} from '@auto-drive/ui';
+import { EXTERNAL_ROUTES, Network, NetworkId, evmChains } from '@auto-drive/ui';
 import { mainnet, sepolia } from 'viem/chains';
 import securityHeaders from '../../securityHeaders';
 
@@ -28,6 +23,19 @@ const policies = (env: NodeJS.ProcessEnv) => {
 const origin = (url: string) => new URL(url).origin;
 const keyword = (name: string) => `'${name}'`;
 
+// The endpoints are read from the environment when the module loads, so load a
+// fresh copy with nothing set.
+const defaultApi = () => {
+  const env = jest.replaceProperty(process, 'env', {});
+  let networks: Partial<Record<NetworkId, Network>> = {};
+  jest.isolateModules(() => {
+    ({ networks } =
+      jest.requireActual<typeof import('@auto-drive/ui')>('@auto-drive/ui'));
+  });
+  env.restore();
+  return networks[NetworkId.MAINNET]!;
+};
+
 describe('securityHeaders', () => {
   it('enforces only the directives that cannot change rendering', () => {
     expect(policies({}).enforced).toEqual({
@@ -44,7 +52,7 @@ describe('securityHeaders', () => {
 
   it('reports on the hosts the bundle uses by default', () => {
     const { reportOnly } = policies({});
-    const api = networks[NetworkId.MAINNET]!;
+    const api = defaultApi();
 
     for (const url of [
       api.http,
@@ -90,12 +98,35 @@ describe('securityHeaders', () => {
         'https://sepolia.example.test',
       ]),
     );
-    const api = networks[NetworkId.MAINNET]!;
+    const api = defaultApi();
     for (const url of [api.http, api.download]) {
       expect(reportOnly['connect-src']).not.toContain(origin(url));
     }
     expect(raw).not.toContain('secret-key');
     expect(raw).not.toContain('/key');
+  });
+
+  it('leaves a relative endpoint to self', () => {
+    const relative = policies({
+      NEXT_PUBLIC_MAINNET_HTTP_URL: '/api',
+      NEXT_PUBLIC_MAINNET_DOWNLOAD_URL: '/download',
+      NEXT_PUBLIC_MAINNET_GQL_URL: '/v1/graphql',
+      NEXT_PUBLIC_ETH_RPC_URL: '/rpc',
+    }).reportOnly['connect-src'];
+    const api = defaultApi();
+    const replaced = [
+      api.http,
+      api.download,
+      api.gql,
+      mainnet.rpcUrls.default.http[0],
+    ].map(origin);
+
+    expect(relative).toContain(keyword('self'));
+    expect(relative).toEqual(
+      policies({}).reportOnly['connect-src'].filter(
+        (source) => !replaced.includes(source),
+      ),
+    );
   });
 
   it('adds the local and testnet endpoints only when they are switched on', () => {

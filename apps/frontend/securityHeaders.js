@@ -16,8 +16,11 @@ const ETH_SEPOLIA_RPC = 'https://sepolia.drpc.org';
 // WebKit's PDF viewer fetches the embedded data under connect-src.
 const PREVIEWS = ['blob:', GATEWAY];
 
+// Stands in for the app's own origin when an endpoint is a relative path.
+const SAME_ORIGIN = 'http://same-origin.invalid';
+
 /** @param {string} url */
-const origin = (url) => new URL(url).origin;
+const origin = (url) => new URL(url, SAME_ORIGIN).origin;
 
 /** @param {string} name */
 const keyword = (name) => `'${name}'`;
@@ -46,7 +49,9 @@ const appOrigins = (env) => {
       AUTO_EVM_CHRONOS,
     );
   }
-  return [...new Set(origins.map(origin))];
+  return [...new Set(origins.map(origin))].filter(
+    (source) => source !== SAME_ORIGIN,
+  );
 };
 
 /** @param {Record<string, string[]>} directives */
@@ -110,6 +115,8 @@ const securityHeaders = (env = process.env) => {
       'https://*.walletconnect.com',
       'https://api.web3modal.org',
       'https://*.coinbase.com',
+      'https://www.walletlink.org',
+      'wss://www.walletlink.org',
       'https://metamask-sdk.api.cx.metamask.io',
       'wss://metamask-sdk.api.cx.metamask.io',
     ],
