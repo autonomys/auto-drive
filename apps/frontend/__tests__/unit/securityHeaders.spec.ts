@@ -28,6 +28,14 @@ const policies = (env: NodeJS.ProcessEnv) => {
 const origin = (url: string) => new URL(url).origin;
 const keyword = (name: string) => `'${name}'`;
 
+const previewDirectives = [
+  'img-src',
+  'media-src',
+  'object-src',
+  'frame-src',
+  'connect-src',
+];
+
 describe('securityHeaders', () => {
   it('enforces only the directives that cannot change rendering', () => {
     expect(policies({}).enforced).toEqual({
@@ -57,13 +65,7 @@ describe('securityHeaders', () => {
     }
 
     const gateway = origin(EXTERNAL_ROUTES.gatewayObjectDownload('cid'));
-    for (const directive of [
-      'img-src',
-      'media-src',
-      'object-src',
-      'frame-src',
-      'connect-src',
-    ]) {
+    for (const directive of previewDirectives) {
       expect(reportOnly[directive]).toEqual(
         expect.arrayContaining(['blob:', gateway]),
       );
@@ -96,6 +98,20 @@ describe('securityHeaders', () => {
     }
     expect(raw).not.toContain('secret-key');
     expect(raw).not.toContain('/key');
+  });
+
+  it('follows the configured gateway, by origin only', () => {
+    const { reportOnly, raw } = policies({
+      NEXT_PUBLIC_GATEWAY_URL: 'https://gateway.example.test/base/path',
+    });
+
+    for (const directive of previewDirectives) {
+      expect(reportOnly[directive]).toContain('https://gateway.example.test');
+    }
+    expect(raw).not.toContain('/base/path');
+    expect(raw).not.toContain(
+      origin(EXTERNAL_ROUTES.gatewayObjectDownload('cid')),
+    );
   });
 
   it('adds the local and testnet endpoints only when they are switched on', () => {
