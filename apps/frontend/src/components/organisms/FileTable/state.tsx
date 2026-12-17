@@ -38,6 +38,7 @@ interface FileTableStore {
   initFromUrl: () => void;
   isInitialized: boolean;
   isLoading: boolean;
+  hasError: boolean;
   resetState: () => void;
   searchQuery: string;
   setSearchQuery: (searchQuery: string) => void;
@@ -52,6 +53,7 @@ export const useFileTableState = create<FileTableStore>()((set, get) => {
     aggregateLimit: 1_000,
     isInitialized: false,
     isLoading: true,
+    hasError: false,
     objects: null,
     total: 0,
     searchQuery: '',
@@ -76,7 +78,7 @@ export const useFileTableState = create<FileTableStore>()((set, get) => {
         get();
       const requestId = currentRequestId + 1;
 
-      set({ isLoading: true, currentRequestId: requestId });
+      set({ isLoading: true, hasError: false, currentRequestId: requestId });
 
       fetcher?.(page, limit, sortBy, searchQuery)
         ?.then((e) => {
@@ -86,7 +88,10 @@ export const useFileTableState = create<FileTableStore>()((set, get) => {
           }
         })
         .catch(() => {
-          // Ignore all errors, including aborted requests
+          if (requestId === get().currentRequestId) {
+            // The old rows may belong to another page, sort or search
+            set({ objects: null, isLoading: false, hasError: true });
+          }
         });
     },
     setLimit: (limit: number) => {
@@ -116,6 +121,8 @@ export const useFileTableState = create<FileTableStore>()((set, get) => {
         total: 0,
         fetcher: null,
         isInitialized: false,
+        hasError: false,
+        currentRequestId: get().currentRequestId + 1,
       });
     },
     initFromUrl: () => {
