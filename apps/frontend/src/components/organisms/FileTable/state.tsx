@@ -59,7 +59,7 @@ export const useFileTableState = create<FileTableStore>()((set, get) => {
     searchQuery: '',
     currentRequestId: 0,
     setSearchQuery: (searchQuery: string) => {
-      set({ searchQuery, page: 0 });
+      set({ searchQuery, page: 0, total: 0 });
       get().fetch();
     },
     setSortBy: (sortBy: Metadata_Roots_Order_By) => {

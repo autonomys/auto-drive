@@ -164,6 +164,20 @@ describe('file table load errors', () => {
     expect(screen.getByText(ERROR)).toBeTruthy();
   });
 
+  it('offers no next page from the previous search while a new one loads or after it fails', async () => {
+    const nextPage = () => screen.getByTitle<HTMLButtonElement>('Next page');
+    renderTable();
+    await succeed(0, files('a.txt'));
+    expect(nextPage().disabled).toBe(false);
+
+    act(() => store().setSearchQuery('a'));
+    expect(nextPage().disabled).toBe(true);
+
+    await fail(1);
+    expect(nextPage().disabled).toBe(true);
+    expect(screen.queryByText(/of 25 items/)).toBeNull();
+  });
+
   it('ignores a failure of an older request, before and after the newer one loads', async () => {
     renderTable();
     act(() => store().setPage(1));
