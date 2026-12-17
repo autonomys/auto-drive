@@ -165,7 +165,10 @@ export const OrganizationEndUserList = ({
                     >
                       {formatStorageSize(endUser.uploadedBytes)} of{' '}
                       {formatStorageSize(quota(endUser))}
-                      {endUser.uploadQuotaBytes === null && ' (default)'}
+                      {endUser.uploadQuotaBytes === null &&
+                        (overview.defaultEndUserQuotaBytes === null
+                          ? ' (maximum)'
+                          : ' (default)')}
                     </TableBodyCell>
                     <TableBodyCell>{formatDate(endUser.createdAt)}</TableBodyCell>
                     <TableBodyCell>{status(endUser)}</TableBodyCell>

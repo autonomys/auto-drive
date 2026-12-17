@@ -477,6 +477,17 @@ describe('organization end users', () => {
       expect(screen.queryByText('Next')).toBeNull();
     });
 
+    it('says who follows the maximum because no default is set', async () => {
+      getOrganizationEndUsers.mockResolvedValue({
+        endUsers: [endUser(1), endUser(2, { uploadQuotaBytes: GiB })],
+        totalCount: 2,
+      });
+      renderEndUsers(overview({ maxEndUserQuotaBytes: String(2 * GiB) }));
+
+      expect((await row('customer-1'))[0]).toBe('0 B of 2 GB (maximum)');
+      expect((await row('customer-2'))[0]).toBe('0 B of 1 GB');
+    });
+
     it('loads a page at a time', async () => {
       getOrganizationEndUsers.mockImplementation(async (_, limit, offset) => ({
         endUsers: Array.from({ length: Math.min(limit, 30 - offset) }, (_, i) =>
