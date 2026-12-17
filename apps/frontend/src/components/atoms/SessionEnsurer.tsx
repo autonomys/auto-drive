@@ -2,6 +2,7 @@ import { SessionContext } from 'next-auth/react';
 import { useContext, useEffect, useState } from 'react';
 import { useUserStore } from '../../globalStates/user';
 import { useTouStore } from '../../globalStates/tou';
+import { useFileTableState } from '../organisms/FileTable/state';
 import { useNetwork } from '../../contexts/network';
 import { AuthService } from '../../services/auth/auth';
 import { useRouter } from 'next/navigation';
@@ -55,7 +56,12 @@ export const SessionEnsurer = ({ children }: { children: React.ReactNode }) => {
         resetUserScopedState(queryClient, {
           keepUnrecoverable: owner === null,
         });
-        void gql.clearStore();
+        const cleared = gql.clearStore();
+        // Signed out, the views stay mounted, so their list is loaded again
+        // here: after the clear, which cancels the queries in flight.
+        if (!identity) {
+          void cleared.finally(() => useFileTableState.getState().fetch());
+        }
       }
       // Also when unchanged: it records the owner of this tab's memory.
       setCacheOwner(queryClient, identity);
