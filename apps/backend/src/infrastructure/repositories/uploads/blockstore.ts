@@ -255,14 +255,6 @@ const getCidsByType = async (
   return result.rows.map((row) => row.cid)
 }
 
-const deleteBlockstoreEntries = async (uploadId: string) => {
-  const db = await getDatabase()
-
-  await db.query('DELETE FROM uploads.blockstore WHERE upload_id = $1', [
-    uploadId,
-  ])
-}
-
 export const blockstoreRepository = {
   addBlockstoreEntry,
   addChunkEntries,
@@ -278,5 +270,4 @@ export const blockstoreRepository = {
   deleteBlockstoreEntry,
   getByCIDWithoutData,
   getByCIDAndRootUploadId,
-  deleteBlockstoreEntries,
 }

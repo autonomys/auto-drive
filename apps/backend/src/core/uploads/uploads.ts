@@ -28,7 +28,6 @@ import { CID } from 'multiformats'
 import { EventRouter } from '../../infrastructure/eventRouter/index.js'
 import { createTask, Task } from '../../infrastructure/eventRouter/tasks.js'
 import { config } from '../../config.js'
-import { blockstoreRepository } from '../../infrastructure/repositories/uploads/blockstore.js'
 import {
   CompletedUpload,
   completedUploadsRepository,
@@ -895,14 +894,11 @@ const scheduleNodeMigration = async (uploadId: string): Promise<void> => {
 }
 
 const removeUploadArtifacts = async (uploadId: string): Promise<void> => {
-  // The upload rows go first: their delete cascades to the blockstore, parts and
-  // file-processing-info rows in the same statement, so a concurrent reader never
-  // sees an upload row whose blockstore rows are already gone. The deletes after
-  // it are then no-ops, kept in case the cascade is ever dropped.
+  // Cascades to the blockstore, parts and file-processing-info rows in the same
+  // statement, so a concurrent reader never sees an upload row whose blockstore
+  // rows are already gone. Keep it the only delete: one that failed after the
+  // upload row is gone could not be retried, as migration needs that row.
   await uploadsRepository.deleteEntriesByRootUploadId(uploadId)
-  await blockstoreRepository.deleteBlockstoreEntries(uploadId)
-  await filePartsRepository.deleteChunksByUploadId(uploadId)
-  await fileProcessingInfoRepository.deleteFileProcessingInfo(uploadId)
 }
 
 const PUBLISH_BATCH_SIZE = 50

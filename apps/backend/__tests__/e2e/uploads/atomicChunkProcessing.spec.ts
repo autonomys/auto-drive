@@ -478,6 +478,44 @@ describe('atomic per-part processing', () => {
     expect(await uploadsRepository.getUploadEntryById(uploadId)).toBeNull()
   })
 
+  // Migration deletes only the upload row, which cascades to the rest, so a
+  // failed cleanup leaves all of it in place and the retried task can start over.
+  it('retries a migration whose cleanup failed, and leaves no rows behind', async () => {
+    const uploadId = await createUpload('cleanup-retry.bin')
+    await UploadsUseCases.uploadChunk(user, uploadId, 0, randomBytes(PART_SIZE))
+    const cid = await UploadsUseCases.completeUpload(user, uploadId)
+    const rows = await chunkRows(uploadId)
+    expect(rows).toBeGreaterThan(0)
+    const publish = mockRabbitPublish()
+    const scheduled = () =>
+      publish.mock.calls
+        .map(([, task]) => task as { id: string; params: { cid?: string } })
+        .filter(({ params }) => params.cid === cid)
+        .map(({ id }) => id)
+
+    jest
+      .spyOn(uploadsRepository, 'deleteEntriesByRootUploadId')
+      .mockRejectedValueOnce(new Error('connection dropped'))
+    await expect(UploadsUseCases.processMigration(uploadId)).rejects.toThrow(
+      'connection dropped',
+    )
+    expect(scheduled()).toEqual([])
+    expect(await chunkRows(uploadId)).toBe(rows)
+
+    await UploadsUseCases.processMigration(uploadId)
+    expect(scheduled()).toEqual(['tag-upload', 'populate-cache'])
+    expect(await uploadsRepository.getUploadEntryById(uploadId)).toBeNull()
+    expect(await blockstoreRepository.getBlockstoreEntries(uploadId)).toEqual(
+      [],
+    )
+    expect(await filePartsRepository.getChunksByUploadId(uploadId)).toEqual([])
+    expect(
+      await fileProcessingInfoRepository.getFileProcessingInfoByUploadId(
+        uploadId,
+      ),
+    ).toBeNull()
+  })
+
   // A checked-out client has no pool 'error' listener, so without one of its own
   // a dropped connection's 'error' event would crash the process.
   it('survives the connection dropping mid-transaction and keeps the original error', async () => {
