@@ -682,5 +682,55 @@ describe('Upload routes answer client errors with their own status', () => {
         error: `Upload ${upload.id} is not a folder upload`,
       })
     })
+
+    it('answers 400 for a chunk sent to a folder uploadId', async () => {
+      const folder = await UploadsUseCases.createFolderUpload(
+        user,
+        'folder',
+        { name: 'folder', type: 'folder', id: 'folder', children: [] },
+        null,
+      )
+      const response = await postChunk(folder.id, 0, Buffer.from('data'))
+      expect(response.status).toBe(400)
+      expect(await response.json()).toEqual({
+        error: `Upload ${folder.id} is not a file upload`,
+      })
+    })
+
+    it('answers 400 for a chunk sent to a completed upload', async () => {
+      const upload = await createUpload()
+      await uploadsRepository.updateUploadStatusByRootUploadId(
+        upload.id,
+        UploadStatus.MIGRATING,
+      )
+      const response = await postChunk(upload.id, 0, Buffer.from('data'))
+      expect(response.status).toBe(400)
+      expect(await response.json()).toEqual({
+        error: `Upload ${upload.id} is migrating and no longer accepts parts`,
+      })
+    })
+
+    it('answers 400 for creating a file under a completed folder', async () => {
+      const folder = await UploadsUseCases.createFolderUpload(
+        user,
+        'folder',
+        { name: 'folder', type: 'folder', id: 'folder', children: [] },
+        null,
+      )
+      await uploadsRepository.updateUploadStatusByRootUploadId(
+        folder.id,
+        UploadStatus.MIGRATING,
+      )
+      const response = await postJson(`/uploads/folder/${folder.id}/file`, {
+        name: 'file.txt',
+        mimeType: 'text/plain',
+        relativeId: 'file',
+        uploadOptions: null,
+      })
+      expect(response.status).toBe(400)
+      expect(await response.json()).toEqual({
+        error: `Upload ${folder.id} is migrating and no longer accepts files`,
+      })
+    })
   })
 })
