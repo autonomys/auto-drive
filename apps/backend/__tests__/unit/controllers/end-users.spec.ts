@@ -30,6 +30,7 @@ import {
   organizationsController,
 } from '../../../src/app/controllers/organizations.js'
 import { accountsRepository } from '../../../src/infrastructure/repositories/users/accounts.js'
+import { interactionsRepository } from '../../../src/infrastructure/repositories/objects/interactions.js'
 import { AuthManager } from '../../../src/infrastructure/services/auth/index.js'
 import {
   ConflictError,
@@ -61,6 +62,9 @@ describe('End users', () => {
   >
   let listInAuth: jest.SpiedFunction<
     typeof AuthManager.listOrganizationEndUsers
+  >
+  let countUploads: jest.SpiedFunction<
+    typeof interactionsRepository.getUploadedBytesByCustomerReferences
   >
   let removeInAuth: jest.SpiedFunction<
     typeof AuthManager.removeOrganizationEndUser
@@ -159,6 +163,9 @@ describe('End users', () => {
     listInAuth = jest
       .spyOn(AuthManager, 'listOrganizationEndUsers')
       .mockResolvedValue(ok({ endUsers: [], totalCount: 0 }))
+    countUploads = jest
+      .spyOn(interactionsRepository, 'getUploadedBytesByCustomerReferences')
+      .mockResolvedValue(new Map())
     removeInAuth = jest
       .spyOn(AuthManager, 'removeOrganizationEndUser')
       .mockResolvedValue(ok(undefined))
@@ -507,33 +514,48 @@ describe('End users', () => {
     expect(removeInAuth).toHaveBeenCalledTimes(3)
   })
 
-  it('lists end users from auth a page at a time', async () => {
-    const page = {
-      endUsers: [
-        {
-          address: newAddress().address,
-          publicId: 'pub-1',
-          customerReference: 'customer-1',
-          uploadQuotaBytes: null,
-          createdAt: CREATED_AT,
-          removedAt: CREATED_AT,
-          closedAt: null,
-        },
-      ] satisfies PartnerEndUser[],
-      totalCount: 3,
-    }
-    listInAuth.mockResolvedValue(ok(page))
+  it('lists end users from auth a page at a time, with what they uploaded', async () => {
+    const endUser = (n: number): PartnerEndUser => ({
+      address: newAddress().address,
+      publicId: `pub-${n}`,
+      customerReference: `customer-${n}`,
+      uploadQuotaBytes: null,
+      createdAt: CREATED_AT,
+      removedAt: CREATED_AT,
+      closedAt: null,
+    })
+    const endUsers = [endUser(1), endUser(2)]
+    listInAuth.mockResolvedValue(ok({ endUsers, totalCount: 3 }))
+    countUploads.mockResolvedValue(new Map([['customer-2', 4096n]]))
 
     const defaults = await list()
     expect(defaults.status).toBe(200)
-    expect(await defaults.json()).toEqual(page)
-    expect((await list('?limit=2&offset=2')).status).toBe(200)
+    expect(await defaults.json()).toEqual({
+      endUsers: [
+        { ...endUsers[0], uploadedBytes: 0 },
+        { ...endUsers[1], uploadedBytes: 4096 },
+      ],
+      totalCount: 3,
+    })
+    expect(countUploads).toHaveBeenCalledWith(`account-${organizationId}`, [
+      'customer-1',
+      'customer-2',
+    ])
+    expect((await list('?limit=2&offset=2&search=%20a%26b%20')).status).toBe(
+      200,
+    )
     expect(listInAuth.mock.calls).toEqual([
       [organizationId, { limit: 100, offset: 0 }],
-      [organizationId, { limit: 2, offset: 2 }],
+      [organizationId, { limit: 2, offset: 2, search: 'a&b' }],
     ])
 
-    for (const query of ['?limit=0', '?limit=501', '?offset=-1', '?limit=a']) {
+    for (const query of [
+      '?limit=0',
+      '?limit=501',
+      '?offset=-1',
+      '?limit=a',
+      `?search=${'a'.repeat(129)}`,
+    ]) {
       expect([query, (await list(query)).status]).toEqual([query, 400])
     }
     expect(listInAuth).toHaveBeenCalledTimes(2)

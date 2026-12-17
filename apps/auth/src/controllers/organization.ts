@@ -347,6 +347,14 @@ organizationController.get(
       })
       return
     }
+    const { search } = req.query
+    if (
+      search !== undefined &&
+      (typeof search !== 'string' || search.length > 128)
+    ) {
+      res.status(400).json({ error: 'search must be at most 128 characters' })
+      return
+    }
 
     try {
       res.json(
@@ -354,6 +362,7 @@ organizationController.get(
           organizationId: req.params.organizationId,
           limit,
           offset,
+          search: search || null,
         }),
       )
     } catch (error) {
