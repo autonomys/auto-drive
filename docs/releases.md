@@ -3,7 +3,7 @@
 ### Backend
 
 - Build: Merging to `main` builds and pushes a new Docker image.
-- Deploy: Use GH action `Deploy Auto Drive Backend` to update the service image on target machines.
+- Deploy: Use GH action `Deploy Auto Drive Backend` to update the service image on target machines. It doesn't update the checkout in `~/deploy/auto-drive`, so when `docker-compose.prod.yml` has changed, run `git pull --ff-only` there on each host first.
 - Environment: Manage runtime secrets in the Infisical Auto-Drive project; the playbook exports them to the `.env` used by Docker Compose.
 - Hung processes: the image's health check (`apps/backend/healthcheck.sh`) ends a server that has stopped answering `/health` for ten checks in a row, about 5 to 7 minutes, and Docker starts it again. Each restart is logged, and posted to Slack if `SLACK_WEBHOOK_URL` is set.
 
