@@ -27,13 +27,6 @@ services:
       HASURA_GRAPHQL_CORS_DOMAIN: ${HASURA_GRAPHQL_CORS_DOMAIN} # Allowed domains for CORS
       HASURA_GRAPHQL_STRINGIFY_NUMERIC_TYPES: 'true'
 
-      # Performance and Connection Settings
-      HASURA_GRAPHQL_MAX_CONNECTIONS: 100 # Maximum number of database connections
-      HASURA_GRAPHQL_STRIPES: 2 # Number of connection pool stripes
-      HASURA_GRAPHQL_CONNECTIONS_PER_STRIPE: 50 # Connections per stripe
-      HASURA_GRAPHQL_IDLE_TIMEOUT: 180 # Idle connection timeout in seconds
-      HASURA_GRAPHQL_TIMEOUT: 60 # Request timeout in seconds
-
       # Logging Settings
       HASURA_GRAPHQL_LOG_LEVEL: 'warn' # Log verbosity level
       HASURA_GRAPHQL_ENABLED_LOG_TYPES: 'startup,http-log,webhook-log,websocket-log,query-log' # Enabled log types
@@ -43,6 +36,21 @@ services:
 
     ports:
       - '${HASURA_GRAPHQL_PORT}:8080'
+    # Cancels any query that runs longer than 15 seconds. Only the URL Hasura
+    # serves queries from gets the timeout, not the metadata one, and
+    # DATABASE_URL may already have parameters. The size of the connection pool
+    # is set in apps/hasura/metadata/databases/databases.yaml.
+    entrypoint:
+      - sh
+      - -c
+      - |
+        case "$$HASURA_GRAPHQL_DATABASE_URL" in
+          *\?*) separator='&' ;;
+          *) separator='?' ;;
+        esac
+        export HASURA_GRAPHQL_DATABASE_URL="$$HASURA_GRAPHQL_DATABASE_URL$${separator}options=-c%20statement_timeout%3D15000"
+        exec docker-entrypoint.sh "$$@"
+      - hasura
     command:
       - graphql-engine
       - serve
