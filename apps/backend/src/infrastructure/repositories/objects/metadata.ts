@@ -31,6 +31,10 @@ const getMetadata = async (cid: string): Promise<MetadataEntry | undefined> => {
     })
 }
 
+// Stores an object's metadata the first time it is uploaded. Part of it, the
+// MIME type included, is what the uploader sent rather than content the CID
+// covers, so uploading the object again changes nothing, and a new row for it
+// under another root takes the metadata it already has.
 const setMetadata = async (
   rootCid: string,
   headCid: string,
@@ -41,16 +45,21 @@ const setMetadata = async (
   // Tags (moderation state: reported/banned/dismissed) belong to the content
   // (head_cid), not to one (root_cid, head_cid) row — a new row for already
   // known content must inherit the union of its siblings' tags, or a banned
-  // file re-uploaded under a new root would surface as a clean row. The
-  // conflict branch leaves tags untouched.
+  // file re-uploaded under a new root would surface as a clean row.
   return db.query({
     text: `INSERT INTO metadata (root_cid, head_cid, metadata, name, tags)
-      VALUES ($1, $2, $3, $4, (
+      VALUES ($1, $2, COALESCE((
+        SELECT m.metadata
+        FROM metadata m
+        WHERE m.head_cid = $2
+        ORDER BY m.created_at
+        LIMIT 1
+      ), $3), $4, (
         SELECT array_agg(DISTINCT tag)
         FROM metadata m, unnest(m.tags) AS tag
         WHERE m.head_cid = $2
       ))
-      ON CONFLICT (root_cid, head_cid) DO UPDATE SET metadata = EXCLUDED.metadata, name = EXCLUDED.name`,
+      ON CONFLICT (root_cid, head_cid) DO NOTHING`,
     values: [rootCid, headCid, stringify(metadata), metadata.name],
   })
 }

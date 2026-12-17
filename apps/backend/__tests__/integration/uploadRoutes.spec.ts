@@ -226,6 +226,23 @@ describe('Upload routes answer client errors with their own status', () => {
       expect(files[0].mimeType).toBeNull()
     })
 
+    it('takes a string that is not a media type as no type', async () => {
+      const folder = await createFolder()
+      const responses = [
+        await createFile(folder.id, 'license'),
+        await createFile(folder.id, 'license'),
+        await postJson('/uploads/file', {
+          filename: 'LICENSE',
+          mimeType: 'license',
+          uploadOptions: null,
+        }),
+      ]
+      expect(responses.map((r) => r.status)).toEqual([200, 200, 200])
+      const files = await Promise.all(responses.map((r) => r.json()))
+      expect(files.map((f) => f.mimeType)).toEqual([null, null, null])
+      expect(files[1].id).toBe(files[0].id)
+    })
+
     it('answers 400 for any other value that is not a string, creating nothing', async () => {
       const folder = await createFolder()
       for (const mimeType of [5, true, {}, ['text/plain']]) {

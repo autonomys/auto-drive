@@ -5,9 +5,11 @@ import {
   UploadType,
 } from '@auto-drive/models'
 import { createLogger } from '../../infrastructure/drivers/logger.js'
+import { blockstoreRepository } from '../../infrastructure/repositories/uploads/blockstore.js'
 import { uploadsRepository } from '../../infrastructure/repositories/uploads/uploads.js'
 import { BlockstoreUseCases } from './blockstore.js'
 import {
+  decodeIPLDNodeData,
   fileMetadata,
   folderMetadata,
   MetadataType,
@@ -48,13 +50,27 @@ const generateFileArtifacts = async (
     BigInt(0).valueOf(),
   )
 
+  // The chunker drops a compression claim that the file's bytes don't match, so
+  // the root node says whether it applies.
+  const [root] = await blockstoreRepository.getByType(
+    uploadId,
+    MetadataType.File,
+  )
+  const isCompressed = !!decodeIPLDNodeData(root.data).uploadOptions
+    ?.compression
+
   const metadata = fileMetadata(
     cid,
     chunks,
     totalSize,
     upload.name,
     upload.mime_type,
-    upload.upload_options ?? undefined,
+    {
+      ...upload.upload_options,
+      compression: isCompressed
+        ? upload.upload_options?.compression
+        : undefined,
+    },
   )
 
   logger.debug('File metadata generated (cid=%s, totalSize=%d)', cid, totalSize)
