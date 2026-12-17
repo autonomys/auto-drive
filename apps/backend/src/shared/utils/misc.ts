@@ -72,6 +72,9 @@ export const positiveBigIntEnv = (key: string, fallback: bigint): bigint => {
   }
 }
 
+export const escapeLikePattern = (value: string): string =>
+  value.replace(/[\\%_]/g, '\\$&')
+
 export const consumeStream = async (stream: Readable) => {
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   for await (const _ of stream) {

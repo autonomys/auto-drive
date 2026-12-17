@@ -7,11 +7,14 @@ import {
   mockRabbitPublish,
   unmockMethods,
 } from '../../utils/mocks.js'
-import { uploadFile } from '../../utils/uploads.js'
+import { uploadFile, uploadFolder } from '../../utils/uploads.js'
 import { jest } from '@jest/globals'
 import { v4 } from 'uuid'
 import { ForbiddenError } from '../../../src/errors/index.js'
-import { nodesRepository } from '../../../src/infrastructure/repositories/index.js'
+import {
+  metadataRepository,
+  nodesRepository,
+} from '../../../src/infrastructure/repositories/index.js'
 
 describe('Object', () => {
   let user: UserWithOrganization
@@ -333,6 +336,102 @@ describe('Object', () => {
       await expect(
         ObjectUseCases.getPublishedObjectId(fileCid, user),
       ).resolves.toBeNull()
+    })
+  })
+
+  describe('Search by name or CID', () => {
+    const searcher = createMockUser()
+    const fileNames = [
+      'my_file.txt',
+      'myXfile.txt',
+      '100%.txt',
+      '100 percent.txt',
+      'back\\slash.txt',
+      'backslash.txt',
+    ]
+    const cids: Record<string, string> = {}
+
+    beforeAll(async () => {
+      for (const name of fileNames) {
+        cids[name] = await uploadFile(searcher, name, name, 'text/plain')
+      }
+      // The same file under a second root: two metadata rows, one object.
+      const { folderCid, childCids } = await uploadFolder(searcher, 'folder', [
+        { name: 'my_file.txt', content: 'my_file.txt', mimeType: 'text/plain' },
+      ])
+      cids['folder'] = folderCid
+      expect(childCids['my_file.txt']).toBe(cids['my_file.txt'])
+    })
+
+    describe.each(['user', 'global'] as const)('%s scope', (scope) => {
+      const filter = scope === 'user' ? { scope, user: searcher } : { scope }
+
+      const searchCids = async (query: string, limit: number) => {
+        const results = await ObjectUseCases.searchByCIDOrName(
+          query,
+          limit,
+          filter,
+        )
+        return results.map((e) => e.cid).sort()
+      }
+
+      const allCids = async () => {
+        if (scope === 'user') {
+          return Object.values(cids).sort()
+        }
+        const metadata = await metadataRepository.getAllMetadata()
+        return [...new Set(metadata.map((e) => e.head_cid))].sort()
+      }
+
+      // Every CID starts with 'b', so 'b' matches all the objects by CID and
+      // some of them by name as well.
+      it('should return an object once when both its name and CID match', async () => {
+        expect(await searchCids('b', 100)).toEqual(await allCids())
+      })
+
+      it('should not lose matches to repeats when the limit is tight', async () => {
+        const expected = await allCids()
+        expect(await searchCids('b', expected.length)).toEqual(expected)
+      })
+
+      it('should list name matches first and respect the limit', async () => {
+        const nameMatches = [cids['back\\slash.txt'], cids['backslash.txt']]
+        const results = await ObjectUseCases.searchByCIDOrName('b', 3, filter)
+        const found = results.map((e) => e.cid)
+
+        expect(found).toHaveLength(3)
+        expect(found.slice(0, 2).sort()).toEqual(nameMatches.sort())
+        expect(nameMatches).not.toContain(found[2])
+      })
+
+      it('should return an object once when it has several roots', async () => {
+        const cid = cids['my_file.txt']
+        const byName = await ObjectUseCases.searchMetadataByName(
+          'my_file.txt',
+          5,
+          filter,
+        )
+        const byCid = await ObjectUseCases.searchMetadataByCID(cid, 5, filter)
+
+        expect(byName.map((e) => e.head_cid)).toEqual([cid])
+        expect(byCid.map((e) => e.head_cid)).toEqual([cid])
+      })
+
+      it.each([
+        ['my_file', 'my_file.txt'],
+        ['100%', '100%.txt'],
+        ['back\\slash', 'back\\slash.txt'],
+      ])('should match %s literally in names', async (query, name) => {
+        expect(await searchCids(query, 5)).toEqual([cids[name]])
+      })
+
+      it('should match wildcards literally in CIDs', async () => {
+        const cid = cids['my_file.txt']
+
+        expect(await searchCids(`_${cid.slice(1)}`, 5)).toEqual([])
+        expect(await searchCids(`b%${cid.slice(-10)}`, 5)).toEqual([])
+        expect(await searchCids(`\\${cid}`, 5)).toEqual([])
+      })
     })
   })
 })

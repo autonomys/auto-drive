@@ -1,7 +1,7 @@
 import { OffchainMetadata } from '@autonomys/auto-dag-data'
 import { getDatabase } from '../../drivers/pg.js'
 import { PaginatedResult } from '@auto-drive/models'
-import { stringify } from '../../../shared/utils/misc.js'
+import { escapeLikePattern, stringify } from '../../../shared/utils/misc.js'
 import { ownershipSQL } from './ownership.js'
 
 export interface MetadataEntry {
@@ -68,11 +68,14 @@ const searchMetadataByCID = async (
       // root before checking admin ownership — otherwise children of a removed
       // folder (which keep vestigial active admin rows) would still surface.
       // Mirrors ObjectUseCases.isObjectDeleted.
-      text: `SELECT DISTINCT metadata.* FROM metadata
+      //
+      // DISTINCT ON because an object has one row per root it sits under.
+      text: `SELECT DISTINCT ON (metadata.head_cid) metadata.* FROM metadata
         WHERE metadata.head_cid LIKE $1
         AND ${ownershipSQL.notRemovedByOwnerSQL('metadata.head_cid')}
+        ORDER BY metadata.head_cid
         LIMIT $2`,
-      values: [`%${cid}%`, limit],
+      values: [`%${escapeLikePattern(cid)}%`, limit],
     })
     .then((entries) => entries.rows)
 }
@@ -88,16 +91,17 @@ const searchMetadataByCIDAndUser = async (
   return db
     .query<MetadataEntry>({
       text: `
-    SELECT m.* FROM metadata m
+    SELECT DISTINCT ON (m.head_cid) m.* FROM metadata m
     JOIN object_ownership oo ON m.head_cid = oo.cid
     WHERE oo.oauth_provider = $1
     AND oo.oauth_user_id = $2
     AND oo.marked_as_deleted IS NULL
     AND oo.is_admin IS TRUE
     AND m.head_cid LIKE $3
+    ORDER BY m.head_cid
     LIMIT $4
     `,
-      values: [provider, userId, `%${cid}%`, limit],
+      values: [provider, userId, `%${escapeLikePattern(cid)}%`, limit],
     })
     .then((entries) => entries.rows)
 }
@@ -113,15 +117,16 @@ const searchMetadataByNameAndUser = async (
   return db
     .query<MetadataEntry>({
       text: `
-      SELECT m.* FROM metadata m
+      SELECT DISTINCT ON (m.head_cid) m.* FROM metadata m
     JOIN object_ownership oo ON m.head_cid = oo.cid
     WHERE oo.oauth_provider = $1
     AND oo.oauth_user_id = $2
     AND oo.marked_as_deleted IS NULL
     AND oo.is_admin IS TRUE
     AND m.metadata->>'name' ILIKE $3
+    ORDER BY m.head_cid
     LIMIT $4`,
-      values: [provider, userId, `%${query}%`, limit],
+      values: [provider, userId, `%${escapeLikePattern(query)}%`, limit],
     })
     .then((entries) => entries.rows)
 }
@@ -133,11 +138,12 @@ const searchMetadataByName = async (query: string, limit: number) => {
     .query<MetadataEntry>({
       // See searchMetadataByCID: resolve each match to its root before applying
       // the removal filter so children of a removed folder stay hidden.
-      text: `SELECT DISTINCT m.* FROM metadata m
+      text: `SELECT DISTINCT ON (m.head_cid) m.* FROM metadata m
         WHERE m.metadata->>'name' ILIKE $1
         AND ${ownershipSQL.notRemovedByOwnerSQL('m.head_cid')}
+        ORDER BY m.head_cid
         LIMIT $2`,
-      values: [`%${query}%`, limit],
+      values: [`%${escapeLikePattern(query)}%`, limit],
     })
     .then((entries) => entries.rows)
 }
