@@ -71,11 +71,13 @@ export const resetUserScopedState = (
   useBannerStore.getState().setBanners([]);
   useTouStore.getState().setTouStatus(null);
   useDeletionStore.getState().setDeletionRequest(null);
-  // Rows only: a signed-out app stays mounted, and views such as the global
-  // feed set their fetcher once on mount. On a switch the views remount and
-  // set their own, which discards this fetch.
-  useFileTableState.setState({ objects: null, total: 0 });
-  useFileTableState.getState().fetch();
+  // Not the fetcher: a signed-out app stays mounted, and views such as the
+  // global feed set theirs once on mount. The new id discards a load in flight.
+  useFileTableState.setState(({ currentRequestId }) => ({
+    objects: null,
+    total: 0,
+    currentRequestId: currentRequestId + 1,
+  }));
   useUserAsyncDownloadsStore.setState({
     asyncDownloads: [],
     pendingAutoDownloads: [],
