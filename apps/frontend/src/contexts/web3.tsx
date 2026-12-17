@@ -18,6 +18,7 @@ import {
 } from '@auto-drive/ui';
 import { http } from 'viem';
 import { useNetwork } from './network';
+import { shouldPersistQuery } from '@/utils/queryPersistence';
 import { QUERY_CACHE_STORAGE_KEY } from '@/utils/sessionScope';
 
 export const Web3Provider: FC<{ children: ReactNode }> = ({ children }) => {
@@ -61,6 +62,7 @@ export const Web3Provider: FC<{ children: ReactNode }> = ({ children }) => {
             storage: localStorage,
             key: QUERY_CACHE_STORAGE_KEY,
           }),
+          dehydrateOptions: { shouldDehydrateQuery: shouldPersistQuery },
         }}
       >
         <RainbowKitProvider

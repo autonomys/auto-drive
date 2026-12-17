@@ -7,7 +7,11 @@ import {
   waitFor,
   within,
 } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import {
+  dehydrate,
+  QueryClient,
+  QueryClientProvider,
+} from '@tanstack/react-query';
 import type { ButtonHTMLAttributes } from 'react';
 import {
   OrganizationRole,
@@ -16,6 +20,7 @@ import {
 } from '@auto-drive/models';
 import toast from 'react-hot-toast';
 import { OrganizationEndUsers } from '../../../src/components/views/Organization/OrganizationEndUsers';
+import { shouldPersistQuery } from '../../../src/utils/queryPersistence';
 
 const setMaxEndUserQuota =
   jest.fn<(organizationId: string, bytes: number) => Promise<unknown>>();
@@ -97,18 +102,17 @@ const overview = (
 
 const onChanged = jest.fn<() => Promise<unknown>>();
 
-const renderEndUsers = (value: OrganizationOverview) =>
+const newClient = () =>
+  new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+      mutations: { retry: false },
+    },
+  });
+
+const renderEndUsers = (value: OrganizationOverview, client = newClient()) =>
   render(
-    <QueryClientProvider
-      client={
-        new QueryClient({
-          defaultOptions: {
-            queries: { retry: false },
-            mutations: { retry: false },
-          },
-        })
-      }
-    >
+    <QueryClientProvider client={client}>
       <OrganizationEndUsers overview={value} onChanged={onChanged} />
     </QueryClientProvider>,
   );
@@ -490,6 +494,50 @@ describe('organization end users', () => {
         [organizationId, 25, 0],
         [organizationId, 25, 25],
       ]);
+    });
+
+    it('can go back from, or retry, a page that fails to load', async () => {
+      const load = async (_: string, limit: number, offset: number) => ({
+        endUsers: Array.from({ length: Math.min(limit, 30 - offset) }, (_, i) =>
+          endUser(offset + i + 1),
+        ),
+        totalCount: 30,
+      });
+      let failing = true;
+      getOrganizationEndUsers.mockImplementation((id, limit, offset) =>
+        failing && offset > 0
+          ? Promise.reject(new Error('Out of reach'))
+          : load(id, limit, offset),
+      );
+      renderEndUsers(overview());
+
+      await screen.findByText('customer-1');
+      fireEvent.click(screen.getByText('Next'));
+      await screen.findByText(/be loaded: Out of reach$/);
+      fireEvent.click(screen.getByText('Previous'));
+      expect(await screen.findByText('customer-1')).toBeTruthy();
+
+      fireEvent.click(screen.getByText('Next'));
+      await screen.findByText(/be loaded: Out of reach$/);
+      failing = false;
+      fireEvent.click(screen.getByText('Try again'));
+      expect(await screen.findByText('customer-30')).toBeTruthy();
+    });
+
+    it("stays out of the browser's storage, unlike other queries", async () => {
+      getOrganizationEndUsers.mockResolvedValue({
+        endUsers: [endUser(1)],
+        totalCount: 1,
+      });
+      const client = newClient();
+      client.setQueryData(['other'], 'saved');
+      renderEndUsers(overview(), client);
+      await screen.findByText('customer-1');
+
+      const saved = dehydrate(client, {
+        shouldDehydrateQuery: shouldPersistQuery,
+      });
+      expect(saved.queries.map((q) => q.queryKey)).toEqual([['other']]);
     });
 
     it('is not loaded for members, whom the backend refuses', () => {

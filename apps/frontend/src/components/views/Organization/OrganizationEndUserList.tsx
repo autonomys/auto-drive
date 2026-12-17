@@ -45,13 +45,12 @@ export const OrganizationEndUserList = ({
   const [page, setPage] = useState(0);
   const offset = page * PAGE_SIZE;
 
-  const { data, error, isPlaceholderData } = useQuery({
+  const { data, error, isPlaceholderData, refetch } = useQuery({
     queryKey: ['organizationEndUsers', network.id, overview.id, page],
     queryFn: () => api.getOrganizationEndUsers(overview.id, PAGE_SIZE, offset),
     placeholderData: keepPreviousData,
-    // The query cache is persisted in the browser. This keeps a partner's
-    // customers out of it once the admin leaves the page.
-    gcTime: 0,
+    // Keeps a partner's customers out of the browser's storage.
+    meta: { persist: false },
   });
 
   // At most the maximum, which may have been lowered since.
@@ -80,9 +79,23 @@ export const OrganizationEndUserList = ({
       </p>
 
       {error && !data && (
-        <p className='text-sm text-red-600 dark:text-red-400'>
-          The end users couldn&apos;t be loaded: {error.message}
-        </p>
+        <div className='flex flex-wrap items-center gap-2'>
+          <p className='text-sm text-red-600 dark:text-red-400'>
+            The end users couldn&apos;t be loaded: {error.message}
+          </p>
+          <Button variant='outline' size='sm' onClick={() => refetch()}>
+            Try again
+          </Button>
+          {page > 0 && (
+            <Button
+              variant='outline'
+              size='sm'
+              onClick={() => setPage(page - 1)}
+            >
+              Previous
+            </Button>
+          )}
+        </div>
       )}
       {!error && !data && <p className='text-sm text-gray-500'>Loading…</p>}
       {data?.totalCount === 0 && (
