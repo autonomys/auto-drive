@@ -89,3 +89,11 @@ describe('end-user limit requests', () => {
     });
   });
 });
+
+it('asks for a page of the end users', async () => {
+  await api.getOrganizationEndUsers('org/1', 25, 50);
+  expect(fetchMock).toHaveBeenCalledWith(
+    'https://api.test/organizations/org%2F1/end-users?limit=25&offset=50',
+    expect.objectContaining({ method: 'GET' }),
+  );
+});
