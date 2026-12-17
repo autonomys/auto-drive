@@ -15,8 +15,8 @@ import {
 import type { ButtonHTMLAttributes } from 'react';
 import {
   OrganizationRole,
+  type ListedPartnerEndUser,
   type OrganizationOverview,
-  type PartnerEndUser,
 } from '@auto-drive/models';
 import toast from 'react-hot-toast';
 import { OrganizationEndUsers } from '../../../src/components/views/Organization/OrganizationEndUsers';
@@ -34,7 +34,8 @@ const getOrganizationEndUsers =
       organizationId: string,
       limit: number,
       offset: number,
-    ) => Promise<{ endUsers: PartnerEndUser[]; totalCount: number }>
+      search: string,
+    ) => Promise<{ endUsers: ListedPartnerEndUser[]; totalCount: number }>
   >();
 const api = {
   setMaxEndUserQuota,
@@ -421,8 +422,8 @@ describe('organization end users', () => {
   describe('the list of end users', () => {
     const endUser = (
       n: number,
-      changes: Partial<PartnerEndUser> = {},
-    ): PartnerEndUser => ({
+      changes: Partial<ListedPartnerEndUser> = {},
+    ): ListedPartnerEndUser => ({
       address: `0x${String(n).padStart(40, '0')}`,
       publicId: `public-${n}`,
       customerReference: `customer-${n}`,
@@ -430,6 +431,7 @@ describe('organization end users', () => {
       createdAt: '2026-12-16T12:00:00.000Z',
       removedAt: null,
       closedAt: null,
+      uploadedBytes: 0,
       ...changes,
     });
     // The cells of one person's row, after their reference and address.
@@ -439,31 +441,36 @@ describe('organization end users', () => {
         .slice(2)
         .map((cell) => cell.textContent);
 
-    it("shows admins each person's quota and status", async () => {
+    it("shows admins each person's use of their quota, and status", async () => {
       const at = '2026-12-17T12:00:00.000Z';
       getOrganizationEndUsers.mockResolvedValue({
         endUsers: [
-          endUser(1),
+          endUser(1, { uploadedBytes: GiB / 4 }),
           endUser(2, { uploadQuotaBytes: GiB, removedAt: at }),
           // Above a maximum that was lowered since.
           endUser(3, { uploadQuotaBytes: 5 * GiB, removedAt: at, closedAt: at }),
         ],
         totalCount: 3,
       });
-      renderEndUsers(overview({ maxEndUserQuotaBytes: String(2 * GiB) }));
+      renderEndUsers(
+        overview({
+          maxEndUserQuotaBytes: String(2 * GiB),
+          defaultEndUserQuotaBytes: String(GiB / 2),
+        }),
+      );
 
       expect(await row('customer-1')).toEqual([
-        'Default',
+        '256 MB of 512 MB (default)',
         expect.stringMatching(/^Dec 16, 2026/),
         'Active',
       ]);
       expect(await row('customer-2')).toEqual([
-        '1 GB',
+        '0 B of 1 GB',
         expect.anything(),
         expect.stringMatching(/^Removed Dec 17, 2026/),
       ]);
       expect(await row('customer-3')).toEqual([
-        '2 GB',
+        '0 B of 2 GB',
         expect.anything(),
         expect.stringMatching(/^Closed their account Dec 17, 2026/),
       ]);
@@ -491,8 +498,35 @@ describe('organization end users', () => {
       expect(screen.getByText('26 to 30 of 30')).toBeTruthy();
       expect(button('Next').disabled).toBe(true);
       expect(getOrganizationEndUsers.mock.calls).toEqual([
-        [organizationId, 25, 0],
-        [organizationId, 25, 25],
+        [organizationId, 25, 0, ''],
+        [organizationId, 25, 25, ''],
+      ]);
+    });
+
+    it('starts a search on its first page, and says when nobody matches', async () => {
+      getOrganizationEndUsers.mockImplementation(
+        async (_, limit, offset, search) =>
+          search === 'nobody'
+            ? { endUsers: [], totalCount: 0 }
+            : { endUsers: [endUser(offset + 1)], totalCount: 30 },
+      );
+      renderEndUsers(overview());
+      await screen.findByText('customer-1');
+      fireEvent.click(screen.getByText('Next'));
+      await screen.findByText('customer-26');
+
+      const search = (value: string) =>
+        fireEvent.change(screen.getByRole('searchbox'), { target: { value } });
+      search(' customer ');
+      expect(await screen.findByText('customer-1')).toBeTruthy();
+      search('nobody');
+      expect(await screen.findByText('No end user matches.')).toBeTruthy();
+
+      expect(getOrganizationEndUsers.mock.calls).toEqual([
+        [organizationId, 25, 0, ''],
+        [organizationId, 25, 25, ''],
+        [organizationId, 25, 0, 'customer'],
+        [organizationId, 25, 0, 'nobody'],
       ]);
     });
 

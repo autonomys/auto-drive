@@ -572,6 +572,7 @@ organizationsController.post(
 const listEndUsersQuery = z.object({
   limit: z.coerce.number().int().min(1).max(500).default(100),
   offset: z.coerce.number().int().min(0).default(0),
+  search: z.string().trim().max(128).optional(),
 })
 
 organizationsController.get(
@@ -586,7 +587,9 @@ organizationsController.get(
     const query = listEndUsersQuery.safeParse(req.query)
     if (!query.success) {
       res.status(400).json({
-        error: 'limit must be 1 to 500 and offset a non-negative integer',
+        error:
+          'limit must be 1 to 500, offset a non-negative integer and search ' +
+          'at most 128 characters',
       })
       return
     }

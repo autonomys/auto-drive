@@ -756,6 +756,31 @@ describe('End users', () => {
     )
   })
 
+  it('finds end users by part of their reference or address', async () => {
+    const [first, second, third] = Array.from({ length: 3 }, newAddress)
+    await enroll([endUser(first, 'Clinic_1')])
+    await enroll([endUser(second, 'clinic-2')])
+    await enroll([endUser(third, 'other')])
+    await remove(second)
+
+    const search = async (term: string, limit = 100) => {
+      const { endUsers, totalCount } = await OrganizationsUseCases.listEndUsers({
+        organizationId: partnerId,
+        limit,
+        offset: 0,
+        search: term,
+      })
+      return [endUsers.map((e) => e.address), totalCount]
+    }
+    expect(await search('CLINIC')).toEqual([[first, second], 2])
+    expect(await search('clinic', 1)).toEqual([[first], 2])
+    expect(await search(third.toLowerCase())).toEqual([[third], 1])
+    // Neither is a wildcard.
+    expect(await search('c_1')).toEqual([[first], 1])
+    expect(await search('c_2')).toEqual([[], 0])
+    expect(await search('%')).toEqual([[], 0])
+  })
+
   it('counts the end users that are not removed, as the cap does', async () => {
     const count = () => OrganizationsUseCases.countActiveEndUsers(partnerId)
     expect(await count()).toBe(0)
@@ -975,15 +1000,29 @@ describe('End users', () => {
     ])
 
     expect((await call('GET', '', undefined, 'no')).status).toBe(401)
-    for (const query of ['?limit=0', '?limit=501', '?offset=-1', '?limit=a']) {
+    for (const query of [
+      '?limit=0',
+      '?limit=501',
+      '?offset=-1',
+      '?limit=a',
+      `?search=${'a'.repeat(129)}`,
+      '?search=a&search=b',
+    ]) {
       expect([query, (await call('GET', query)).status]).toEqual([query, 400])
     }
-    const listed = await call('GET', '?limit=1&offset=0')
-    expect(listed.status).toBe(200)
-    expect(await listed.json()).toEqual({
-      endUsers: [expect.objectContaining({ address })],
-      totalCount: 1,
-    })
+    for (const [query, totalCount] of [
+      ['?limit=1&offset=0', 1],
+      ['?search=', 1],
+      ['?search=customer', 1],
+      ['?search=nobody', 0],
+    ] as const) {
+      const listed = await call('GET', query)
+      expect(listed.status).toBe(200)
+      expect(await listed.json()).toEqual({
+        endUsers: totalCount ? [expect.objectContaining({ address })] : [],
+        totalCount,
+      })
+    }
 
     expect((await call('GET', '/count', undefined, 'no')).status).toBe(401)
     const counted = await call('GET', '/count')

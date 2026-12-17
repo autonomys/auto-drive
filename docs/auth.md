@@ -267,7 +267,7 @@ The membership history (`users.organization_membership_changes`) records each en
 - More than `maxEndUsers` end users that are not removed, counted in the transaction: 409.
 - 400 for an invalid or repeated address (mixed case must be a valid checksum) or a repeated customer reference, 404 for an unknown organization, 409 for an archived one.
 
-#### `GET /organizations/:organizationId/end-users`: Lists the organization's end users a page at a time (`?limit=1..500&offset=0..`, 100 and 0 by default), removed ones included, ordered by first enrollment. Returns `{ endUsers: [{ address, publicId, customerReference, uploadQuotaBytes, createdAt, removedAt, closedAt }], totalCount }`, where `createdAt` is when the membership row was created and `totalCount` counts removed end users too. 404 for an unknown organization
+#### `GET /organizations/:organizationId/end-users`: Lists the organization's end users a page at a time (`?limit=1..500&offset=0..&search=`, 100 and 0 by default), removed ones included, ordered by first enrollment. `search`, at most 128 characters, keeps only those whose customer reference or address contains it, ignoring case. Returns `{ endUsers: [{ address, publicId, customerReference, uploadQuotaBytes, createdAt, removedAt, closedAt }], totalCount }`, where `createdAt` is when the membership row was created and `totalCount` counts every end user that matches, removed ones too. 404 for an unknown organization
 
 #### `GET /organizations/:organizationId/end-users/count`: Returns `{ activeCount }`, the number of the organization's end users that are not removed, which is what `maxEndUsers` caps. Closed accounts are removed too, so they don't count. 404 for an unknown organization
 
