@@ -26,6 +26,7 @@ import { FileTableRow } from './FileTableRow';
 import { useFileTableState } from '@/components/organisms/FileTable/state';
 import { SortableTableColumn } from './SortableTableColumn';
 import { FileTableRowSkeleton } from './FileTableRowSkeleton';
+import { FileTableLoadError } from './FileTableLoadError';
 import { ObjectReportModal } from '../../molecules/ObjectReportModal';
 import { ROUTES, NetworkId, Button } from '@auto-drive/ui';
 
@@ -62,6 +63,7 @@ export const FileTable: FC<{
   const objects = useFileTableState((v) => v.objects);
   const refetch = useFileTableState((v) => v.fetch);
   const isLoading = useFileTableState((v) => v.isLoading);
+  const hasError = useFileTableState((v) => v.hasError);
   const limit = useFileTableState((v) => v.limit);
 
   const onClose = useCallback(() => {
@@ -161,26 +163,30 @@ export const FileTable: FC<{
               </TableHeadRow>
             </TableHead>
             <TableBody>
-              {objects && !isLoading
-                ? objects.map((file) => (
-                    <FileTableRow
-                      key={file.headCid}
-                      file={file}
-                      user={user!}
-                      selectedFiles={selectedFiles}
-                      toggleSelectFile={toggleSelectFile}
-                      actionButtons={actionButtons}
-                      onDownloadFile={setDownloadingCID}
-                      onShareFile={setShareCID}
-                      onDeleteFile={setDeleteCID}
-                      onRestoreFile={setRestoreCID}
-                      onReportFile={setReportCID}
-                      fileDetailPath={fileDetailPath}
-                    />
-                  ))
-                : Array.from({ length: limit }).map((_, index) => (
-                    <FileTableRowSkeleton key={index} />
-                  ))}
+              {hasError ? (
+                <FileTableLoadError onRetry={refetch} />
+              ) : objects && !isLoading ? (
+                objects.map((file) => (
+                  <FileTableRow
+                    key={file.headCid}
+                    file={file}
+                    user={user!}
+                    selectedFiles={selectedFiles}
+                    toggleSelectFile={toggleSelectFile}
+                    actionButtons={actionButtons}
+                    onDownloadFile={setDownloadingCID}
+                    onShareFile={setShareCID}
+                    onDeleteFile={setDeleteCID}
+                    onRestoreFile={setRestoreCID}
+                    onReportFile={setReportCID}
+                    fileDetailPath={fileDetailPath}
+                  />
+                ))
+              ) : (
+                Array.from({ length: limit }).map((_, index) => (
+                  <FileTableRowSkeleton key={index} />
+                ))
+              )}
             </TableBody>
             <TableFooter>
               <TableBodyRow className='hover:bg-transparent'>
