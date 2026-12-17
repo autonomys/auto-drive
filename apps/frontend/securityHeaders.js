@@ -11,8 +11,11 @@ const AUTO_EVM_CHRONOS = 'https://auto-evm.chronos.autonomys.xyz';
 const ETH_MAINNET_RPC = 'https://eth.merkle.io';
 const ETH_SEPOLIA_RPC = 'https://sepolia.drpc.org';
 
+// Stands in for the app's own origin when an endpoint is a relative path.
+const SAME_ORIGIN = 'http://same-origin.invalid';
+
 /** @param {string} url */
-const origin = (url) => new URL(url).origin;
+const origin = (url) => new URL(url, SAME_ORIGIN).origin;
 
 /** @param {string} name */
 const keyword = (name) => `'${name}'`;
@@ -23,7 +26,8 @@ const keyword = (name) => `'${name}'`;
 /** @param {NodeJS.ProcessEnv} env */
 const previewSources = (env) => [
   'blob:',
-  origin(env.NEXT_PUBLIC_GATEWAY_URL || GATEWAY),
+  // Share links need a full URL, so a relative gateway is an error here.
+  new URL(env.NEXT_PUBLIC_GATEWAY_URL || GATEWAY).origin,
 ];
 
 /** @param {NodeJS.ProcessEnv} env */
@@ -50,7 +54,9 @@ const appOrigins = (env) => {
       AUTO_EVM_CHRONOS,
     );
   }
-  return [...new Set(origins.map(origin))];
+  return [...new Set(origins.map(origin))].filter(
+    (source) => source !== SAME_ORIGIN,
+  );
 };
 
 /** @param {Record<string, string[]>} directives */
@@ -116,6 +122,8 @@ const securityHeaders = (env = process.env) => {
       'https://*.walletconnect.com',
       'https://api.web3modal.org',
       'https://*.coinbase.com',
+      'https://www.walletlink.org',
+      'wss://www.walletlink.org',
       'https://metamask-sdk.api.cx.metamask.io',
       'wss://metamask-sdk.api.cx.metamask.io',
     ],

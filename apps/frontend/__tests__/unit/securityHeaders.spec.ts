@@ -1,9 +1,4 @@
-import {
-  EXTERNAL_ROUTES,
-  NetworkId,
-  evmChains,
-  networks,
-} from '@auto-drive/ui';
+import { NetworkId, evmChains } from '@auto-drive/ui';
 import { mainnet, sepolia } from 'viem/chains';
 import securityHeaders from '../../securityHeaders';
 
@@ -36,6 +31,21 @@ const previewDirectives = [
   'connect-src',
 ];
 
+// The endpoints are read from the environment when the module loads, so load a
+// fresh copy with nothing set.
+const defaults = () => {
+  const env = jest.replaceProperty(process, 'env', {});
+  let ui = {} as typeof import('@auto-drive/ui');
+  jest.isolateModules(() => {
+    ui = jest.requireActual('@auto-drive/ui');
+  });
+  env.restore();
+  return {
+    api: ui.networks[NetworkId.MAINNET]!,
+    gateway: origin(ui.EXTERNAL_ROUTES.gatewayObjectDownload('cid')),
+  };
+};
+
 describe('securityHeaders', () => {
   it('enforces only the directives that cannot change rendering', () => {
     expect(policies({}).enforced).toEqual({
@@ -52,7 +62,7 @@ describe('securityHeaders', () => {
 
   it('reports on the hosts the bundle uses by default', () => {
     const { reportOnly } = policies({});
-    const api = networks[NetworkId.MAINNET]!;
+    const { api, gateway } = defaults();
 
     for (const url of [
       api.http,
@@ -64,7 +74,6 @@ describe('securityHeaders', () => {
       expect(reportOnly['connect-src']).toContain(origin(url));
     }
 
-    const gateway = origin(EXTERNAL_ROUTES.gatewayObjectDownload('cid'));
     for (const directive of previewDirectives) {
       expect(reportOnly[directive]).toEqual(
         expect.arrayContaining(['blob:', gateway]),
@@ -92,7 +101,7 @@ describe('securityHeaders', () => {
         'https://sepolia.example.test',
       ]),
     );
-    const api = networks[NetworkId.MAINNET]!;
+    const { api } = defaults();
     for (const url of [api.http, api.download]) {
       expect(reportOnly['connect-src']).not.toContain(origin(url));
     }
@@ -109,8 +118,35 @@ describe('securityHeaders', () => {
       expect(reportOnly[directive]).toContain('https://gateway.example.test');
     }
     expect(raw).not.toContain('/base/path');
-    expect(raw).not.toContain(
-      origin(EXTERNAL_ROUTES.gatewayObjectDownload('cid')),
+    expect(raw).not.toContain(defaults().gateway);
+  });
+
+  it('refuses a relative gateway, which share links cannot use', () => {
+    expect(() => policies({ NEXT_PUBLIC_GATEWAY_URL: '/gateway' })).toThrow(
+      'Invalid URL',
+    );
+  });
+
+  it('leaves a relative endpoint to self', () => {
+    const relative = policies({
+      NEXT_PUBLIC_MAINNET_HTTP_URL: '/api',
+      NEXT_PUBLIC_MAINNET_DOWNLOAD_URL: '/download',
+      NEXT_PUBLIC_MAINNET_GQL_URL: '/v1/graphql',
+      NEXT_PUBLIC_ETH_RPC_URL: '/rpc',
+    }).reportOnly['connect-src'];
+    const { api } = defaults();
+    const replaced = [
+      api.http,
+      api.download,
+      api.gql,
+      mainnet.rpcUrls.default.http[0],
+    ].map(origin);
+
+    expect(relative).toContain(keyword('self'));
+    expect(relative).toEqual(
+      policies({}).reportOnly['connect-src'].filter(
+        (source) => !replaced.includes(source),
+      ),
     );
   });
 
