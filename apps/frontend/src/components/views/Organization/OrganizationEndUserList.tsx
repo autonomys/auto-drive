@@ -143,9 +143,10 @@ export const OrganizationEndUserList = ({
           {data.totalCount > PAGE_SIZE && (
             <div className='mt-4 flex items-center justify-between'>
               <p className='text-sm text-gray-500'>
-                {(offset + 1).toLocaleString()} to{' '}
-                {Math.min(offset + PAGE_SIZE, data.totalCount).toLocaleString()}{' '}
-                of {data.totalCount.toLocaleString()}
+                {/* The rows are still the previous page's until it loads. */}
+                {isPlaceholderData
+                  ? 'Loading…'
+                  : `${(offset + 1).toLocaleString()} to ${Math.min(offset + PAGE_SIZE, data.totalCount).toLocaleString()} of ${data.totalCount.toLocaleString()}`}
               </p>
               <div className='flex gap-2'>
                 <Button

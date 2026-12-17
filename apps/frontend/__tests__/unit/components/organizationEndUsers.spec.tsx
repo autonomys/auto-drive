@@ -7,20 +7,20 @@ import {
   waitFor,
   within,
 } from '@testing-library/react';
-import {
-  dehydrate,
-  QueryClient,
-  QueryClientProvider,
-} from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { persistQueryClientSave } from '@tanstack/react-query-persist-client';
 import type { ButtonHTMLAttributes } from 'react';
 import {
   OrganizationRole,
   type OrganizationOverview,
   type PartnerEndUser,
+  type UsageReport,
 } from '@auto-drive/models';
 import toast from 'react-hot-toast';
 import { OrganizationEndUsers } from '../../../src/components/views/Organization/OrganizationEndUsers';
-import { shouldPersistQuery } from '../../../src/utils/queryPersistence';
+import { UsageReportView } from '../../../src/components/views/UsageReport';
+import { queryPersistOptions } from '../../../src/utils/queryPersistence';
+import { QUERY_CACHE_STORAGE_KEY } from '../../../src/utils/sessionScope';
 
 const setMaxEndUserQuota =
   jest.fn<(organizationId: string, bytes: number) => Promise<unknown>>();
@@ -36,11 +36,13 @@ const getOrganizationEndUsers =
       offset: number,
     ) => Promise<{ endUsers: PartnerEndUser[]; totalCount: number }>
   >();
+const getUsageReport = jest.fn<() => Promise<UsageReport>>();
 const api = {
   setMaxEndUserQuota,
   setDefaultEndUserQuota,
   setDailyUploadLimit,
   getOrganizationEndUsers,
+  getUsageReport,
 };
 
 jest.mock('../../../src/contexts/network', () => ({
@@ -524,20 +526,83 @@ describe('organization end users', () => {
       expect(await screen.findByText('customer-30')).toBeTruthy();
     });
 
-    it("stays out of the browser's storage, unlike other queries", async () => {
+    it("doesn't give the old rows the new page's range while it loads", async () => {
+      const first = Array.from({ length: 25 }, (_, i) => endUser(i + 1));
+      let loaded = (_: { endUsers: PartnerEndUser[]; totalCount: number }) => {};
+      getOrganizationEndUsers
+        .mockResolvedValueOnce({ endUsers: first, totalCount: 26 })
+        .mockReturnValueOnce(new Promise((resolve) => (loaded = resolve)));
+      renderEndUsers(overview());
+
+      expect(await screen.findByText('1 to 25 of 26')).toBeTruthy();
+      fireEvent.click(screen.getByText('Next'));
+      expect(await screen.findByText('Loading…')).toBeTruthy();
+      expect(screen.getByText('customer-1')).toBeTruthy();
+      expect(screen.queryByText(/of 26$/)).toBeNull();
+
+      loaded({ endUsers: [endUser(26)], totalCount: 26 });
+      expect(await screen.findByText('26 to 26 of 26')).toBeTruthy();
+      expect(screen.queryByText('Loading…')).toBeNull();
+    });
+
+    it("stays out of the browser's storage, as does the usage report", async () => {
       getOrganizationEndUsers.mockResolvedValue({
         endUsers: [endUser(1)],
         totalCount: 1,
       });
+      getUsageReport.mockResolvedValue({
+        accountId: 'account',
+        from: '2026-12-01T00:00:00.000Z',
+        to: '2026-12-17T00:00:00.000Z',
+        attributionStart: null,
+        uploads: {
+          count: 1,
+          bytes: '1',
+          freeTierBytes: '0',
+          purchasedBytes: '1',
+          freeCreditBytes: '0',
+          unattributedBytes: '0',
+          ai3Value: '0',
+        },
+        downloads: { count: 0, bytes: '0' },
+        apiKeys: [],
+        customerReferences: [
+          {
+            customerReference: 'customer-2',
+            uploadCount: 1,
+            uploadBytes: '1',
+            purchasedBytes: '1',
+            freeCreditBytes: '0',
+            ai3Value: '0',
+            downloadCount: 0,
+            downloadBytes: '0',
+          },
+        ],
+        purchases: [],
+        freeCredits: [],
+        freeCreditChanges: [],
+        balance: null,
+        freeCreditBalance: null,
+      });
       const client = newClient();
       client.setQueryData(['other'], 'saved');
       renderEndUsers(overview(), client);
+      render(
+        <QueryClientProvider client={client}>
+          <UsageReportView accountId='account' />
+        </QueryClientProvider>,
+      );
       await screen.findByText('customer-1');
+      await screen.findByText('customer-2');
 
-      const saved = dehydrate(client, {
-        shouldDehydrateQuery: shouldPersistQuery,
+      // As the app saves it (contexts/web3.tsx).
+      await persistQueryClientSave({
+        queryClient: client,
+        ...queryPersistOptions(),
       });
-      expect(saved.queries.map((q) => q.queryKey)).toEqual([['other']]);
+      const saved = localStorage.getItem(QUERY_CACHE_STORAGE_KEY);
+      expect(saved).toContain('"other"');
+      expect(saved).not.toContain('customer-');
     });
 
     it('is not loaded for members, whom the backend refuses', () => {
