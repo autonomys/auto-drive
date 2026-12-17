@@ -1,8 +1,53 @@
 // @ts-check
 /* eslint-env node */
 
+// Hosts here mirror what the client bundle talks to: the API defaults in
+// packages/ui/src/constants/networks.ts, the Auto EVM RPCs in evm.ts, the
+// gateway in routes.ts, and viem's default Ethereum RPCs. Env values are read
+// exactly as the bundle reads them.
+const GATEWAY = 'https://gateway.autonomys.xyz';
+const AUTO_EVM_MAINNET = 'https://auto-evm.mainnet.autonomys.xyz';
+const AUTO_EVM_CHRONOS = 'https://auto-evm.chronos.autonomys.xyz';
+const ETH_MAINNET_RPC = 'https://eth.merkle.io';
+const ETH_SEPOLIA_RPC = 'https://sepolia.drpc.org';
+
+// Previews load plain files from the gateway and decoded ones from blob: URLs.
+// Chrome checks a PDF <embed> against frame-src as well as object-src, and
+// WebKit's PDF viewer fetches the embedded data under connect-src.
+const PREVIEWS = ['blob:', GATEWAY];
+
+/** @param {string} url */
+const origin = (url) => new URL(url).origin;
+
 /** @param {string} name */
 const keyword = (name) => `'${name}'`;
+
+/** @param {NodeJS.ProcessEnv} env */
+const appOrigins = (env) => {
+  const origins = [
+    env.NEXT_PUBLIC_MAINNET_HTTP_URL ||
+      'https://mainnet.auto-drive.autonomys.xyz/api',
+    env.NEXT_PUBLIC_MAINNET_DOWNLOAD_URL ||
+      'https://public.auto-drive.autonomys.xyz/api',
+    env.NEXT_PUBLIC_MAINNET_GQL_URL ||
+      'https://mainnet.auto-drive.autonomys.xyz/hasura/v1/graphql',
+    env.NEXT_PUBLIC_AUTH_API_URL || 'http://localhost:3030',
+    AUTO_EVM_MAINNET,
+    env.NEXT_PUBLIC_ETH_RPC_URL || ETH_MAINNET_RPC,
+  ];
+  if (env.NEXT_PUBLIC_USDC_TESTNET_CHAINS === 'true') {
+    origins.push(env.NEXT_PUBLIC_ETH_SEPOLIA_RPC_URL || ETH_SEPOLIA_RPC);
+  }
+  if (env.NEXT_PUBLIC_ENV === 'local') {
+    origins.push(
+      env.NEXT_PUBLIC_LOCAL_RPC_URL || 'http://localhost:3000',
+      env.NEXT_PUBLIC_LOCAL_DOWNLOAD_URL || 'http://localhost:3030',
+      env.NEXT_PUBLIC_LOCAL_GQL_URL || 'http://localhost:6565/v1/graphql',
+      AUTO_EVM_CHRONOS,
+    );
+  }
+  return [...new Set(origins.map(origin))];
+};
 
 /** @param {Record<string, string[]>} directives */
 const serialize = (directives) =>
@@ -12,11 +57,14 @@ const serialize = (directives) =>
 
 /**
  * Defence in depth for the app's own pages. The enforced policy holds only
- * directives that cannot affect rendering.
+ * directives that cannot affect rendering. The report-only policy describes
+ * everything the app is expected to load, so that violations show what a
+ * stricter enforced policy would break before it is turned on.
  *
+ * @param {NodeJS.ProcessEnv} [env]
  * @returns {{ key: string, value: string }[]}
  */
-const securityHeaders = () => {
+const securityHeaders = (env = process.env) => {
   const enforced = {
     'frame-ancestors': [keyword('none')],
     'base-uri': [keyword('none')],
@@ -30,7 +78,61 @@ const securityHeaders = () => {
     ],
   };
 
-  return [{ key: 'Content-Security-Policy', value: serialize(enforced) }];
+  const reportOnly = {
+    'default-src': [keyword('self')],
+    // Next.js and the theme script are inline, CID hashing compiles
+    // WebAssembly, and `next dev` also needs eval.
+    'script-src': [
+      keyword('self'),
+      keyword('unsafe-inline'),
+      keyword('wasm-unsafe-eval'),
+      ...(env.NODE_ENV === 'development' ? [keyword('unsafe-eval')] : []),
+    ],
+    'style-src': [keyword('self'), keyword('unsafe-inline')],
+    'img-src': [
+      keyword('self'),
+      'data:',
+      ...PREVIEWS,
+      // Profile pictures, and the provider logos on next-auth's sign-in page.
+      'https://*.googleusercontent.com',
+      'https://avatars.githubusercontent.com',
+      'https://cdn.discordapp.com',
+      'https://authjs.dev',
+    ],
+    'font-src': [keyword('self')],
+    'connect-src': [
+      keyword('self'),
+      ...appOrigins(env),
+      ...PREVIEWS,
+      // Wallet connection (RainbowKit, WalletConnect, Coinbase, MetaMask).
+      'https://*.walletconnect.org',
+      'wss://relay.walletconnect.org',
+      'https://*.walletconnect.com',
+      'https://api.web3modal.org',
+      'https://*.coinbase.com',
+      'https://metamask-sdk.api.cx.metamask.io',
+      'wss://metamask-sdk.api.cx.metamask.io',
+    ],
+    'media-src': PREVIEWS,
+    'object-src': PREVIEWS,
+    'frame-src': [
+      ...PREVIEWS,
+      // StreamSaver's download helper page.
+      'https://jimmywarting.github.io',
+      'https://verify.walletconnect.org',
+      'https://verify.walletconnect.com',
+    ],
+    'worker-src': [keyword('self')],
+    'manifest-src': [keyword('self')],
+  };
+
+  return [
+    { key: 'Content-Security-Policy', value: serialize(enforced) },
+    {
+      key: 'Content-Security-Policy-Report-Only',
+      value: serialize(reportOnly),
+    },
+  ];
 };
 
 module.exports = securityHeaders;
