@@ -345,6 +345,18 @@ const removeTag = async (cid: string, tag: string) => {
   })
 }
 
+const hasTag = async (cid: string, tag: string): Promise<boolean> => {
+  const db = await getDatabase()
+
+  const result = await db.query<{ tagged: boolean }>({
+    text: `SELECT EXISTS (
+        SELECT 1 FROM metadata WHERE head_cid = $1 AND tags @> ARRAY[$2]
+      ) AS tagged`,
+    values: [cid, tag],
+  })
+  return result.rows[0].tagged
+}
+
 const getMetadataByTagIncludeExclude = async (
   tagIncludes: string[],
   tagToExclude: string[],
@@ -386,5 +398,6 @@ export const metadataRepository = {
   getMetadataByIsArchived,
   addTag,
   removeTag,
+  hasTag,
   getMetadataByTagIncludeExclude,
 }

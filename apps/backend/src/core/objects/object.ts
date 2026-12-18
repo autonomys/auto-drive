@@ -852,12 +852,17 @@ const unbanObject = async (
   return ok()
 }
 
-const reportObject = async (cid: string) => {
+const reportObject = async (cid: string, reporter: User | null) => {
   logger.debug('Attempting to report object (cid=%s)', cid)
-  // Clear any earlier dismissal first: a file that was reported, dismissed by an
-  // admin, and then reported again must re-surface in the review queue. Without
-  // this the lingering `report-dismissed` tag would keep it hidden forever.
-  await ObjectUseCases.removeTag(cid, ObjectTag.ReportDismissed)
+  // A file that was reported, dismissed by an admin, and then reported again
+  // by a signed-in user must re-surface in the review queue, so that report
+  // clears the dismissal. A signed-out report leaves the dismissal in place.
+  if (reporter) {
+    await ObjectUseCases.removeTag(cid, ObjectTag.ReportDismissed)
+  } else if (await metadataRepository.hasTag(cid, ObjectTag.ReportDismissed)) {
+    logger.info('Signed-out report left a dismissed object as is (cid=%s)', cid)
+    return
+  }
   await ObjectUseCases.addTag(cid, ObjectTag.ToBeReviewed)
 
   logger.info('Object reported successfully (cid=%s)', cid)

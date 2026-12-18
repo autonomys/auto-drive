@@ -80,35 +80,54 @@ describe('Object moderation (report / dismiss / ban / unban)', () => {
   })
 
   describe('reportObject', () => {
-    it('tags the object as reported and surfaces it in the review queue', async () => {
+    it.each([
+      ['signed out', null],
+      ['signed in', regularUser],
+    ])(
+      'tags the object as reported and surfaces it in the review queue (%s)',
+      async (_, reporter) => {
+        const cid = await createObject()
+
+        await ObjectUseCases.reportObject(cid, reporter)
+
+        const metadata = await metadataRepository.getMetadata(cid)
+        expect(metadata?.tags).toContain(ObjectTag.ToBeReviewed)
+        expect(await listToBeReviewed(admin)).toContain(cid)
+      },
+    )
+
+    it('a signed-in report of a dismissed file clears the dismissal and resurfaces it', async () => {
       const cid = await createObject()
-
-      await ObjectUseCases.reportObject(cid)
-
-      const metadata = await metadataRepository.getMetadata(cid)
-      expect(metadata?.tags).toContain(ObjectTag.ToBeReviewed)
-      expect(await listToBeReviewed(admin)).toContain(cid)
-    })
-
-    it('re-reporting a dismissed file clears the dismissal and resurfaces it', async () => {
-      const cid = await createObject()
-      await ObjectUseCases.reportObject(cid)
+      await ObjectUseCases.reportObject(cid, null)
       const dismissed = await ObjectUseCases.dismissReport(admin, cid)
       expect(dismissed.isOk()).toBe(true)
       expect(await listToBeReviewed(admin)).not.toContain(cid)
 
-      await ObjectUseCases.reportObject(cid)
+      await ObjectUseCases.reportObject(cid, regularUser)
 
       const metadata = await metadataRepository.getMetadata(cid)
       expect(metadata?.tags).not.toContain(ObjectTag.ReportDismissed)
       expect(await listToBeReviewed(admin)).toContain(cid)
     })
 
+    it('a signed-out report of a dismissed file changes nothing', async () => {
+      const cid = await createObject()
+      await ObjectUseCases.reportObject(cid, null)
+      await ObjectUseCases.dismissReport(admin, cid)
+      const tagsBefore = await getTagsByRoot(cid)
+
+      await ObjectUseCases.reportObject(cid, null)
+
+      expect(await getTagsByRoot(cid)).toEqual(tagsBefore)
+      expect(tagsBefore[0].tags).toContain(ObjectTag.ReportDismissed)
+      expect(await listToBeReviewed(admin)).not.toContain(cid)
+    })
+
     it('reporting twice does not duplicate the reported tag', async () => {
       const cid = await createObject()
 
-      await ObjectUseCases.reportObject(cid)
-      await ObjectUseCases.reportObject(cid)
+      await ObjectUseCases.reportObject(cid, null)
+      await ObjectUseCases.reportObject(cid, null)
 
       const metadata = await metadataRepository.getMetadata(cid)
       expect(
@@ -116,8 +135,11 @@ describe('Object moderation (report / dismiss / ban / unban)', () => {
       ).toHaveLength(1)
     })
 
-    it('throws for an unknown cid', async () => {
-      await expect(ObjectUseCases.reportObject(v4())).rejects.toThrow(
+    it.each([
+      ['signed out', null],
+      ['signed in', regularUser],
+    ])('throws for an unknown cid (%s)', async (_, reporter) => {
+      await expect(ObjectUseCases.reportObject(v4(), reporter)).rejects.toThrow(
         'Object not found',
       )
     })
@@ -126,7 +148,7 @@ describe('Object moderation (report / dismiss / ban / unban)', () => {
   describe('dismissReport', () => {
     it('rejects non-admin users', async () => {
       const cid = await createObject()
-      await ObjectUseCases.reportObject(cid)
+      await ObjectUseCases.reportObject(cid, null)
 
       const result = await ObjectUseCases.dismissReport(regularUser, cid)
 
@@ -136,7 +158,7 @@ describe('Object moderation (report / dismiss / ban / unban)', () => {
 
     it('tags the object as dismissed and removes it from the review queue', async () => {
       const cid = await createObject()
-      await ObjectUseCases.reportObject(cid)
+      await ObjectUseCases.reportObject(cid, null)
 
       const result = await ObjectUseCases.dismissReport(admin, cid)
 
@@ -162,7 +184,7 @@ describe('Object moderation (report / dismiss / ban / unban)', () => {
 
     it('tags the object as banned, calls the gateway, and removes it from the review queue', async () => {
       const cid = await createObject()
-      await ObjectUseCases.reportObject(cid)
+      await ObjectUseCases.reportObject(cid, null)
 
       const result = await ObjectUseCases.banObject(admin, cid)
 
@@ -276,7 +298,7 @@ describe('Object moderation (report / dismiss / ban / unban)', () => {
       // rows). With tag inheritance on insert, every row carries 'banned',
       // so the report changes nothing about queue membership.
       const cid = await createObject()
-      await ObjectUseCases.reportObject(cid)
+      await ObjectUseCases.reportObject(cid, null)
       await ObjectUseCases.banObject(admin, cid)
 
       await metadataRepository.setMetadata(
@@ -284,7 +306,7 @@ describe('Object moderation (report / dismiss / ban / unban)', () => {
         cid,
         createFileMetadata('moderation-test-reupload'),
       )
-      await ObjectUseCases.reportObject(cid)
+      await ObjectUseCases.reportObject(cid, null)
 
       const rows = await getTagsByRoot(cid)
       expect(rows).toHaveLength(2)
@@ -303,7 +325,7 @@ describe('Object moderation (report / dismiss / ban / unban)', () => {
         createFileMetadata('moderation-test-second-root'),
       )
 
-      await ObjectUseCases.reportObject(cid)
+      await ObjectUseCases.reportObject(cid, null)
 
       const cids = await listToBeReviewed(admin)
       expect(cids.filter((c) => c === cid)).toHaveLength(1)
@@ -328,9 +350,9 @@ describe('Object moderation (report / dismiss / ban / unban)', () => {
       const dismissedCid = await createObject()
       const untouchedCid = await createObject()
 
-      await ObjectUseCases.reportObject(pendingCid)
-      await ObjectUseCases.reportObject(bannedCid)
-      await ObjectUseCases.reportObject(dismissedCid)
+      await ObjectUseCases.reportObject(pendingCid, null)
+      await ObjectUseCases.reportObject(bannedCid, null)
+      await ObjectUseCases.reportObject(dismissedCid, null)
       await ObjectUseCases.banObject(admin, bannedCid)
       await ObjectUseCases.dismissReport(admin, dismissedCid)
 
