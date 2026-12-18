@@ -4056,7 +4056,7 @@ export const GetMetadataByHeadCidDocument = gql`
     query GetMetadataByHeadCID($headCid: String!) {
   metadata(
     where: {head_cid: {_eq: $headCid}, is_removed: {_eq: false}}
-    order_by: {created_at: asc}
+    order_by: [{created_at: asc}, {root_cid: asc}]
     limit: 1
   ) {
     head_cid
@@ -4132,7 +4132,7 @@ export const GetMetadataByHeadCidWithOwnershipDocument = gql`
     query GetMetadataByHeadCIDWithOwnership($headCid: String!) {
   metadata(
     where: {head_cid: {_eq: $headCid}, is_removed: {_eq: false}}
-    order_by: {created_at: asc}
+    order_by: [{created_at: asc}, {root_cid: asc}]
     limit: 1
   ) {
     head_cid
