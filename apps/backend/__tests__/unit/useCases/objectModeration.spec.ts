@@ -14,6 +14,7 @@ import { ObjectUseCases } from '../../../src/core/index.js'
 import { metadataRepository } from '../../../src/infrastructure/repositories/objects/metadata.js'
 import { getDatabase } from '../../../src/infrastructure/drivers/pg.js'
 import { FileGateway } from '../../../src/infrastructure/services/dsn/fileGateway/index.js'
+import { slackNotifier } from '../../../src/infrastructure/services/slack/index.js'
 import { ForbiddenError } from '../../../src/errors/index.js'
 import { dbMigration } from '../../utils/dbMigrate.js'
 import { createMockUser, mockRabbitPublish } from '../../utils/mocks.js'
@@ -64,6 +65,7 @@ describe('Object moderation (report / dismiss / ban / unban)', () => {
 
   let banFileMock: jest.SpiedFunction<typeof FileGateway.banFile>
   let unbanFileMock: jest.SpiedFunction<typeof FileGateway.unbanFile>
+  let slackSendMock: jest.SpiedFunction<typeof slackNotifier.send>
 
   beforeAll(async () => {
     mockRabbitPublish()
@@ -77,6 +79,7 @@ describe('Object moderation (report / dismiss / ban / unban)', () => {
   beforeEach(() => {
     banFileMock = jest.spyOn(FileGateway, 'banFile').mockResolvedValue()
     unbanFileMock = jest.spyOn(FileGateway, 'unbanFile').mockResolvedValue()
+    slackSendMock = jest.spyOn(slackNotifier, 'send').mockResolvedValue(true)
   })
 
   describe('reportObject', () => {
@@ -142,6 +145,76 @@ describe('Object moderation (report / dismiss / ban / unban)', () => {
       await expect(ObjectUseCases.reportObject(v4(), reporter)).rejects.toThrow(
         'Object not found',
       )
+    })
+  })
+
+  describe('report alerts', () => {
+    // Calls build up across tests, so each test reads only its own file's.
+    const alertsFor = (cid: string) =>
+      slackSendMock.mock.calls
+        .map(([message]) => message.title)
+        .filter((title) => title.includes(cid))
+
+    it.each([
+      ['signed out', null, 'a signed-out visitor'],
+      ['signed in', regularUser, 'a signed-in user'],
+    ])(
+      'posts once when a report puts a file in the queue (%s)',
+      async (_, reporter, by) => {
+        const cid = await createObject()
+
+        await ObjectUseCases.reportObject(cid, reporter)
+
+        expect(alertsFor(cid)).toEqual([
+          `:triangular_flag_on_post: File reported by ${by}: \`${cid}\``,
+        ])
+      },
+    )
+
+    it('does not post again for a file already in the queue', async () => {
+      const cid = await createObject()
+
+      await ObjectUseCases.reportObject(cid, null)
+      await ObjectUseCases.reportObject(cid, regularUser)
+
+      expect(alertsFor(cid)).toHaveLength(1)
+    })
+
+    it('does not post for a signed-out report of a dismissed file', async () => {
+      const cid = await createObject()
+      await ObjectUseCases.reportObject(cid, null)
+      await ObjectUseCases.dismissReport(admin, cid)
+
+      await ObjectUseCases.reportObject(cid, null)
+
+      expect(alertsFor(cid)).toHaveLength(1)
+    })
+
+    it('posts when a signed-in report puts a dismissed file back in the queue', async () => {
+      const cid = await createObject()
+      await ObjectUseCases.reportObject(cid, null)
+      await ObjectUseCases.dismissReport(admin, cid)
+
+      await ObjectUseCases.reportObject(cid, regularUser)
+
+      expect(alertsFor(cid)).toHaveLength(2)
+    })
+
+    it('does not post for a report of a banned file', async () => {
+      const cid = await createObject()
+      await metadataRepository.addTag(cid, ObjectTag.Banned)
+
+      await ObjectUseCases.reportObject(cid, regularUser)
+
+      expect(alertsFor(cid)).toEqual([])
+    })
+
+    it('does not post for an unknown cid', async () => {
+      const cid = v4()
+
+      await expect(ObjectUseCases.reportObject(cid, null)).rejects.toThrow()
+
+      expect(alertsFor(cid)).toEqual([])
     })
   })
 

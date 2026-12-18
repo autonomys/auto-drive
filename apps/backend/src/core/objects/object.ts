@@ -40,6 +40,7 @@ import {
   ObjectNotFoundError,
   PaymentRequiredError,
 } from '../../errors/index.js'
+import { slackNotifier } from '../../infrastructure/services/slack/index.js'
 
 const logger = createLogger('useCases:objects:object')
 
@@ -852,8 +853,22 @@ const unbanObject = async (
   return ok()
 }
 
+// The review queue lists reported files that are neither banned nor dismissed.
+const REVIEW_QUEUE_TAGS = {
+  include: [ObjectTag.ToBeReviewed],
+  exclude: [ObjectTag.Banned, ObjectTag.ReportDismissed],
+}
+
+const isAwaitingReview = (cid: string) =>
+  metadataRepository.hasTagIncludeExclude(
+    cid,
+    REVIEW_QUEUE_TAGS.include,
+    REVIEW_QUEUE_TAGS.exclude,
+  )
+
 const reportObject = async (cid: string, reporter: User | null) => {
   logger.debug('Attempting to report object (cid=%s)', cid)
+  const wasAwaitingReview = await isAwaitingReview(cid)
   // A file that was reported, dismissed by an admin, and then reported again
   // by a signed-in user must re-surface in the review queue, so that report
   // clears the dismissal. A signed-out report leaves the dismissal in place.
@@ -866,6 +881,16 @@ const reportObject = async (cid: string, reporter: User | null) => {
   await ObjectUseCases.addTag(cid, ObjectTag.ToBeReviewed)
 
   logger.info('Object reported successfully (cid=%s)', cid)
+
+  // Only the report that puts a file in the queue posts, so reporting the same
+  // file again and again cannot flood the channel. Not awaited, so the reporter
+  // never waits on Slack; `send` never throws.
+  if (!wasAwaitingReview && (await isAwaitingReview(cid))) {
+    const by = reporter ? 'a signed-in user' : 'a signed-out visitor'
+    void slackNotifier.send({
+      title: `:triangular_flag_on_post: File reported by ${by}: \`${cid}\``,
+    })
+  }
 }
 
 const dismissReport = async (
@@ -955,8 +980,8 @@ const getToBeReviewedList = async (
   }
 
   const metadata = await metadataRepository.getMetadataByTagIncludeExclude(
-    [ObjectTag.ToBeReviewed],
-    [ObjectTag.Banned, ObjectTag.ReportDismissed],
+    REVIEW_QUEUE_TAGS.include,
+    REVIEW_QUEUE_TAGS.exclude,
     limit,
     offset,
   )
