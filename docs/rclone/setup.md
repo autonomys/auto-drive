@@ -134,7 +134,7 @@ The `Autonomys` provider sets everything else Auto Drive needs:
 - It copies files server-side in one request at any size. Auto Drive does not implement UploadPartCopy.
 - `rclone purge` hides every file under a path, instead of trying to delete every version.
 
-**Use the `s3.` endpoint.** The older `https://public.auto-drive.autonomys.xyz/s3` endpoint still works for existing clients, but it runs through a CDN that can decompress objects stored with `Content-Encoding: gzip`. The `s3.auto-drive.autonomys.xyz` endpoint returns stored bytes exactly.
+**Use the `s3.` endpoint.** The older `https://public.auto-drive.autonomys.xyz/s3` endpoint is retired and answers every request with `410 EndpointMoved`. If an existing remote still uses it, run `rclone config update autodrive endpoint https://s3.auto-drive.autonomys.xyz`.
 
 ### Older rclone versions (`provider = Other`)
 

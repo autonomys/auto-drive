@@ -619,17 +619,16 @@ const parseCopySource = (
  * `Location` response field — per the S3 spec, the URL of the newly created
  * object as seen from the endpoint the client used.
  *
- * The backend mounts the S3 API at `/s3`, but the public-facing endpoint
- * differs per vhost (the dedicated `s3.` subdomain serves it at the root; the
- * legacy host serves it under `/s3`) and nginx rewrites both onto `/s3` before
- * the request reaches here. So the URL is reconstructed from the forwarding
+ * The backend mounts the S3 API at `/s3`, but the dedicated `s3.` subdomain
+ * serves it at the root, and nginx rewrites its requests onto `/s3` before
+ * they reach here. So the URL is reconstructed from the forwarding
  * headers nginx sets rather than from the request's own (rewritten) path:
  *   - X-Forwarded-Proto — scheme at the edge (nginx terminates TLS and proxies
  *     over http, so req.protocol alone would always read 'http').
  *   - Host — the public hostname (forwarded via `proxy_set_header Host`).
- *   - X-Forwarded-Prefix — the public path prefix the S3 API is exposed under:
- *     '/s3' on the legacy host, root on the subdomain. nginx drops
- *     empty-valued headers, so the subdomain sends '/', normalized here to ''.
+ *   - X-Forwarded-Prefix — the public path prefix the S3 API is exposed under,
+ *     the root on the subdomain. nginx drops empty-valued headers, so the
+ *     subdomain sends '/', normalized here to ''.
  * With no forwarding headers (requests straight to Express, e.g. tests), this
  * falls back to req.protocol, the Host header, and the '/s3' mount.
  */
