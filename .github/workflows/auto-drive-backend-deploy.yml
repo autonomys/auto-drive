@@ -7,7 +7,9 @@ on:
         description: "Target machines to deploy to"
         required: true
         type: choice
+        default: choose_a_target
         options:
+          - choose_a_target
           - auto_drive_mainnet_private
           - auto_drive_mainnet_public
       image_tag:
@@ -23,6 +25,7 @@ env:
 
 jobs:
   deploy:
+    if: contains(fromJSON('["auto_drive_mainnet_private", "auto_drive_mainnet_public"]'), inputs.target_machines)
     runs-on: ubuntu-latest
     environment: production
     permissions:
