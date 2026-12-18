@@ -11,6 +11,8 @@ import { OffchainMetadata } from '@autonomys/auto-dag-data'
 import { ObjectTag, UserRole, UserWithOrganization } from '@auto-drive/models'
 import { v4 } from 'uuid'
 import { ObjectUseCases } from '../../../src/core/index.js'
+import { reviewQueueAlerts } from '../../../src/core/objects/reviewQueueAlerts.js'
+import { config } from '../../../src/config.js'
 import { metadataRepository } from '../../../src/infrastructure/repositories/objects/metadata.js'
 import { getDatabase } from '../../../src/infrastructure/drivers/pg.js'
 import { FileGateway } from '../../../src/infrastructure/services/dsn/fileGateway/index.js'
@@ -67,12 +69,17 @@ describe('Object moderation (report / dismiss / ban / unban)', () => {
   let unbanFileMock: jest.SpiedFunction<typeof FileGateway.unbanFile>
   let slackSendMock: jest.SpiedFunction<typeof slackNotifier.send>
 
+  const originalWebhook = config.slack.webhookUrl
+
   beforeAll(async () => {
     mockRabbitPublish()
+    config.slack.webhookUrl = 'https://hooks.slack.example/T/B/XYZ'
     await dbMigration.up()
   })
 
   afterAll(async () => {
+    reviewQueueAlerts.reset()
+    config.slack.webhookUrl = originalWebhook
     await dbMigration.down()
   })
 
@@ -148,73 +155,125 @@ describe('Object moderation (report / dismiss / ban / unban)', () => {
     })
   })
 
-  describe('report alerts', () => {
-    // Calls build up across tests, so each test reads only its own file's.
-    const alertsFor = (cid: string) =>
-      slackSendMock.mock.calls
-        .map(([message]) => message.title)
-        .filter((title) => title.includes(cid))
+  describe('review queue alerts', () => {
+    beforeEach(() => {
+      reviewQueueAlerts.reset()
+      slackSendMock.mockClear()
+    })
+
+    // Alerts are batched, so a test sends its batch before reading it.
+    const sentAlerts = async () => {
+      await reviewQueueAlerts.flush()
+      return slackSendMock.mock.calls.map(([message]) => message)
+    }
+
+    const reportAndDismiss = async (cid: string) => {
+      await ObjectUseCases.reportObject(cid, null)
+      await ObjectUseCases.dismissReport(admin, cid)
+      await sentAlerts()
+      slackSendMock.mockClear()
+    }
 
     it.each([
       ['signed out', null, 'a signed-out visitor'],
       ['signed in', regularUser, 'a signed-in user'],
     ])(
-      'posts once when a report puts a file in the queue (%s)',
+      'announces a file that a report puts in the queue (%s)',
       async (_, reporter, by) => {
         const cid = await createObject()
 
         await ObjectUseCases.reportObject(cid, reporter)
 
-        expect(alertsFor(cid)).toEqual([
-          `:triangular_flag_on_post: File reported by ${by}: \`${cid}\``,
+        expect(await sentAlerts()).toEqual([
+          {
+            title: `:triangular_flag_on_post: File reported for review by ${by}: \`${cid}\``,
+          },
         ])
       },
     )
 
-    it('does not post again for a file already in the queue', async () => {
+    it('announces a file already in the queue only once', async () => {
       const cid = await createObject()
 
       await ObjectUseCases.reportObject(cid, null)
       await ObjectUseCases.reportObject(cid, regularUser)
 
-      expect(alertsFor(cid)).toHaveLength(1)
+      expect(await sentAlerts()).toHaveLength(1)
     })
 
-    it('does not post for a signed-out report of a dismissed file', async () => {
+    it('announces nothing for a signed-out report of a dismissed file', async () => {
       const cid = await createObject()
-      await ObjectUseCases.reportObject(cid, null)
-      await ObjectUseCases.dismissReport(admin, cid)
+      await reportAndDismiss(cid)
 
       await ObjectUseCases.reportObject(cid, null)
 
-      expect(alertsFor(cid)).toHaveLength(1)
+      expect(await sentAlerts()).toEqual([])
     })
 
-    it('posts when a signed-in report puts a dismissed file back in the queue', async () => {
+    it('announces a dismissed file that a signed-in report puts back in the queue', async () => {
       const cid = await createObject()
-      await ObjectUseCases.reportObject(cid, null)
-      await ObjectUseCases.dismissReport(admin, cid)
+      await reportAndDismiss(cid)
 
       await ObjectUseCases.reportObject(cid, regularUser)
 
-      expect(alertsFor(cid)).toHaveLength(2)
+      expect(await sentAlerts()).toHaveLength(1)
     })
 
-    it('does not post for a report of a banned file', async () => {
+    it('announces nothing for a report of a banned file', async () => {
       const cid = await createObject()
       await metadataRepository.addTag(cid, ObjectTag.Banned)
 
       await ObjectUseCases.reportObject(cid, regularUser)
 
-      expect(alertsFor(cid)).toEqual([])
+      expect(await sentAlerts()).toEqual([])
     })
 
-    it('does not post for an unknown cid', async () => {
-      const cid = v4()
+    it('announces nothing for an unknown cid', async () => {
+      await expect(ObjectUseCases.reportObject(v4(), null)).rejects.toThrow()
 
-      await expect(ObjectUseCases.reportObject(cid, null)).rejects.toThrow()
+      expect(await sentAlerts()).toEqual([])
+    })
 
-      expect(alertsFor(cid)).toEqual([])
+    it('sends the files reported within one window as one message', async () => {
+      const first = await createObject()
+      const second = await createObject()
+
+      await ObjectUseCases.reportObject(first, null)
+      await ObjectUseCases.reportObject(second, regularUser)
+
+      expect(await sentAlerts()).toEqual([
+        {
+          title: ':triangular_flag_on_post: 2 files reported for review',
+          details: `${first} (reporter signed out)\n${second} (reporter signed in)`,
+        },
+      ])
+    })
+
+    it('lists ten files and counts the rest, including those over the cap', async () => {
+      for (let i = 0; i < 1_005; i++) {
+        reviewQueueAlerts.add({ cid: `cid-${i}`, reporterSignedIn: false })
+      }
+
+      const [message] = await sentAlerts()
+
+      expect(message.title).toBe(
+        ':triangular_flag_on_post: 1005 files reported for review',
+      )
+      expect(message.details?.split('\n')).toHaveLength(11)
+      expect(message.details).toContain('… and 995 more')
+    })
+
+    it('announces nothing when Slack is not configured', async () => {
+      config.slack.webhookUrl = undefined
+      try {
+        const cid = await createObject()
+
+        await ObjectUseCases.reportObject(cid, null)
+
+        expect(await sentAlerts()).toEqual([])
+      } finally {
+        config.slack.webhookUrl = 'https://hooks.slack.example/T/B/XYZ'
+      }
     })
   })
 

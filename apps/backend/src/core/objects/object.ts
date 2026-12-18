@@ -40,7 +40,7 @@ import {
   ObjectNotFoundError,
   PaymentRequiredError,
 } from '../../errors/index.js'
-import { slackNotifier } from '../../infrastructure/services/slack/index.js'
+import { reviewQueueAlerts } from './reviewQueueAlerts.js'
 
 const logger = createLogger('useCases:objects:object')
 
@@ -882,14 +882,10 @@ const reportObject = async (cid: string, reporter: User | null) => {
 
   logger.info('Object reported successfully (cid=%s)', cid)
 
-  // Only the report that puts a file in the queue posts, so reporting the same
-  // file again and again cannot flood the channel. Not awaited, so the reporter
-  // never waits on Slack; `send` never throws.
+  // Only the report that puts a file in the queue is announced, so reporting
+  // the same file again and again adds nothing to the next alert.
   if (!wasAwaitingReview && (await isAwaitingReview(cid))) {
-    const by = reporter ? 'a signed-in user' : 'a signed-out visitor'
-    void slackNotifier.send({
-      title: `:triangular_flag_on_post: File reported by ${by}: \`${cid}\``,
-    })
+    reviewQueueAlerts.add({ cid, reporterSignedIn: reporter !== null })
   }
 }
 
