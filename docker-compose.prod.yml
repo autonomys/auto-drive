@@ -136,11 +136,6 @@ services:
       - .env
     environment:
       - PORT=3000
-    healthcheck:
-      test: ['CMD', 'curl', '-f', 'http://localhost:3000/health']
-      interval: 15s
-      timeout: 10s
-      retries: 3
     profiles:
       - frontend
       - frontend-worker
@@ -164,11 +159,6 @@ services:
       - .env
     environment:
       - PORT=3000
-    healthcheck:
-      test: ['CMD', 'curl', '-f', 'http://localhost:3000/health']
-      interval: 15s
-      timeout: 10s
-      retries: 3
     profiles:
       - frontend
       - frontend-api
