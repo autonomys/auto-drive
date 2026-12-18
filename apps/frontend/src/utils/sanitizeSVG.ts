@@ -39,7 +39,7 @@ export const sanitizeSVG = (svg: string): string => {
       SANITIZE_DOM: false,
       RETURN_DOM_FRAGMENT: true,
     });
-    const root = sanitized.querySelector('svg');
+    const root = sanitized?.querySelector('svg');
     return root ? new XMLSerializer().serializeToString(root) : '';
   } finally {
     DOMPurify.removeHook('afterSanitizeAttributes');
