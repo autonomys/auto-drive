@@ -653,15 +653,16 @@ const MAX_PART_NUMBER = 10_000
 /** Thrown when a CompleteMultipartUpload body is not valid per the S3 spec. */
 export class MalformedMultipartError extends Error {}
 
-// processEntities (on by default) decodes the &#34; that aws-sdk-go-v2 (rclone)
-// uses for the ETag quotes — the crux of the fix; boto3 emits literal quotes
-// and both land on `"<hex>"`. removeNSPrefix handles <s3:Part>; parseTagValue
-// off keeps ETags as strings.
+// htmlEntities makes the parser decode numeric references, such as the &#34;
+// that aws-sdk-go-v2 (rclone) uses for the ETag quotes; boto3 emits literal
+// quotes and both land on `"<hex>"`. removeNSPrefix handles <s3:Part>;
+// parseTagValue off keeps ETags as strings.
 const multipartXmlParser = new XMLParser({
   ignoreAttributes: true,
   removeNSPrefix: true,
   parseTagValue: false,
   trimValues: true,
+  htmlEntities: true,
 })
 
 // Extract the part list from a CompleteMultipartUpload body. A real parser
