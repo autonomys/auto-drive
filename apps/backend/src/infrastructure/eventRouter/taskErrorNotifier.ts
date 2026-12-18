@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { config } from '../../config.js'
 import { createLogger } from '../drivers/logger.js'
 import { slackNotifier } from '../services/slack/index.js'
+import { createSlackBatcher } from '../services/slack/batcher.js'
 
 const logger = createLogger('eventRouter:taskErrorNotifier')
 
@@ -26,35 +27,6 @@ interface PendingFailure {
   queue: string
   task: FailedTask
 }
-
-let pending: PendingFailure[] = []
-let flushTimer: NodeJS.Timeout | null = null
-
-/**
- * Failures dropped for want of room since the last batch was taken.
- *
- * Kept so a cap that silently ate a flood cannot be mistaken for a small one —
- * the count rides along in the alert.
- */
-let droppedSinceLastBatch = 0
-
-/**
- * The send currently in progress.
- *
- * Tracked so a shutdown can *await* a send rather than abort it: a batch is
- * removed from `pending` before the webhook call starts, so a `process.exit`
- * landing mid-send would take the batch with it while `pending` looked empty.
- */
-let inFlightFlush: Promise<void> | null = null
-
-/**
- * Passes the shutdown drain will make before giving up.
- *
- * More than one is needed because the error-queue consumers stay active while a
- * send is awaited, so failures acked during that wait land in a fresh batch.
- * Bounded so a steady stream of failures cannot hold shutdown open forever.
- */
-const MAX_DRAIN_PASSES = 5
 
 /**
  * Caps on the size of an alert body.
@@ -172,56 +144,13 @@ const formatBatch = (failures: PendingFailure[], dropped: number) => {
   }
 }
 
-const deliverBatch = async () => {
-  flushTimer = null
-  const batch = pending
-  pending = []
-  const dropped = droppedSinceLastBatch
-  droppedSinceLastBatch = 0
-  if (batch.length === 0) {
-    return
-  }
-
-  const { title, details } = formatBatch(batch, dropped)
-  const delivered = await slackNotifier.send({ title, details })
-  if (!delivered) {
-    // Logged rather than requeued. The queue driver requeues immediately with no
-    // backoff, so a failing alert would spin in a hot loop and, worse, block the
-    // drain of the very backlog we are trying to report.
-    logger.error(
-      'Failed to deliver Slack alert for %d permanently failed task(s): %s',
-      batch.length,
-      details,
-    )
-  }
-}
-
-/**
- * Sends the current batch, serialised against any send already in progress.
- *
- * Serialisation matters because two callers can arrive at once — a window expiry
- * and a shutdown — and each takes the whole of `pending`. Running them
- * concurrently would split one batch across two messages, or lose one entirely
- * if the process exits while the second is still queued behind the first.
- */
-const flush = (): Promise<void> => {
-  const previous = inFlightFlush ?? Promise.resolve()
-  const run = previous
-    .catch(() => undefined)
-    .then(deliverBatch)
-    .catch((error) => {
-      logger.error(error as Error, 'Failed to flush task error alerts')
-    })
-
-  inFlightFlush = run
-  void run.finally(() => {
-    if (inFlightFlush === run) {
-      inFlightFlush = null
-    }
-  })
-
-  return run
-}
+const batcher = createSlackBatcher<PendingFailure>({
+  label: 'permanently failed task(s)',
+  logger,
+  windowMs: () => config.slack.alertWindowMs,
+  maxPending: MAX_PENDING_FAILURES,
+  format: formatBatch,
+})
 
 /**
  * Records a permanently failed task for the next batched alert.
@@ -257,87 +186,18 @@ export const handleFailedTask = async (
     return
   }
 
-  if (pending.length >= MAX_PENDING_FAILURES) {
-    droppedSinceLastBatch++
-    // Once per batch, not once per drop: the situation that fills this buffer is
-    // a flood, and a log line per dropped message would be one more of them. The
-    // failures themselves are each logged above regardless.
-    if (droppedSinceLastBatch === 1) {
-      logger.warn(
-        'Holding %d pending task error alerts; further failures will be counted rather than listed until the next batch is sent',
-        pending.length,
-      )
-    }
-    // A non-empty `pending` means the window timer is already armed, so the
-    // counted drops still reach the next alert.
-    return
-  }
-
-  pending.push({ queue, task: parsed.data })
-
-  if (!flushTimer) {
-    flushTimer = setTimeout(() => {
-      void flush()
-    }, config.slack.alertWindowMs)
-    // Do not hold the event loop open on account of a pending alert.
-    flushTimer.unref?.()
-  }
+  batcher.add({ queue, task: parsed.data })
 }
 
 /**
  * Sends everything batched, for shutdown and tests.
  *
- * Drains in passes rather than flushing once. Two things make a single flush
- * insufficient:
- *
- * - A send already in progress has taken its batch out of `pending`, so a single
- *   `flush()` would see nothing to do and return immediately, letting the caller
- *   proceed to `process.exit` and kill that send.
- * - The error-queue consumers keep acking failures while a send is awaited, and
- *   those land in a fresh batch behind it.
- *
- * Callers should stop the consumers first (`EventRouter.stopTaskErrors`) so the
- * second case is bounded; the passes are belt-and-braces for messages whose
- * handler was already running when the consumer was cancelled.
+ * Callers should stop the consumers first (`EventRouter.stopTaskErrors`) so
+ * failures stop arriving while the final send is awaited; the batcher's drain
+ * passes are belt-and-braces for messages whose handler was already running
+ * when the consumer was cancelled.
  */
-export const flushTaskErrorAlerts = async () => {
-  for (let pass = 0; pass < MAX_DRAIN_PASSES; pass++) {
-    if (flushTimer) {
-      clearTimeout(flushTimer)
-      flushTimer = null
-    }
-
-    // Never let the caller exit out from under a send that already cleared its
-    // batch — that is the one way a batch disappears without being delivered.
-    if (inFlightFlush) {
-      await inFlightFlush
-    }
-
-    if (pending.length === 0) {
-      return
-    }
-
-    await flush()
-  }
-
-  if (pending.length > 0) {
-    // Not silent: each of these was already logged individually as it arrived,
-    // so the failures survive in the logs even though the alert did not.
-    logger.error(
-      'Gave up flushing %d task error alert(s) after %d passes; they remain in the logs only',
-      pending.length,
-      MAX_DRAIN_PASSES,
-    )
-  }
-}
+export const flushTaskErrorAlerts = batcher.drain
 
 /** Drops batched state without sending. Tests only. */
-export const resetTaskErrorAlerts = () => {
-  if (flushTimer) {
-    clearTimeout(flushTimer)
-  }
-  flushTimer = null
-  pending = []
-  droppedSinceLastBatch = 0
-  inFlightFlush = null
-}
+export const resetTaskErrorAlerts = batcher.reset

@@ -40,6 +40,7 @@ import {
   ObjectNotFoundError,
   PaymentRequiredError,
 } from '../../errors/index.js'
+import { reviewQueueAlerts } from './reviewQueueAlerts.js'
 
 const logger = createLogger('useCases:objects:object')
 
@@ -852,15 +853,40 @@ const unbanObject = async (
   return ok()
 }
 
-const reportObject = async (cid: string) => {
+// The review queue lists reported files that are neither banned nor dismissed.
+const REVIEW_QUEUE_TAGS = {
+  include: [ObjectTag.ToBeReviewed],
+  exclude: [ObjectTag.Banned, ObjectTag.ReportDismissed],
+}
+
+const isAwaitingReview = (cid: string) =>
+  metadataRepository.hasTagIncludeExclude(
+    cid,
+    REVIEW_QUEUE_TAGS.include,
+    REVIEW_QUEUE_TAGS.exclude,
+  )
+
+const reportObject = async (cid: string, reporter: User | null) => {
   logger.debug('Attempting to report object (cid=%s)', cid)
-  // Clear any earlier dismissal first: a file that was reported, dismissed by an
-  // admin, and then reported again must re-surface in the review queue. Without
-  // this the lingering `report-dismissed` tag would keep it hidden forever.
-  await ObjectUseCases.removeTag(cid, ObjectTag.ReportDismissed)
+  const wasAwaitingReview = await isAwaitingReview(cid)
+  // A file that was reported, dismissed by an admin, and then reported again
+  // by a signed-in user must re-surface in the review queue, so that report
+  // clears the dismissal. A signed-out report leaves the dismissal in place.
+  if (reporter) {
+    await ObjectUseCases.removeTag(cid, ObjectTag.ReportDismissed)
+  } else if (await metadataRepository.hasTag(cid, ObjectTag.ReportDismissed)) {
+    logger.info('Signed-out report left a dismissed object as is (cid=%s)', cid)
+    return
+  }
   await ObjectUseCases.addTag(cid, ObjectTag.ToBeReviewed)
 
   logger.info('Object reported successfully (cid=%s)', cid)
+
+  // Only the report that puts a file in the queue is announced, so reporting
+  // the same file again and again adds nothing to the next alert.
+  if (!wasAwaitingReview && (await isAwaitingReview(cid))) {
+    reviewQueueAlerts.add({ cid, reporterSignedIn: reporter !== null })
+  }
 }
 
 const dismissReport = async (
@@ -950,8 +976,8 @@ const getToBeReviewedList = async (
   }
 
   const metadata = await metadataRepository.getMetadataByTagIncludeExclude(
-    [ObjectTag.ToBeReviewed],
-    [ObjectTag.Banned, ObjectTag.ReportDismissed],
+    REVIEW_QUEUE_TAGS.include,
+    REVIEW_QUEUE_TAGS.exclude,
     limit,
     offset,
   )
