@@ -6,6 +6,12 @@ MAX_FAILURES=10
 # Docker empties /dev/shm whenever the container starts.
 FAILURES_FILE=/dev/shm/healthcheck-failures
 
+# Bounded: a log driver that stops reading blocks writes to the container's
+# output, and this must still alert and restart.
+log() {
+  timeout 1 tee /proc/1/fd/1 <<<"$1" >/dev/null
+}
+
 if curl -fsS --max-time 10 http://localhost:3000/health; then
   echo 0 >"$FAILURES_FILE"
   exit 0
@@ -21,12 +27,12 @@ echo "$failures" >"$FAILURES_FILE"
 
 service=$(tr '\0' '\n' </proc/1/cmdline | tail -n 1)
 message="Restarting $service (container $HOSTNAME): $failures health checks in a row failed"
-echo "$message" >/proc/1/fd/1
+log "$message"
 
 if [ -n "$SLACK_WEBHOOK_URL" ]; then
   curl -fsS --max-time 5 -H 'Content-Type: application/json' \
     -d "{\"text\":\"$message\"}" "$SLACK_WEBHOOK_URL" >/dev/null ||
-    echo 'Could not post the restart to Slack' >/proc/1/fd/1
+    log 'Could not post the restart to Slack'
 fi
 
 # -1 is every process in the container except PID 1 (yarn), which exits once
