@@ -36,11 +36,12 @@ services:
 
     ports:
       - '${HASURA_GRAPHQL_PORT}:8080'
-    # Cancels any query that runs longer than 15 seconds. Only the URL Hasura
-    # serves queries from gets the timeout, not the metadata one, and
+    # Cancels any query that runs longer than 15 seconds. Set here rather than in
+    # an entrypoint, so the migrations the image applies first have no timeout.
+    # Only the URL Hasura serves queries from gets it, not the metadata one, and
     # DATABASE_URL may already have parameters. The size of the connection pool
     # is set in apps/hasura/metadata/databases/databases.yaml.
-    entrypoint:
+    command:
       - sh
       - -c
       - |
@@ -49,11 +50,7 @@ services:
           *) separator='?' ;;
         esac
         export HASURA_GRAPHQL_DATABASE_URL="$$HASURA_GRAPHQL_DATABASE_URL$${separator}options=-c%20statement_timeout%3D15000"
-        exec docker-entrypoint.sh "$$@"
-      - hasura
-    command:
-      - graphql-engine
-      - serve
+        exec graphql-engine serve
     profiles:
       - base
     logging:
