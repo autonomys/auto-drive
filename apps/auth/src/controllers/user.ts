@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express'
 import {
+  allowOAuthTokens,
   allowPartnerEndUsers,
   handleAdminAuth,
   handleAuth,
@@ -36,6 +37,10 @@ const userController = Router()
 userController.get('/@me', allowPartnerEndUsers())
 userController.post('/@me/accessToken', allowPartnerEndUsers())
 userController.all('/@me/deletion', allowPartnerEndUsers())
+
+// Google, Discord and GitHub tokens are only ever exchanged for a session, by
+// the web app's server.
+userController.post('/@me/accessToken', allowOAuthTokens())
 
 userController.post('/@me/onboard', async (req: Request, res: Response) => {
   const user = await handleAuthIgnoreOnboarding(req, res)

@@ -10,7 +10,7 @@ import { MOCK_UNONBOARDED_USER } from './utils/mocks.js'
 
 const mockRequest = () =>
   ({
-    headers: { authorization: 'Bearer token', 'x-auth-provider': 'google' },
+    headers: { authorization: 'Bearer token', 'x-auth-provider': 'custom-jwt' },
   }) as unknown as Request
 
 const mockResponse = () => {

@@ -42,6 +42,7 @@ describe('Session exchange', () => {
       headers: {
         authorization: `Bearer ${token}`,
         'x-auth-provider': provider,
+        'x-session-exchange-secret': config.sessionExchangeSecret!,
       },
     })
 

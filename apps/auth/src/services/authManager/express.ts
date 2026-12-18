@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from 'crypto'
 import { NextFunction, Request, Response } from 'express'
 import {
   MaybeUser,
@@ -29,6 +30,43 @@ export const allowPartnerEndUsers =
     endUserRoutes.add(req)
     next()
   }
+
+// The requests that may use a Google, Discord or GitHub token. Keyed by the
+// request, so a client cannot set it.
+const oauthTokenRequests = new WeakSet<Request>()
+
+const sha256 = (value: string) => createHash('sha256').update(value).digest()
+
+const hasSessionExchangeSecret = (req: Request): boolean => {
+  const secret = req.headers['x-session-exchange-secret']
+  return (
+    !!config.sessionExchangeSecret &&
+    typeof secret === 'string' &&
+    timingSafeEqual(sha256(secret), sha256(config.sessionExchangeSecret))
+  )
+}
+
+/**
+ * Lets the web app's server use a Google, Discord or GitHub token on the route
+ * behind it, by the secret it shares with this service. Every other route
+ * refuses them, so a route added later does too.
+ */
+export const allowOAuthTokens =
+  () => (req: Request, _res: Response, next: NextFunction) => {
+    if (hasSessionExchangeSecret(req)) oauthTokenRequests.add(req)
+    next()
+  }
+
+const getOAuthUser = async (
+  req: Request,
+  provider: string,
+  accessToken: string,
+): Promise<OAuthUser> => {
+  if (AuthManager.isOAuthProvider(provider) && !oauthTokenRequests.has(req)) {
+    throw new Error(`Request may not use a ${provider} token`)
+  }
+  return AuthManager.getUserFromAccessToken(provider, accessToken)
+}
 
 // Answers 403 and resolves true when the user is a partner end user and the
 // route does not let them in.
@@ -101,15 +139,14 @@ export const handleAuthIgnoreOnboarding = async (
   }
 
   let reason: string | undefined
-  const oauthUser = await AuthManager.getUserFromAccessToken(
-    provider,
-    accessToken,
-  ).catch((e) => {
-    logger.error('Failed to get user from access token', e)
-    // Only for a wallet sign-in whose signature verified.
-    if (e instanceof Web3SignInRefused) reason = e.reason
-    return null
-  })
+  const oauthUser = await getOAuthUser(req, provider, accessToken).catch(
+    (e) => {
+      logger.error('Failed to get user from access token', e)
+      // Only for a wallet sign-in whose signature verified.
+      if (e instanceof Web3SignInRefused) reason = e.reason
+      return null
+    },
+  )
 
   if (!oauthUser) {
     res.status(401).json({
@@ -160,13 +197,12 @@ export const handleAdminAuth = async (
     return false
   }
 
-  const oauthUser = await AuthManager.getUserFromAccessToken(
-    provider,
-    accessToken,
-  ).catch((e) => {
-    logger.error(e)
-    return null
-  })
+  const oauthUser = await getOAuthUser(req, provider, accessToken).catch(
+    (e) => {
+      logger.error(e)
+      return null
+    },
+  )
 
   if (!oauthUser) {
     res.status(401).json({

@@ -1,5 +1,5 @@
 import { jest } from '@jest/globals'
-import express, { Router } from 'express'
+import express from 'express'
 import { Server } from 'http'
 import { AddressInfo } from 'net'
 import { Wallet } from 'ethers'
@@ -15,6 +15,7 @@ import { closeDatabase, getDatabase } from '../src/drivers/pg.js'
 import { OrganizationsUseCases, UsersUseCases } from '../src/useCases/index.js'
 import { DeletionUseCases } from '../src/useCases/deletion.js'
 import { jwtTokenRegistry, usersRepository } from '../src/repositories/index.js'
+import { config } from '../src/config.js'
 import { AuthManager } from '../src/services/authManager/index.js'
 import { CustomJWTAuth } from '../src/services/authManager/providers/custom.js'
 import { userController } from '../src/controllers/user.js'
@@ -25,27 +26,10 @@ import {
   addPartnerOrigin,
   signEnrollmentProof,
 } from './utils/enrollmentProof.js'
+import { routesOf } from './utils/routes.js'
 
 const WALLET = 'web3-wallet'
 const EXCHANGE = 'POST /users/@me/accessToken'
-
-type Layer = {
-  route?: { path: string; methods: Record<string, boolean> }
-}
-
-// Each route of a router as 'METHOD /path'.
-const routesOf = (prefix: string, router: Router) => [
-  ...new Set(
-    (router.stack as Layer[]).flatMap(({ route }) =>
-      route
-        ? Object.keys(route.methods)
-            // .all() only declares who may use a route.
-            .filter((method) => method !== '_all')
-            .map((method) => `${method.toUpperCase()} ${prefix}${route.path}`)
-        : [],
-    ),
-  ),
-]
 
 // The routes partner end users may use. Opening another one to them means
 // adding it here.
@@ -165,6 +149,7 @@ describe('Partner end user access', () => {
       headers: {
         authorization: 'Bearer token',
         'x-auth-provider': provider,
+        'x-session-exchange-secret': config.sessionExchangeSecret!,
         'content-type': 'application/json',
       },
       body: method === 'GET' ? undefined : '{}',
