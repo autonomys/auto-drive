@@ -4055,7 +4055,9 @@ export type GetMyFilesQueryResult = Apollo.QueryResult<GetMyFilesQuery, GetMyFil
 export const GetMetadataByHeadCidDocument = gql`
     query GetMetadataByHeadCID($headCid: String!) {
   metadata(
-    where: {_and: [{_or: [{head_cid: {_ilike: $headCid}}, {name: {_ilike: $headCid}}]}, {is_removed: {_eq: false}}]}
+    where: {head_cid: {_eq: $headCid}, is_removed: {_eq: false}}
+    order_by: {created_at: asc}
+    limit: 1
   ) {
     head_cid
     tags
@@ -4129,7 +4131,9 @@ export type GetMetadataByHeadCidQueryResult = Apollo.QueryResult<GetMetadataByHe
 export const GetMetadataByHeadCidWithOwnershipDocument = gql`
     query GetMetadataByHeadCIDWithOwnership($headCid: String!) {
   metadata(
-    where: {_and: [{_or: [{head_cid: {_ilike: $headCid}}, {name: {_ilike: $headCid}}]}, {is_removed: {_eq: false}}]}
+    where: {head_cid: {_eq: $headCid}, is_removed: {_eq: false}}
+    order_by: {created_at: asc}
+    limit: 1
   ) {
     head_cid
     tags
