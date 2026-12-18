@@ -299,8 +299,10 @@ A request without a response body, such as `HeadObject`, shows only `StatusCode:
 **Solution:** Switch to the dedicated S3 endpoint:
 
 ```bash
-rclone config update autodrive endpoint https://s3.auto-drive.autonomys.xyz
+rclone config update autodrive endpoint https://s3.auto-drive.autonomys.xyz --no-output
 ```
+
+`--no-output` stops rclone printing the remote's settings, which include your API key. rclone v1.69 and earlier don't have the flag, so leave it out there.
 
 ---
 
