@@ -126,7 +126,7 @@ export const intents = {
                   requestedBytes: {
                     type: 'string',
                     description:
-                      'How many bytes the purchase is for, as a decimal string (a JSON number is also accepted while it is a safe integer). Checked against the per-account credit cap before the intent is created, so a purchase with no headroom fails here rather than after an irreversible on-chain payment. Optional when `paymentMethod` is `ai3_native`, where the intent locks a per-byte rate, any payment settles it, and the size is used only for that pre-check and then discarded. REQUIRED when `paymentMethod` is `usdc_eth`, where the amount charged is the AI3/USD rate applied to this size, returned as `quotedTokenAmount`.',
+                      'How many bytes the purchase is for, as a decimal string (a JSON number is also accepted while it is a safe integer). Checked against the per-account credit cap before the intent is created, so a purchase with no headroom fails here rather than after an irreversible on-chain payment. Optional when `paymentMethod` is `ai3_native`, where the intent locks a per-byte rate and the size is returned as `quotedAi3Shannons`, the amount to pay. Without a size, any payment settles an `ai3_native` intent. REQUIRED when `paymentMethod` is `usdc_eth`, where the amount charged is the AI3/USD rate applied to this size, returned as `quotedTokenAmount`.',
                     example: '1073741824',
                   },
                   paymentMethod: {
@@ -346,7 +346,7 @@ export const intents = {
           quotedAi3Shannons: {
             type: 'string',
             description:
-              'For `usdc_eth`: the AI3 amount, in shannons, that `quotedTokenAmount` was quoted for. Together the two are the rate the payment converts to storage at, which is why paying exactly `quotedTokenAmount` grants exactly the bytes requested. Null on `ai3_native`.',
+              'The AI3 amount, in shannons, that the requested size is worth. For `ai3_native` it is the amount to pay, and null when no size was requested. For `usdc_eth` it is what `quotedTokenAmount` was quoted for: together the two are the rate the payment converts to storage at, which is why paying exactly `quotedTokenAmount` grants exactly the bytes requested. A payment more than 1% below the quote does not settle the intent, which stays open until it expires.',
           },
           tokenAmount: {
             type: 'string',

@@ -171,6 +171,10 @@ export enum IntentMispaymentReason {
   // on the intent would ever say that promise was missed. This row is the only
   // record that it was: evidence, not a queue item.
   AMOUNT_OFF_QUOTE = "amount_off_quote",
+  // The payment was more than 1% below the amount the intent was quoted for, so
+  // it did not settle the intent. The intent stays open for a payment that
+  // reaches the quote.
+  UNDERPAID = "underpaid",
 }
 
 /**

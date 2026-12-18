@@ -216,7 +216,7 @@ describe('IntentsUseCases', () => {
     expect(balanceSpy).not.toHaveBeenCalled()
   })
 
-  it('createIntent does not persist requestedBytes on the intent', async () => {
+  it('createIntent stores the AI3 a sized AI3 purchase is worth', async () => {
     mockPurchasedBalance(0n)
     const createSpy = jest
       .spyOn(intentsRepository, 'createIntent')
@@ -227,15 +227,9 @@ describe('IntentsUseCases', () => {
     })
 
     expect(result.isOk()).toBe(true)
-    // On the AI3 path the size gates creation and is then discarded. Persisting
-    // it would store a number that reads like a balance and never agrees with
-    // one, since credits come from paymentAmount / shannonsPerByte.
-    //
-    // The USDC path is different and deliberately so: it persists
-    // quotedAi3Shannons, which is the size times the locked price and therefore
-    // half of the rate the payment converts at. See the USDC group below. That
-    // makes the assertion below load-bearing in a second way — it is what keeps
-    // the quote fields on the path that has a quote.
+    // The size is stored as quotedAi3Shannons, the size times the locked price:
+    // the amount a payment has to reach to settle the intent. The size itself is
+    // not stored.
     //
     // The whole row is asserted, deliberately. The obvious spelling — checking
     // that no key is named after the size — cannot fail: `Intent` has no size
@@ -248,9 +242,7 @@ describe('IntentsUseCases', () => {
     //
     // Pinning every field has neither weakness, and adds one the others lack:
     // it fails when the row grows a field this test has not considered, which
-    // is exactly when someone should look at it again. toStrictEqual counts a
-    // present-but-undefined key as a difference, so an AI3 row that started
-    // carrying quotedAi3Shannons at all would fail here.
+    // is exactly when someone should look at it again.
     const created = createSpy.mock.calls[0][0]
     expect(created).toStrictEqual({
       id: expect.any(String),
@@ -261,6 +253,7 @@ describe('IntentsUseCases', () => {
       paymentAmount: undefined,
       shannonsPerByte: 1n,
       expiresAt: expect.any(Date),
+      quotedAi3Shannons: 1_073_741_824n,
     })
   })
 
@@ -1350,7 +1343,7 @@ describe('IntentsUseCases', () => {
 
     const res = await IntentsUseCases.markIntentAsConfirmed({
       intentId: intent.id,
-      tokenAmount: 900_000n,
+      tokenAmount: 1_040_000n,
       txHash: '0xlate',
       logIndex: 3,
     })
@@ -1567,10 +1560,10 @@ describe('IntentsUseCases', () => {
   })
 
   it('markIntentAsConfirmed files an off-quote payment and still credits it', async () => {
-    // Underpaying a quote the API advertised as exact. The grant stays
-    // proportional — the user gets storage worth what they sent — but nothing on
-    // the intent afterwards compares the two amounts, so without this row the
-    // only signal is a balance the user has to notice looks short.
+    // Underpaying a quote the API advertised as exact, by less than 1%. The grant
+    // stays proportional — the user gets storage worth what they sent — but
+    // nothing on the intent afterwards compares the two amounts, so without this
+    // row the only signal is a balance the user has to notice looks short.
     const intent: Intent = {
       id: '0xusdc-underpaid',
       userPublicId: user.publicId,
@@ -1594,7 +1587,7 @@ describe('IntentsUseCases', () => {
 
     const res = await IntentsUseCases.markIntentAsConfirmed({
       intentId: intent.id,
-      tokenAmount: 840_000n,
+      tokenAmount: 1_040_000n,
       fromAddress: '0xpayer',
       txHash: '0xshort',
       logIndex: 1,
@@ -1604,7 +1597,7 @@ describe('IntentsUseCases', () => {
     // and put the payment in a queue that has no grant path out.
     expect(res.isOk()).toBe(true)
     expect(confirmSpy).toHaveBeenCalled()
-    expect(confirmSpy.mock.calls[0][0].tokenAmount).toBe(840_000n)
+    expect(confirmSpy.mock.calls[0][0].tokenAmount).toBe(1_040_000n)
     expect(res._unsafeUnwrap().status).toBe(IntentStatus.CONFIRMED)
 
     expect(recordSpy).toHaveBeenCalledWith({
@@ -1612,7 +1605,7 @@ describe('IntentsUseCases', () => {
       reason: IntentMispaymentReason.AMOUNT_OFF_QUOTE,
       expectedPaymentMethod: PaymentMethod.USDC_ETH,
       paymentAmount: undefined,
-      tokenAmount: 840_000n,
+      tokenAmount: 1_040_000n,
       fromAddress: '0xpayer',
       txHash: '0xshort',
       logIndex: 1,

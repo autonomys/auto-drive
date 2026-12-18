@@ -601,10 +601,8 @@ const createIntent = async (
     Date.now() + config.credits.intentExpiryMinutes * 60 * 1000,
   )
 
-  // AI3 path: requestedBytes is deliberately not persisted. It exists to gate
-  // creation against the cap, and nothing downstream reads it — credits are
-  // derived from paymentAmount / shannonsPerByte, so a stored copy would be a
-  // number that looks like a balance, never agrees with one, and has no reader.
+  // AI3 path: the size is kept as the AI3 it is worth, the amount a payment has
+  // to reach to settle the intent. Without a size, any payment settles it.
   if (paymentMethod !== PaymentMethod.USDC_ETH) {
     const intent = await intentsRepository.createIntent({
       id: randomBytes32(),
@@ -615,6 +613,10 @@ const createIntent = async (
       shannonsPerByte,
       paymentMethod,
       expiresAt,
+      quotedAi3Shannons:
+        requestedBytes === undefined
+          ? undefined
+          : requestedBytes * shannonsPerByte,
     })
 
     return ok(intent)
@@ -1159,6 +1161,36 @@ const markIntentAsConfirmed = async ({
     )
   }
 
+  // A payment below the quote leaves the intent open for one that reaches it.
+  // Up to 1% short still settles, because the web app prices an AI3 payment
+  // from the price it last read, not the one the intent locked.
+  const quoted = expectsToken
+    ? intent.quotedTokenAmount
+    : intent.quotedAi3Shannons
+  if (quoted !== undefined && suppliedAmount < quoted - quoted / 100n) {
+    logger.warn(
+      'markIntentAsConfirmed: payment is below the quote - recording it',
+      {
+        intentId,
+        quoted: quoted.toString(),
+        received: suppliedAmount.toString(),
+        txHash,
+        logIndex,
+      },
+    )
+    await recordMispayment({
+      intentId,
+      reason: IntentMispaymentReason.UNDERPAID,
+      expectedPaymentMethod: intent.paymentMethod ?? PaymentMethod.AI3_NATIVE,
+      paymentAmount,
+      tokenAmount,
+      fromAddress,
+      txHash,
+      logIndex,
+    })
+    return ok(intent)
+  }
+
   // Claim the intent. Conditional on it still being PENDING, because the status
   // read above is already stale by the time we get here: watchTransaction calls
   // this once per parsed log inside a Promise.all, so two payments for one intent
@@ -1281,10 +1313,10 @@ const markIntentAsConfirmed = async ({
   // Recorded rather than refused because refusing is the strictly worse trade
   // here: it turns a self-resolving payment into an admin row and leaves a paying
   // user with no storage, and the queue it would land in has no grant path out.
+  // A payment more than 1% short is the exception, refused above.
   //
-  // USDC only. An AI3 intent is quoted no amount at all — credits are
-  // paymentAmount / shannonsPerByte for whatever arrives — so there is no promise
-  // for a payment to deviate from.
+  // USDC only. On AI3 the web app prices the payment from the price it last
+  // read, so a small difference from the quote is expected there.
   if (
     expectsToken &&
     intent.quotedTokenAmount !== undefined &&
