@@ -71,13 +71,25 @@ describe('redactUrls', () => {
       url,
       new URL(url).href,
       JSON.stringify({ url }),
+      JSON.stringify(JSON.stringify({ url })),
       `again ${url}`,
     ].join(' | ')
 
     const redacted = redactUrls(text, [url])
 
     expect(redacted).not.toContain('fake')
-    expect(redacted.split('eth.example.org/[redacted]')).toHaveLength(5)
+    expect(redacted.split('eth.example.org/[redacted]')).toHaveLength(6)
+  })
+
+  it('redacts a URL with a backslash, escaped once or twice', () => {
+    const url = 'https://eth.example.org/v2/fake\\key'
+    const text = [
+      url,
+      JSON.stringify({ url }),
+      JSON.stringify(JSON.stringify({ url })),
+    ].join(' | ')
+
+    expect(redactUrls(text, [url])).not.toContain('fake')
   })
 
   it('leaves a URL with nothing to hide as it is', () => {

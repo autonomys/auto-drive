@@ -61,19 +61,23 @@ const hasSecretParts = (url: URL): boolean =>
 const redactedForm = ({ url, hasScheme }: ParsedUrl): string =>
   `${hasScheme ? `${url.protocol}//` : ''}${url.host}/${REDACTED}`
 
+const jsonEscape = (text: string): string => JSON.stringify(text).slice(1, -1)
+
 const replacementsFor = (value: string): Replacement[] => {
   const parsed = parse(value)
-  if (!parsed) {
-    return [{ form: value, replacement: REDACTED }]
-  }
-  if (!hasSecretParts(parsed.url)) {
+  if (parsed && !hasSecretParts(parsed.url)) {
     return []
   }
 
-  const replacement = redactedForm(parsed)
-  const forms = parsed.hasScheme ? [value, parsed.url.href] : [value]
-  const jsonEscaped = forms.map((form) => JSON.stringify(form).slice(1, -1))
-  return [...new Set([...forms, ...jsonEscaped])].map((form) => ({
+  const replacement = parsed ? redactedForm(parsed) : REDACTED
+  const forms = parsed?.hasScheme ? [value, parsed.url.href] : [value]
+  // A JSON log line escapes a URL once, and twice when it was already JSON
+  // inside the message (a %j or %o argument, or stringified text).
+  const escaped = forms.flatMap((form) => [
+    jsonEscape(form),
+    jsonEscape(jsonEscape(form)),
+  ])
+  return [...new Set([...forms, ...escaped])].map((form) => ({
     form,
     replacement,
   }))

@@ -138,6 +138,29 @@ describe('configured endpoint URLs', () => {
     expect((error as Error & { url: string }).url).toBe(endpoint)
   })
 
+  it('redacts a key that JSON escapes, in every way the logger formats it', () => {
+    const logger = createLogger('test:redaction')
+    for (const key of [`${KEY}"x`, `${KEY}\\x`]) {
+      const url = `http://${host}/v2/${key}`
+      process.env.ETH_CHAIN_ENDPOINT = url
+      const lines = captureLogLines()
+
+      logger.error(new Error(`URL: ${url}`))
+      logger.error('Poll failed', { url })
+      logger.warn('Retrying %s', url)
+      logger.error('Poll failed %j', { url })
+      logger.error('Poll failed %o', { url })
+      logger.error(`Poll failed ${JSON.stringify({ url })}`)
+
+      expect(lines).toHaveLength(6)
+      for (const line of lines) {
+        expect(line).toContain(host)
+        expect(line).not.toContain(KEY)
+      }
+      jest.restoreAllMocks()
+    }
+  })
+
   it('describes a viem error by its summary and the node reason', async () => {
     const error = await viemErrorFrom(endpoint)
 
