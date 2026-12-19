@@ -112,7 +112,14 @@ export const ObjectDownloadModal = ({
       headCid: cid ?? '',
     },
     skip: !cid,
+    fetchPolicy: 'network-only',
     onCompleted: (data) => {
+      if (data.metadata.length === 0) {
+        toast.error('File not found', { id: toastId });
+        onClose();
+        return;
+      }
+
       const summary = mapObjectInformationFromQueryResult(data);
       setMetadata(summary.metadata);
       setInsecure(summary.tags.includes('insecure'));
