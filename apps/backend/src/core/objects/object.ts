@@ -12,6 +12,7 @@ import {
   isAdminUser,
   ObjectTag,
   FileDownload,
+  isPartnerEndUser,
 } from '@auto-drive/models'
 import {
   metadataRepository,
@@ -267,7 +268,7 @@ const getObjectInformation = async (
 }
 
 const shareObject = async (
-  executor: User,
+  executor: UserWithOrganization,
   cid: string,
   publicId: string,
 ): Promise<Result<void, ForbiddenError | ObjectNotFoundError>> => {
@@ -307,6 +308,22 @@ const shareObject = async (
       publicId,
     )
     return err(new ObjectNotFoundError('User public ID is required'))
+  }
+
+  // A partner end user's downloads of files shared with them are charged to
+  // the partner (downloadObjectByUser), so only the partner shares with them.
+  // Anyone else is answered exactly as for an unknown public ID.
+  const isOwnPartner =
+    executor.organizationId === user.organizationId &&
+    !isPartnerEndUser(executor)
+  if (isPartnerEndUser(user) && !isOwnPartner) {
+    logger.warn(
+      'User (%s) attempted to share object with a partner end user it does not manage (cid=%s, publicId=%s)',
+      executor.oauthUserId,
+      cid,
+      publicId,
+    )
+    return err(new ObjectNotFoundError('User not found'))
   }
 
   await OwnershipUseCases.setUserAsOwner(user, cid)

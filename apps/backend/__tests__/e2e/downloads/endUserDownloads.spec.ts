@@ -1,6 +1,7 @@
 import {
   InteractionType,
   OrganizationRole,
+  SERVICE_USER_PROVIDER,
   User,
   UserRole,
   UserWithOrganization,
@@ -26,8 +27,10 @@ import { AuthManager } from '../../../src/infrastructure/services/auth/index.js'
 import { downloadService } from '../../../src/infrastructure/services/download/index.js'
 import { accountsRepository } from '../../../src/infrastructure/repositories/users/accounts.js'
 import { OwnershipUseCases } from '../../../src/core/objects/ownership.js'
+import { ObjectUseCases } from '../../../src/core/objects/object.js'
 import { registerEndUserDownload } from '../../../src/core/users/endUserQuota.js'
 import {
+  ObjectNotFoundError,
   PaymentRequiredError,
   TooManyRequestsError,
 } from '../../../src/errors/index.js'
@@ -416,5 +419,78 @@ describe('Partner end user downloads', () => {
     await expect(again.value.startDownload()).rejects.toThrow(
       PaymentRequiredError,
     )
+  })
+
+  const shareWith = (
+    sharer: UserWithOrganization,
+    cid: string,
+    target: UserWithOrganization,
+  ) => {
+    jest.spyOn(AuthManager, 'getUserFromPublicId').mockResolvedValue(target)
+    return ObjectUseCases.shareObject(sharer, cid, target.publicId)
+  }
+
+  const isOwnedBy = async (cid: string, user: UserWithOrganization) =>
+    (await OwnershipUseCases.getOwners(cid)).some(
+      (owner) =>
+        owner.oauthProvider === user.oauthProvider &&
+        owner.oauthUserId === user.oauthUserId,
+    )
+
+  it('lets the partner\'s members and keys share with its end users', async () => {
+    const { member, account } = await createPartner()
+    const key: UserWithOrganization = {
+      ...createMockUser(),
+      oauthProvider: SERVICE_USER_PROVIDER,
+      oauthUserId: member.organizationId!,
+      organizationId: member.organizationId,
+      organizationRole: OrganizationRole.Member,
+      apiKeyId: uuidv4(),
+    }
+    const endUser = endUserOf(member, 'person-1')
+    const fromMember = await uploadFile(member, 64)
+    const fromKey = await uploadFile(key, 32)
+    jest
+      .spyOn(downloadService, 'download')
+      .mockImplementation(async () => Readable.from([]))
+
+    expect((await shareWith(member, fromMember, endUser)).isOk()).toBe(true)
+    expect((await shareWith(key, fromKey, endUser)).isOk()).toBe(true)
+
+    // Charged to the allowance, as before.
+    for (const cid of [fromMember, fromKey]) {
+      const result = await DownloadUseCase.downloadObjectByUser(endUser, cid)
+      if (result.isErr()) throw new Error('expected metadata to resolve')
+      await result.value.startDownload()
+    }
+    expect(await downloaded(account.id)).toEqual({
+      'person-1/free_tier': 96,
+    })
+  })
+
+  it('refuses shares with an end user from anyone outside the partner', async () => {
+    const { member } = await createPartner()
+    const { member: otherPartner } = await createPartner()
+    const endUser = endUserOf(member, 'person-1')
+    const outsider = createMockUser()
+    // End users can't reach the share route, and are refused here too.
+    const otherEndUser = endUserOf(member, 'person-2')
+
+    for (const sharer of [outsider, otherPartner, otherEndUser]) {
+      const cid = await uploadFile(sharer, 64)
+      const result = await shareWith(sharer, cid, endUser)
+      expect(result._unsafeUnwrapErr()).toEqual(
+        new ObjectNotFoundError('User not found'),
+      )
+      expect(await isOwnedBy(cid, endUser)).toBe(false)
+    }
+
+    // Shares with anyone else work as before.
+    for (const sharer of [outsider, otherPartner]) {
+      const cid = await uploadFile(sharer, 64)
+      const someone = createMockUser()
+      expect((await shareWith(sharer, cid, someone)).isOk()).toBe(true)
+      expect(await isOwnedBy(cid, someone)).toBe(true)
+    }
   })
 })
