@@ -321,7 +321,7 @@ export const objects = {
               schema: {
                 type: 'object',
                 properties: {
-                  publicId: { type: 'string' },
+                  publicId: { type: 'string', format: 'uuid' },
                 },
                 required: ['publicId'],
               },
@@ -337,6 +337,12 @@ export const objects = {
           },
           '401': {
             description: 'Unauthorized',
+          },
+          '403': {
+            description: 'User is not an admin of this object',
+          },
+          '404': {
+            description: 'User not found',
           },
           '500': {
             description: 'Failed to share object',

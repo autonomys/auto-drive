@@ -292,7 +292,8 @@ const shareObject = async (
   }
 
   const user = await AuthManager.getUserFromPublicId(publicId)
-  if (!user) {
+  // A deleted account is still found, with no organization.
+  if (!user?.organizationId) {
     logger.warn(
       'Failed to share object - target user not found (publicId=%s)',
       publicId,
@@ -672,7 +673,9 @@ const downloadPublishedObject = async (
   }
 
   const user = await AuthManager.getUserFromPublicId(publishedObject.publicId)
-  if (!user) {
+  // A deleted creator is still found, with no organization and so no
+  // account to charge the download to.
+  if (!user?.organizationId) {
     logger.warn(
       'User not found or has no account (publicId=%s)',
       publishedObject.publicId,
