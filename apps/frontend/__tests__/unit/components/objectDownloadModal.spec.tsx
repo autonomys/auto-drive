@@ -35,6 +35,7 @@ jest.mock('@auto-drive/models', () =>
 jest.mock('@auto-drive/ui', () => ({ Button: () => null }));
 
 import { ObjectDownloadModal } from '../../../src/components/molecules/ObjectDownloadModal';
+import { GetMetadataByHeadCidDocument } from '../../../gql/graphql';
 
 let stored: string[] = [];
 let failing = false;
@@ -73,11 +74,13 @@ const lookup = new ApolloLink(
     }),
 );
 
-const openModal = () => {
-  const client = new ApolloClient({
+const newClient = () =>
+  new ApolloClient({
     cache: new InMemoryCache({ addTypename: false }),
     link: lookup,
   });
+
+const openModal = (client = newClient()) => {
   const ui = (cid: string | null) => (
     <ApolloProvider client={client}>
       <ObjectDownloadModal cid={cid} onClose={onClose} />
@@ -125,6 +128,23 @@ describe('download window', () => {
       'Download failed. Please try again.',
     );
     expect(downloaded()).toEqual([]);
+  });
+
+  it('leaves the cached lookup that other windows read when the file is not found', async () => {
+    const lookupOf = {
+      query: GetMetadataByHeadCidDocument,
+      variables: { headCid: 'cid-1' },
+    };
+    stored = ['cid-1'];
+    const client = newClient();
+    await client.query(lookupOf);
+    const open = openModal(client);
+
+    stored = [];
+    await open('cid-1');
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(client.readQuery(lookupOf)?.metadata).toHaveLength(1);
   });
 
   it('downloads a file that was restored after a lookup found nothing', async () => {

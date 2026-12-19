@@ -112,7 +112,7 @@ export const ObjectDownloadModal = ({
       headCid: cid ?? '',
     },
     skip: !cid,
-    fetchPolicy: 'network-only',
+    fetchPolicy: 'no-cache',
     onCompleted: (data) => {
       if (data.metadata.length === 0) {
         toast.error('File not found', { id: toastId });
