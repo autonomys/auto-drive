@@ -205,6 +205,30 @@ describe('Partner organization members, managed by its admins', () => {
       ).toBe(true)
     })
 
+    it.each<[string, UserWithOrganization | null]>([
+      ['no longer exists', null],
+      ['deleted their account', { ...autoDriveAdmin, organizationId: null }],
+    ])('lapses once its sender %s', async (_, sender) => {
+      const addMember = jest.spyOn(AuthManager, 'addOrganizationMember')
+      const invitation = (await invite(autoDriveAdmin))._unsafeUnwrap()
+      jest
+        .spyOn(AuthManager, 'getUserFromPublicId')
+        .mockResolvedValueOnce(sender)
+
+      const result = await OrganizationsUseCases.acceptInvitation(
+        outsider,
+        invitation.id,
+      )
+
+      expect(result._unsafeUnwrapErr()).toBeInstanceOf(ConflictError)
+      expect(addMember).not.toHaveBeenCalled()
+      expect(
+        (
+          await OrganizationsUseCases.getReceivedInvitations(outsider)
+        )._unsafeUnwrap(),
+      ).toEqual([])
+    })
+
     it.each<[string, [UserWithOrganization, OrganizationRole][]]>([
       ['demoted', [[organizationAdmin, OrganizationRole.Member]]],
       ['removed', []],

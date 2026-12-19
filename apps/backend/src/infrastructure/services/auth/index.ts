@@ -18,6 +18,7 @@ import {
   UserWithOrganization,
 } from '@auto-drive/models'
 import { err, ok, Result } from 'neverthrow'
+import { validate as validateUuid } from 'uuid'
 import {
   BadRequestError,
   ConflictError,
@@ -182,17 +183,32 @@ const lookUpUser = async (
   }
 }
 
+/** Null when no user has `publicId`; throws when the lookup itself fails. */
 const getUserFromPublicId = async (
   publicId: string,
-): Promise<UserWithOrganization> => {
-  const response = await fetch(`${config.authService.url}/users/${publicId}`, {
-    headers: {
-      Authorization: `Bearer ${config.authService.token}`,
-    },
-  })
+): Promise<UserWithOrganization | null> => {
+  if (!validateUuid(publicId)) return null
 
+  const response = await fetch(
+    `${config.authService.url}/users/${encodeURIComponent(publicId)}`,
+    {
+      headers: {
+        Authorization: `Bearer ${config.authService.token}`,
+      },
+      signal: AbortSignal.timeout(AUTH_LOOKUP_TIMEOUT_MS),
+    },
+  )
+
+  // Only the auth service's own answer means there is no such user. A 404
+  // from a proxy or a wrong URL is a failed lookup.
+  if (response.status === 404) {
+    const body = (await response.json().catch(() => null)) as {
+      error?: unknown
+    } | null
+    if (body?.error === 'User not found') return null
+  }
   if (!response.ok) {
-    throw new Error('Failed to fetch user')
+    throw new Error(`Failed to fetch user (status=${response.status})`)
   }
 
   return response.json()

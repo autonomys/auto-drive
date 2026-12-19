@@ -622,19 +622,20 @@ const acceptInvitation = async (
     return err(new ConflictError('This organization no longer exists'))
   }
   // The invitation acts with its sender's authority, so it lapses once they
-  // can no longer manage the organization's members. A failed lookup throws
-  // and fails the request, leaving the invitation to be retried.
+  // can no longer manage the organization's members or their account is gone.
+  // A deleted account is still found, with no organization. A failed lookup
+  // throws and fails the request, leaving the invitation to be retried.
   const sender = invitation.invitedBy
-  if (
-    roleOf(organization.value, sender) !== OrganizationRole.Admin &&
-    (await AuthManager.getUserFromPublicId(sender)).role !== UserRole.Admin
-  ) {
-    await organizationInvitationsRepository.revoke(invitationId, null)
-    return err(
-      new ConflictError(
-        'This invitation is no longer valid. Ask the organization for a new one.',
-      ),
-    )
+  if (roleOf(organization.value, sender) !== OrganizationRole.Admin) {
+    const senderUser = await AuthManager.getUserFromPublicId(sender)
+    if (!senderUser?.organizationId || senderUser.role !== UserRole.Admin) {
+      await organizationInvitationsRepository.revoke(invitationId, null)
+      return err(
+        new ConflictError(
+          'This invitation is no longer valid. Ask the organization for a new one.',
+        ),
+      )
+    }
   }
 
   if (!executor.organizationId) {
