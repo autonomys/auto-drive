@@ -32,7 +32,10 @@ import zlib from 'node:zlib';
 import {
   looksLikeZlib,
   loadPlaintextBytes,
+  collectStream,
   DecryptionError,
+  MAX_PREVIEW_BYTES,
+  PreviewTooLargeError,
 } from '../../../src/components/molecules/FilePreview/decode';
 
 // ---------------------------------------------------------------------------
@@ -104,6 +107,26 @@ describe('looksLikeZlib', () => {
 });
 
 // ---------------------------------------------------------------------------
+// collectStream
+// ---------------------------------------------------------------------------
+
+describe('collectStream', () => {
+  const twoChunks = () =>
+    streamOf(new Uint8Array([1, 2]), new Uint8Array([3, 4]));
+
+  it('collects up to the limit', async () => {
+    const bytes = await collectStream(twoChunks(), notAborted, 4);
+    expect(Array.from(new Uint8Array(bytes))).toEqual([1, 2, 3, 4]);
+  });
+
+  it('refuses output past the limit', async () => {
+    await expect(collectStream(twoChunks(), notAborted, 3)).rejects.toThrow(
+      PreviewTooLargeError,
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
 // loadPlaintextBytes
 // ---------------------------------------------------------------------------
 
@@ -139,10 +162,42 @@ describe('loadPlaintextBytes', () => {
     );
 
     expect(mockDecompressFile).toHaveBeenCalledTimes(1);
+    // Small input steps keep each step's output close to the preview limit.
     expect(mockDecompressFile).toHaveBeenCalledWith(expect.anything(), {
       algorithm: 'ZLIB',
+      chunkSize: 4 * 1024,
     });
     expect(Array.from(result)).toEqual(Array.from(inflated));
+  });
+
+  it('stops inflating once the output passes the preview limit', async () => {
+    const api = apiWithRawBytes(ZLIB_BYTES);
+    const MiB = 1024 * 1024;
+    let pulled = 0;
+    let stopped = false;
+    mockDecompressFile.mockReturnValue(
+      (async function* () {
+        try {
+          for (;;) {
+            pulled += 1;
+            yield Buffer.alloc(MiB);
+          }
+        } finally {
+          stopped = true;
+        }
+      })(),
+    );
+
+    await expect(
+      loadPlaintextBytes(
+        api,
+        metadataOf({ compression: { algorithm: 'ZLIB' } }),
+        undefined,
+        notAborted,
+      ),
+    ).rejects.toBeInstanceOf(PreviewTooLargeError);
+    expect(pulled).toBe(MAX_PREVIEW_BYTES / MiB + 1);
+    expect(stopped).toBe(true);
   });
 
   it('compressed flag but bytes are NOT zlib (mismatch) → passes through raw, no inflate', async () => {
