@@ -6,6 +6,7 @@ import type { ButtonHTMLAttributes, ReactNode } from 'react';
 import { PurchaseStep4Success } from '../../../src/components/views/PurchaseCredits/steps/Step4_Success';
 
 type Receipt = {
+  status?: string;
   paymentMethod?: string;
   paymentAmount?: string;
   tokenAmount?: string;
@@ -51,6 +52,7 @@ describe('payment receipt amounts', () => {
 
   it('shows actual USDC received with all six decimals, rather than AI3 or the quote', async () => {
     getIntent.mockResolvedValue({
+      status: 'completed',
       paymentMethod: 'usdc_eth',
       tokenAmount: '12505001',
       quotedTokenAmount: '12500000',
@@ -65,6 +67,7 @@ describe('payment receipt amounts', () => {
 
   it('shows the recorded AI3 payment without recalculating from storage prices', async () => {
     getIntent.mockResolvedValue({
+      status: 'completed',
       paymentMethod: 'ai3_native',
       paymentAmount: '4854780123456789012345',
     });
@@ -76,6 +79,7 @@ describe('payment receipt amounts', () => {
 
   it('can load the receipt again from the intent ID after a reload', async () => {
     getIntent.mockResolvedValue({
+      status: 'completed',
       paymentMethod: 'usdc_eth',
       tokenAmount: '1000000',
       txHash: '0xreceipt',
@@ -89,16 +93,15 @@ describe('payment receipt amounts', () => {
     expect(getIntent).toHaveBeenCalledTimes(2);
   });
 
-  it('keeps the correct currency while loading and allows retry after an error', async () => {
+  it('shows no receipt while loading and allows retry after an error', async () => {
     getIntent.mockRejectedValueOnce(new Error('Offline'));
     renderReceipt({ paymentMethod: 'usdc_eth' });
-    expect(screen.getByText('USDC Paid')).toBeTruthy();
     expect(screen.getByText('Loading…')).toBeTruthy();
+    expect(screen.queryByText('Payment Successful!')).toBeNull();
     const retry = await screen.findByRole('button', { name: 'Retry' });
-    expect(screen.getByText('USDC Paid').parentElement?.textContent).toContain(
-      'Unavailable',
-    );
+    expect(screen.queryByText('Payment Successful!')).toBeNull();
     getIntent.mockResolvedValue({
+      status: 'completed',
       paymentMethod: 'usdc_eth',
       tokenAmount: '12500000',
     });
@@ -109,15 +112,45 @@ describe('payment receipt amounts', () => {
     );
   });
 
-  it('does not invent an amount for an old receipt without an intent ID', () => {
-    renderReceipt({ intentId: undefined, paymentMethod: 'usdc_eth' });
-    expect(screen.getByText('USDC Paid')).toBeTruthy();
-    expect(screen.queryByText('AI3 Paid')).toBeNull();
+  it('shows no receipt without an intent ID', () => {
+    renderReceipt({
+      intentId: undefined,
+      paymentMethod: 'usdc_eth',
+      txHash: '0xfromtheurl',
+    });
+    expect(screen.getByText('No completed payment to show.')).toBeTruthy();
+    expect(screen.queryByText('Payment Successful!')).toBeNull();
     expect(getIntent).not.toHaveBeenCalled();
+  });
+
+  it.each(['pending', 'confirmed', 'failed', 'expired', 'over_cap'])(
+    'shows no receipt for an intent that is %s',
+    async (status) => {
+      getIntent.mockResolvedValue({
+        status,
+        paymentMethod: 'usdc_eth',
+        tokenAmount: '1000000',
+      });
+      renderReceipt({ paymentMethod: 'usdc_eth' });
+      expect(
+        await screen.findByText('No completed payment to show.'),
+      ).toBeTruthy();
+      expect(screen.queryByText('Payment Successful!')).toBeNull();
+    },
+  );
+
+  it('shows no receipt for an intent the API refuses', async () => {
+    getIntent.mockRejectedValue(new Error('Intent not found'));
+    renderReceipt({ intentId: 'someone-elses-intent' });
+    expect(
+      await screen.findByText('Could not load this payment.'),
+    ).toBeTruthy();
+    expect(screen.queryByText('Payment Successful!')).toBeNull();
   });
 
   it('does not substitute a quote for an absent settled amount', async () => {
     getIntent.mockResolvedValue({
+      status: 'completed',
       paymentMethod: 'usdc_eth',
       quotedTokenAmount: '12500000',
     });
