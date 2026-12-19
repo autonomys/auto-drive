@@ -21,6 +21,7 @@ import { UploadsUseCases } from '../../../src/core/uploads/uploads.js'
 import { AuthManager } from '../../../src/infrastructure/services/auth/index.js'
 import { purchasedCreditsRepository } from '../../../src/infrastructure/repositories/users/purchasedCredits.js'
 import { deletionAuditRepository } from '../../../src/infrastructure/repositories/deletionAudit.js'
+import { s3ObjectMappingsRepository } from '../../../src/infrastructure/repositories/s3/objectMappings.js'
 
 const insertIntent = async (
   userPublicId: string,
@@ -151,6 +152,46 @@ describe('Deletion in personal and partner organizations', () => {
 
     const { rows } = await db.query(
       'SELECT oauth_user_id FROM uploads.completed_uploads',
+    )
+    expect(rows).toEqual([{ oauth_user_id: other.oauthUserId }])
+  })
+
+  it('removes the S3 records of the user and of no one else', async () => {
+    const other = createMockUser()
+    for (const owner of [user, other]) {
+      await s3ObjectMappingsRepository.createMapping(
+        owner.oauthProvider,
+        owner.oauthUserId,
+        'photos',
+        'holiday.jpg',
+        'cid',
+        null,
+        null,
+        { userMetadata: { album: 'summer' } },
+      )
+      const upload = await UploadsUseCases.createFileUpload(
+        owner,
+        'draft.jpg',
+        null,
+        null,
+      )
+      await s3ObjectMappingsRepository.setMultipartMeta(upload.id, null, {
+        userMetadata: { album: 'winter' },
+      })
+    }
+
+    await DeletionUseCases.processAnonymisation(deletionRequestFor(user))
+
+    const db = await getDatabase()
+    for (const table of ['object_mappings', 'object_versions']) {
+      const { rows } = await db.query(
+        `SELECT owner_oauth_user_id FROM "S3".${table}`,
+      )
+      expect(rows).toEqual([{ owner_oauth_user_id: other.oauthUserId }])
+    }
+    const { rows } = await db.query(
+      `SELECT u.oauth_user_id FROM "S3".multipart_upload_meta m
+       JOIN uploads.uploads u ON u.id = m.upload_id`,
     )
     expect(rows).toEqual([{ oauth_user_id: other.oauthUserId }])
   })
