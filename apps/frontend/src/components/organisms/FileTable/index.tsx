@@ -133,13 +133,15 @@ export const FileTable: FC<{
                 <span className='text-sm font-semibold'>
                   {selectedFiles.length} files selected
                 </span>
-                <Button
-                  className='text-xs'
-                  variant='lightAccent'
-                  onClick={() => setIsBulkDownloadOpen(true)}
-                >
-                  Download
-                </Button>
+                {actionButtons.includes(FileActionButtons.DOWNLOAD) && (
+                  <Button
+                    className='text-xs'
+                    variant='lightAccent'
+                    onClick={() => setIsBulkDownloadOpen(true)}
+                  >
+                    Download
+                  </Button>
+                )}
               </div>
             </Transition>
           </div>

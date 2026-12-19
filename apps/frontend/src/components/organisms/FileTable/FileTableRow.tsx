@@ -437,18 +437,20 @@ export const FileTableRow = ({
                 {child.type === 'file' ? 'File' : 'Folder'}
               </TableBodyCell>
               <TableBodyCell className='flex justify-end'>
-                <Button
-                  variant='lightAccent'
-                  className={cn(
-                    'text-xs',
-                    file.tags.includes(ObjectTag.Banned) &&
-                      'cursor-not-allowed opacity-50',
-                  )}
-                  disabled={file.tags.includes(ObjectTag.Banned)}
-                  onClick={() => onDownloadFile(child.cid)}
-                >
-                  Download
-                </Button>
+                {actionButtons.includes(FileActionButtons.DOWNLOAD) && (
+                  <Button
+                    variant='lightAccent'
+                    className={cn(
+                      'text-xs',
+                      file.tags.includes(ObjectTag.Banned) &&
+                        'cursor-not-allowed opacity-50',
+                    )}
+                    disabled={file.tags.includes(ObjectTag.Banned)}
+                    onClick={() => onDownloadFile(child.cid)}
+                  >
+                    Download
+                  </Button>
+                )}
               </TableBodyCell>
             </TableBodyRow>
           );
