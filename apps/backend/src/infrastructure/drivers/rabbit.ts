@@ -20,9 +20,11 @@ const queues = [
   'task-manager',
   'download-manager',
   'publish-manager',
+  'payment-manager',
   'frontend-errors',
   'download-errors',
   'publish-errors',
+  'payment-errors',
 ] as const
 const subscriptions: Partial<Record<Queue, SubscriptionCallback[]>> = {}
 

@@ -70,6 +70,7 @@
     config.featureFlags.flags.buyCredits.staffOnly
   ) {
     paymentManager.start()
+    EventRouter.listenPaymentEvents()
 
     // Beside the payment watchers, and for the same reason they are here: one
     // process. It is the single writer of the treasury balance gate, which every
