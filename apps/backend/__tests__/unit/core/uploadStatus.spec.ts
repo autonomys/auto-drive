@@ -5,6 +5,12 @@ import {
   Node,
 } from '../../../src/infrastructure/repositories/objects/nodes.js'
 import { dbMigration } from '../../utils/dbMigrate.js'
+import { UploadStatus, UploadType } from '@auto-drive/models'
+import { MetadataType } from '@autonomys/auto-dag-data'
+import { v4 } from 'uuid'
+import { uploadsRepository } from '../../../src/infrastructure/repositories/uploads/uploads.js'
+import { blockstoreRepository } from '../../../src/infrastructure/repositories/uploads/blockstore.js'
+import { createMockUser } from '../../utils/mocks.js'
 
 describe('UploadStatusUseCases.getUploadStatus', () => {
   // Each case saves its own root, so any one of them can run on its own.
@@ -83,6 +89,78 @@ describe('UploadStatusUseCases.getUploadStatus', () => {
       totalNodes: 3,
       archivedNodes: 3,
       minimumBlockDepth: 100,
+      maximumBlockDepth: null,
+    })
+  })
+
+  // A completed file inside a folder upload stays MIGRATING, with its root node
+  // in the blockstore, until the folder itself completes.
+  const leaveUnfinishedFolderUpload = async (fileCid: string) => {
+    const user = createMockUser()
+    const folderId = v4()
+    const fileId = v4()
+    await uploadsRepository.createUploadEntry(
+      folderId,
+      UploadType.FOLDER,
+      UploadStatus.PENDING,
+      'folder',
+      null,
+      null,
+      folderId,
+      null,
+      user.oauthProvider,
+      user.oauthUserId,
+      null,
+    )
+    await uploadsRepository.createUploadEntry(
+      fileId,
+      UploadType.FILE,
+      UploadStatus.MIGRATING,
+      'file.txt',
+      null,
+      null,
+      folderId,
+      'file.txt',
+      user.oauthProvider,
+      user.oauthUserId,
+      null,
+    )
+    await blockstoreRepository.addBlockstoreEntry(
+      fileId,
+      fileCid,
+      MetadataType.File,
+      BigInt(2),
+      Buffer.from('hi'),
+    )
+  }
+
+  it('answers from the nodes of an object another upload also holds', async () => {
+    const rootCid = 'test-root-cid-upload-status-held-elsewhere'
+    await saveRoot(rootCid, [{ block: 200 }, { block: 100 }])
+    await leaveUnfinishedFolderUpload(rootCid)
+
+    await expect(
+      UploadStatusUseCases.getUploadStatus(rootCid),
+    ).resolves.toEqual({
+      uploadedNodes: 2,
+      totalNodes: 2,
+      archivedNodes: 0,
+      minimumBlockDepth: 100,
+      maximumBlockDepth: 200,
+    })
+  })
+
+  it('reports no counts while the only upload of an object has no nodes yet', async () => {
+    const rootCid = 'test-root-cid-upload-status-no-nodes'
+    await leaveUnfinishedFolderUpload(rootCid)
+
+    await expect(
+      UploadStatusUseCases.getUploadStatus(rootCid),
+    ).resolves.toEqual({
+      uploadedNodes: null,
+      totalNodes: null,
+      archivedNodes: null,
+      minimumBlockDepth: null,
       maximumBlockDepth: null,
     })
   })
