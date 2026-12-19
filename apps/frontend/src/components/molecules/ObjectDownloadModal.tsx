@@ -136,6 +136,8 @@ export const ObjectDownloadModal = ({
     },
     onError: (error) => {
       console.error('error', error);
+      toast.error('Download failed. Please try again.', { id: toastId });
+      onClose();
     },
   });
 

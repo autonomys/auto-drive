@@ -13,16 +13,16 @@ const mockDownload =
   jest.fn<(options: { metadata: { dataCid: string } }) => Promise<void>>();
 const mockToastError = jest.fn();
 const onClose = jest.fn();
+const mockNetwork = { network: { id: 'mainnet' } };
+const mockUpdateAsyncDownloads = jest.fn();
 
-jest.mock('contexts/network', () => ({
-  useNetwork: () => ({ network: { id: 'mainnet' } }),
-}));
+jest.mock('contexts/network', () => ({ useNetwork: () => mockNetwork }));
 jest.mock('services/objectDownloadFlow', () => ({
   runObjectDownloadFlow: mockDownload,
   ObjectDownloadAbortedError: class extends Error {},
 }));
 jest.mock('../../../src/components/organisms/UserAsyncDownloads/state', () => ({
-  useUserAsyncDownloadsStore: () => jest.fn(),
+  useUserAsyncDownloadsStore: () => mockUpdateAsyncDownloads,
 }));
 jest.mock('utils/file', () => ({ InvalidDecryptKey: class extends Error {} }));
 jest.mock('react-hot-toast', () => ({
@@ -37,10 +37,15 @@ jest.mock('@auto-drive/ui', () => ({ Button: () => null }));
 import { ObjectDownloadModal } from '../../../src/components/molecules/ObjectDownloadModal';
 
 let stored: string[] = [];
+let failing = false;
 
 const lookup = new ApolloLink(
   ({ variables: { headCid } }) =>
     new Observable((observer) => {
+      if (failing) {
+        observer.error(new Error('Failed to fetch'));
+        return;
+      }
       const metadata = stored.includes(headCid)
         ? [
             {
@@ -94,6 +99,7 @@ beforeEach(() => {
   jest.spyOn(console, 'warn').mockImplementation(() => {});
   jest.spyOn(console, 'error').mockImplementation(() => {});
   stored = [];
+  failing = false;
 });
 
 describe('download window', () => {
@@ -104,6 +110,20 @@ describe('download window', () => {
 
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(mockToastError.mock.calls[0][0]).toBe('File not found');
+    expect(downloaded()).toEqual([]);
+  });
+
+  it('says the download failed and closes when the lookup fails', async () => {
+    stored = ['cid-1'];
+    failing = true;
+    const open = openModal();
+
+    await open('cid-1');
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(mockToastError.mock.calls[0][0]).toBe(
+      'Download failed. Please try again.',
+    );
     expect(downloaded()).toEqual([]);
   });
 
@@ -124,6 +144,7 @@ describe('download window', () => {
 
     await open('cid-1');
     await open(null);
+    expect(downloaded()).toEqual(['cid-1']);
     await open('cid-1');
 
     await waitFor(() => expect(downloaded()).toEqual(['cid-1', 'cid-1']));
