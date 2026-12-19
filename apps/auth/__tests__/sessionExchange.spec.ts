@@ -208,4 +208,19 @@ describe('Session exchange', () => {
     expect((await invalidate(refreshToken)).status).toBe(500)
     expect((await refresh(refreshToken)).status).toBe(200)
   })
+
+  it('leaves no session behind when a sign-in fails', async () => {
+    const user = await UsersUseCases.onboardUser(createUnonboardedUser())
+    if (!user) throw new Error('Failed to onboard user')
+    const sessionsBefore = await registeredSessions()
+    jest
+      .spyOn(UsersUseCases, 'getUserWithOrganization')
+      .mockRejectedValueOnce(new Error('connection terminated'))
+
+    const { response } = await signIn(user.oauthProvider, user.oauthUserId)
+
+    expect(response.status).toBe(500)
+    expect(response.headers.get('set-cookie')).toBeNull()
+    expect(await registeredSessions()).toBe(sessionsBefore)
+  })
 })

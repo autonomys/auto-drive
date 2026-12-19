@@ -91,4 +91,102 @@ describe('DeletionUseCases', () => {
       ).rejects.toThrow('User does not have admin privileges')
     })
   })
+
+  describe('an anonymised account', () => {
+    const onboard = async () => {
+      const user = await UsersUseCases.onboardUser(createUnonboardedUser())
+      if (!user) throw new Error('Failed to onboard user')
+      return user
+    }
+
+    // With the profile the provider gives for the person.
+    const signIn = (user: User) =>
+      UsersUseCases.getUserByOAuthUser({
+        provider: user.oauthProvider,
+        id: user.oauthUserId,
+        username: user.oauthUsername,
+        avatarUrl: user.oauthAvatarUrl,
+      })
+
+    const stored = (user: User) =>
+      UsersUseCases.getUserByPublicId(user.publicId)
+
+    // Every state the request can be left in once the account is anonymised.
+    it.each([
+      ['processing', async () => null],
+      ['completed', DeletionUseCases.markAsCompleted],
+      ['failed', DeletionUseCases.markAsFailed],
+    ])(
+      'keeps its anonymised profile at a sign-in, its request left %s',
+      async (_, finish) => {
+        const user = await onboard()
+        const request = await DeletionUseCases.requestDeletion(user)
+        await DeletionUseCases.markAsProcessing(request.id)
+        await DeletionUseCases.anonymiseUser(request.id)
+        await finish(request.id)
+        const anonymised = await stored(user)
+        expect(anonymised).toMatchObject({
+          oauthUsername: expect.stringMatching(/^deleted-user-[0-9a-f]{16}$/),
+          oauthAvatarUrl: '',
+        })
+
+        const signedIn = await signIn(user)
+
+        expect(signedIn).toEqual(anonymised)
+        expect(await stored(user)).toEqual(anonymised)
+      },
+    )
+
+    it('still takes a changed profile from the provider until then', async () => {
+      const user = await onboard()
+      await DeletionUseCases.requestDeletion(user)
+      const renamed = {
+        ...user,
+        oauthUsername: 'renamed',
+        oauthAvatarUrl: 'https://example.com/renamed.png',
+      }
+
+      const signedIn = await signIn(renamed)
+
+      expect(signedIn).toEqual(renamed)
+      expect(await stored(user)).toEqual(renamed)
+    })
+
+    it('still takes it for a user row that has no public ID', async () => {
+      const { oauthProvider, oauthUserId } = createUnonboardedUser()
+      const db = await getDatabase()
+      await db.query(
+        'INSERT INTO users.users (oauth_provider, oauth_user_id, oauth_username, oauth_avatar_url) VALUES ($1, $2, $3, $4)',
+        [
+          oauthProvider,
+          oauthUserId,
+          'before',
+          'https://example.com/before.png',
+        ],
+      )
+      const renamed = {
+        oauthUsername: 'renamed',
+        oauthAvatarUrl: 'https://example.com/renamed.png',
+      }
+
+      const signedIn = await UsersUseCases.getUserByOAuthUser({
+        provider: oauthProvider,
+        id: oauthUserId,
+        username: renamed.oauthUsername,
+        avatarUrl: renamed.oauthAvatarUrl,
+      })
+
+      expect(signedIn).toMatchObject({ ...renamed, publicId: null })
+      const { rows } = await db.query(
+        'SELECT oauth_username, oauth_avatar_url FROM users.users WHERE oauth_provider = $1 AND oauth_user_id = $2',
+        [oauthProvider, oauthUserId],
+      )
+      expect(rows).toEqual([
+        {
+          oauth_username: renamed.oauthUsername,
+          oauth_avatar_url: renamed.oauthAvatarUrl,
+        },
+      ])
+    })
+  })
 })

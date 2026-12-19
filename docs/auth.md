@@ -197,7 +197,7 @@ yarn workspace auth lambda:build
 
 #### `GET /users/list`: Lists all users (paginated)
 
-#### `GET /users/:publicId`: Gets user information by public ID
+#### `GET /users/:publicId`: Gets user information by public ID. `organizationId` is null for a user in no organization. Answers 404 for an unknown public ID
 
 #### `POST /users/batch`: Gets multiple users by publicIds (admin only)
 

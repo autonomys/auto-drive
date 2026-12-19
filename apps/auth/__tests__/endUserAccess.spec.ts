@@ -1,5 +1,5 @@
 import { jest } from '@jest/globals'
-import express, { Router } from 'express'
+import express from 'express'
 import { Server } from 'http'
 import { AddressInfo } from 'net'
 import { Wallet } from 'ethers'
@@ -25,27 +25,10 @@ import {
   addPartnerOrigin,
   signEnrollmentProof,
 } from './utils/enrollmentProof.js'
+import { routesOf } from './utils/routes.js'
 
 const WALLET = 'web3-wallet'
 const EXCHANGE = 'POST /users/@me/accessToken'
-
-type Layer = {
-  route?: { path: string; methods: Record<string, boolean> }
-}
-
-// Each route of a router as 'METHOD /path'.
-const routesOf = (prefix: string, router: Router) => [
-  ...new Set(
-    (router.stack as Layer[]).flatMap(({ route }) =>
-      route
-        ? Object.keys(route.methods)
-            // .all() only declares who may use a route.
-            .filter((method) => method !== '_all')
-            .map((method) => `${method.toUpperCase()} ${prefix}${route.path}`)
-        : [],
-    ),
-  ),
-]
 
 // The routes partner end users may use. Opening another one to them means
 // adding it here.

@@ -1,3 +1,4 @@
+import { createHash } from 'crypto'
 import {
   MaybeUser,
   MaybeUserWithOrganization,
@@ -9,16 +10,17 @@ import {
   userFromTable,
   UserOrPublicId,
   UserRole,
+  UserWithOrganization,
   deriveUserPublicId,
   SERVICE_USER_PROVIDER,
 } from '@auto-drive/models'
-import { usersRepository } from '../repositories/users.js'
+import { User as DBUser, usersRepository } from '../repositories/users.js'
 import {
   organizationMembersRepository,
   organizationRole,
   uploadQuotaBytes,
 } from '../repositories/organizationMembers.js'
-import { OrganizationsUseCases } from './organizations.js'
+import { OrganizationsUseCases, UserMembership } from './organizations.js'
 import { createLogger } from '../drivers/logger.js'
 import { withTransaction } from '../drivers/pg.js'
 import { OrganizationConflictError } from '../errors/organizations.js'
@@ -81,6 +83,26 @@ const resolveUser = async (
 
 export { deriveUserPublicId }
 
+const withMembership = (
+  user: User,
+  { organization, archivedAt, membership }: UserMembership,
+): UserWithOrganization => {
+  // When a partner organisation is archived, its end users keep the
+  // read-only access of removed end users.
+  const endUserRemovedAt =
+    membership.end_user_removed_at ??
+    (membership.role === OrganizationRole.PartnerEndUser ? archivedAt : null)
+
+  return {
+    ...user,
+    organizationId: organization.id,
+    organizationRole: organizationRole(membership),
+    customerReference: membership.customer_reference,
+    uploadQuotaBytes: uploadQuotaBytes(membership),
+    endUserRemovedAt: endUserRemovedAt?.toISOString() ?? null,
+  }
+}
+
 const getUserWithOrganization = async (
   user: UserOrPublicId,
 ): Promise<MaybeUserWithOrganization> => {
@@ -90,22 +112,26 @@ const getUserWithOrganization = async (
     return { ...resolvedUser, organizationId: null }
   }
 
-  const { organization, archivedAt, membership } =
-    await OrganizationsUseCases.getMembershipByUser(resolvedUser)
-  // When a partner organisation is archived, its end users keep the
-  // read-only access of removed end users.
-  const endUserRemovedAt =
-    membership.end_user_removed_at ??
-    (membership.role === OrganizationRole.PartnerEndUser ? archivedAt : null)
+  return withMembership(
+    resolvedUser,
+    await OrganizationsUseCases.getMembershipByUser(resolvedUser),
+  )
+}
 
-  return {
-    ...resolvedUser,
-    organizationId: organization.id,
-    organizationRole: organizationRole(membership),
-    customerReference: membership.customer_reference,
-    uploadQuotaBytes: uploadQuotaBytes(membership),
-    endUserRemovedAt: endUserRemovedAt?.toISOString() ?? null,
+// Null for an unknown public ID. A user in no organisation has
+// organizationId null, as in getUsersWithOrganizations.
+const findUserWithOrganization = async (
+  publicId: string,
+): Promise<UserWithOrganization | null> => {
+  const user = await getUserByPublicId(publicId)
+  if (!user) {
+    return null
   }
+
+  const membership = await OrganizationsUseCases.findMembershipByUser(user)
+  return membership
+    ? withMembership(user, membership)
+    : { ...user, organizationId: null }
 }
 
 const onboardUser = async (user: MaybeUser): Promise<User | undefined> => {
@@ -135,6 +161,33 @@ const onboardUser = async (user: MaybeUser): Promise<User | undefined> => {
   return updatedUser
 }
 
+// A sign-in recognises an anonymised account by this username, so it has to
+// stay what it was for the accounts anonymised so far.
+export const anonymisedUsername = (publicId: string): string => {
+  const hash = createHash('sha256').update(publicId).digest('hex').slice(0, 16)
+  return `deleted-user-${hash}`
+}
+
+// Anonymisation leaves a member in no organisation, and a partner's end user
+// in a closed membership until the partner enrols them again.
+const isAnonymised = async (dbUser: DBUser): Promise<boolean> => {
+  // The public_id column is nullable, and a row without one was never
+  // anonymised: a deletion request needs the public ID.
+  if (
+    !dbUser.public_id ||
+    dbUser.oauth_username !== anonymisedUsername(dbUser.public_id)
+  ) {
+    return false
+  }
+
+  const membership =
+    await organizationMembersRepository.getOrganizationMembershipByUser(
+      dbUser.oauth_provider,
+      dbUser.oauth_user_id,
+    )
+  return !membership || membership.end_user_closed_at !== null
+}
+
 const getUserByOAuthUser = async (user: OAuthUser): Promise<MaybeUser> => {
   const dbUser = await usersRepository.getUserByOAuthInformation(
     user.provider,
@@ -147,6 +200,18 @@ const getUserByOAuthUser = async (user: OAuthUser): Promise<MaybeUser> => {
       oauthUsername: user.username,
       oauthAvatarUrl: user.avatarUrl,
       role: UserRole.User,
+    })
+  }
+
+  // Signing in does not give an anonymised account its profile back.
+  if (await isAnonymised(dbUser)) {
+    return userFromTable({
+      oauthProvider: dbUser.oauth_provider,
+      oauthUserId: dbUser.oauth_user_id,
+      oauthUsername: dbUser.oauth_username,
+      oauthAvatarUrl: dbUser.oauth_avatar_url,
+      publicId: dbUser.public_id,
+      role: dbUser.role,
     })
   }
 
@@ -375,6 +440,7 @@ export const UsersUseCases = {
   resolveUser,
   initUser,
   getUserWithOrganization,
+  findUserWithOrganization,
   getUsersWithOrganizations,
   getPaginatedUserList,
 }

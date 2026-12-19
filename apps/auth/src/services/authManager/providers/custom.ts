@@ -139,14 +139,14 @@ const createAccessToken = async (
   })
 }
 
-const createRefreshToken = async (user: MaybeUser) => {
+const createRefreshToken = async (user: MaybeUser, id: string) => {
   const payload: CustomRefreshTokenPayload = {
     isRefreshToken: true,
     oauthProvider: user.oauthProvider,
     oauthUserId: user.oauthUserId,
     oauthUsername: user.oauthUsername,
     oauthAvatarUrl: user.oauthAvatarUrl,
-    id: v4(),
+    id,
   }
 
   await jwtTokenRegistry.addTokenToRegistry(payload.id)
@@ -155,11 +155,6 @@ const createRefreshToken = async (user: MaybeUser) => {
     expiresIn: '7d',
     algorithm: JWT_SECRET_ALGORITHM,
   })
-}
-
-const getIdFromRefreshToken = (refreshToken: string) => {
-  const decoded = jwt.decode(refreshToken) as CustomRefreshTokenPayload
-  return decoded.id
 }
 
 // Partner end users get no refresh token: they sign in again when their
@@ -174,10 +169,11 @@ const createSessionTokens = async (
     }
   }
 
-  const refreshToken = await createRefreshToken(user)
-  const refreshTokenId = getIdFromRefreshToken(refreshToken)
-
+  // The refresh token is registered last, so a sign-in that fails leaves no
+  // session behind.
+  const refreshTokenId = v4()
   const accessToken = await createAccessToken(user, refreshTokenId)
+  const refreshToken = await createRefreshToken(user, refreshTokenId)
 
   return { accessToken, refreshToken }
 }
