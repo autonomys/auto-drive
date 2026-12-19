@@ -16,6 +16,7 @@ const PROMPT = 'No preview due to the file being encrypted.';
 const mockSealPrefix = Buffer.from('sealed:');
 let mockDetectedType = 'application/octet-stream';
 let mockBeforeDetect = async () => {};
+let mockInflateTo: number | null = null;
 
 const mockStoredBytes = new Map<string, Buffer>();
 const mockNetwork = { id: 'mainnet' };
@@ -61,7 +62,8 @@ jest.mock('@autonomys/auto-dag-data', () => ({
     })(),
   decompressFile: (input: AsyncIterable<Buffer>) =>
     (async function* () {
-      yield mockInflateSync(await mockCollect(input));
+      const inflated = mockInflateSync(await mockCollect(input));
+      yield mockInflateTo === null ? inflated : Buffer.alloc(mockInflateTo);
     })(),
 }));
 jest.mock('@autonomys/auto-utils', () => ({
@@ -101,6 +103,7 @@ const blobsByUrl = new Map<string, Blob>();
 beforeEach(() => {
   mockDetectedType = 'application/octet-stream';
   mockBeforeDetect = async () => {};
+  mockInflateTo = null;
   mockStoredBytes.clear();
   mockApi.downloadObject.mockClear();
   blobsByUrl.clear();
@@ -440,5 +443,44 @@ describe('encrypted file preview', () => {
       await screen.findByText(/Invalid password or decryption failed/),
     ).toBeTruthy();
     expect(screen.queryByText('View on gateway')).toBeNull();
+  });
+});
+
+describe('preview size limit', () => {
+  const overLimit = 100 * 1024 * 1024 + 1;
+
+  it('says an encrypted file is too large instead of asking for the password again', async () => {
+    mockInflateTo = overLimit;
+    render(
+      <FilePreview
+        metadata={encryptedFile('cid', 'notes.txt', 'text/plain', 'notes')}
+      />,
+    );
+
+    await submitPassword('Decrypt File', mockPassword);
+
+    expect(
+      await screen.findByText(/File is too large to preview/),
+    ).toBeTruthy();
+    expect(screen.queryByText(PROMPT)).toBeNull();
+  });
+
+  it('shows no preview for a compressed file that inflates past the limit', async () => {
+    mockInflateTo = overLimit;
+    const metadata = encryptedFile('cid', 'notes.txt', 'text/plain', 'notes');
+    mockStoredBytes.set('cid', deflateSync(Buffer.from('notes')));
+    render(
+      <FilePreview
+        metadata={{
+          ...metadata,
+          uploadOptions: { compression: metadata.uploadOptions!.compression },
+        }}
+      />,
+    );
+
+    expect(await screen.findByText('File is not previewable')).toBeTruthy();
+    expect(mockApi.downloadObject).toHaveBeenCalled();
+    // No blob URL: nothing was handed to a viewer.
+    expect(blobsByUrl.size).toBe(0);
   });
 });
