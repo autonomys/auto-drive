@@ -75,13 +75,16 @@ describe('GET /intents/mispayments', () => {
     })
   })
 
-  it.each(['?limit=0', '?limit=201', '?offset=-1', '?reason=other'])(
-    'refuses %s',
-    async (query) => {
-      const res = await list(query)
+  it.each([
+    '?limit=0',
+    '?limit=201',
+    '?offset=-1',
+    '?offset=10000000000000000000',
+    '?reason=other',
+  ])('refuses %s', async (query) => {
+    const res = await list(query)
 
-      expect(res.status).toBe(400)
-      expect(getMispayments).not.toHaveBeenCalled()
-    },
-  )
+    expect(res.status).toBe(400)
+    expect(getMispayments).not.toHaveBeenCalled()
+  })
 })

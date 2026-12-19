@@ -162,7 +162,12 @@ intentsController.get(
 
 const mispaymentsQuery = z.object({
   limit: z.coerce.number().int().min(1).max(200).default(200),
-  offset: z.coerce.number().int().min(0).default(0),
+  offset: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .max(Number.MAX_SAFE_INTEGER)
+    .default(0),
   reason: z.nativeEnum(IntentMispaymentReason).optional(),
 })
 
