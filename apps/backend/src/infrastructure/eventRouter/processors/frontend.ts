@@ -7,7 +7,6 @@ import { UploadsUseCases } from '../../../core/uploads/uploads.js'
 import { Rabbit } from '../../drivers/rabbit.js'
 import { Task } from '../tasks.js'
 import { createHandlerWithRetries } from '../utils.js'
-import { paymentManager } from '../../services/paymentManager/index.js'
 
 export const frontendErrorPublishedQueue = 'frontend-errors'
 
@@ -37,7 +36,8 @@ export const processFrontendTask = createHandlerWithRetries(
     } else if (id === 'tag-upload') {
       return UploadsUseCases.tagUpload(params.cid)
     } else if (id === 'watch-intent-tx') {
-      return paymentManager.watchTransaction(params.txHash, params.paymentMethod)
+      // Enqueued here before payments had their own queue.
+      return Rabbit.publish('payment-manager', task)
     } else if (id === 'reconcile-archival') {
       return ReconciliationUseCases.processReconciliation()
     } else if (id === 'recover-publishing') {
