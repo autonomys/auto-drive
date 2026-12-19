@@ -6,7 +6,12 @@ import { handleInternalErrorResult } from '../../shared/utils/neverthrow.js'
 import { handleError } from '../../errors/index.js'
 import { config } from '../../config.js'
 import { hasGoogleAuth } from '../../core/featureFlags/index.js'
-import { Intent, IntentMispayment } from '@auto-drive/models'
+import {
+  Intent,
+  IntentMispayment,
+  IntentMispaymentReason,
+} from '@auto-drive/models'
+import { z } from 'zod'
 
 export const intentsController = Router()
 
@@ -141,7 +146,7 @@ intentsController.get(
 )
 
 // ---------------------------------------------------------------------------
-// GET /intents/mispayments  (admin only)
+// GET /intents/mispayments?limit=&offset=&reason=  (admin only)
 // Lists on-chain payments written down for admin review. Mostly payments refused
 // rather than attached to an intent — an unknown intent id, the wrong asset, a
 // lapsed price lock, an intent another transfer already settled. The intent
@@ -155,6 +160,12 @@ intentsController.get(
 // NOTE: like /over-cap, this static route must be registered BEFORE GET /:id.
 // ---------------------------------------------------------------------------
 
+const mispaymentsQuery = z.object({
+  limit: z.coerce.number().int().min(1).max(200).default(200),
+  offset: z.coerce.number().int().min(0).default(0),
+  reason: z.nativeEnum(IntentMispaymentReason).optional(),
+})
+
 intentsController.get(
   '/mispayments',
   asyncSafeHandler(async (req, res) => {
@@ -163,8 +174,17 @@ intentsController.get(
       return
     }
 
+    const query = mispaymentsQuery.safeParse(req.query)
+    if (!query.success) {
+      res.status(400).json({
+        error:
+          'limit must be 1 to 200, offset a non-negative integer, and reason a known mispayment reason',
+      })
+      return
+    }
+
     const result = await handleInternalErrorResult(
-      IntentsUseCases.getMispayments(user),
+      IntentsUseCases.getMispayments(user, query.data),
       'Failed to get mispayments',
     )
     if (result.isErr()) {
