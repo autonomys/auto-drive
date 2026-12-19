@@ -1,4 +1,12 @@
-import { describe, it, expect, beforeAll, afterAll } from '@jest/globals'
+import {
+  describe,
+  it,
+  expect,
+  jest,
+  beforeAll,
+  afterAll,
+  afterEach,
+} from '@jest/globals'
 import { UploadStatusUseCases } from '../../../src/core/objects/uploadStatus.js'
 import {
   nodesRepository,
@@ -10,7 +18,8 @@ import { MetadataType } from '@autonomys/auto-dag-data'
 import { v4 } from 'uuid'
 import { uploadsRepository } from '../../../src/infrastructure/repositories/uploads/uploads.js'
 import { blockstoreRepository } from '../../../src/infrastructure/repositories/uploads/blockstore.js'
-import { createMockUser } from '../../utils/mocks.js'
+import { UploadsUseCases } from '../../../src/core/uploads/uploads.js'
+import { createMockUser, mockRabbitPublish } from '../../utils/mocks.js'
 
 describe('UploadStatusUseCases.getUploadStatus', () => {
   // Each case saves its own root, so any one of them can run on its own.
@@ -40,6 +49,10 @@ describe('UploadStatusUseCases.getUploadStatus', () => {
 
   afterAll(async () => {
     await dbMigration.down()
+  })
+
+  afterEach(() => {
+    jest.restoreAllMocks()
   })
 
   it('reports the first block but no last block while publishing', async () => {
@@ -163,5 +176,33 @@ describe('UploadStatusUseCases.getUploadStatus', () => {
       minimumBlockDepth: null,
       maximumBlockDepth: null,
     })
+  })
+
+  it('does not answer 0 of 0 when the migration finishes between its reads', async () => {
+    mockRabbitPublish()
+    const user = createMockUser()
+    const upload = await UploadsUseCases.createFileUpload(
+      user,
+      'a.txt',
+      null,
+      null,
+    )
+    await UploadsUseCases.uploadChunk(user, upload.id, 0, Buffer.from('abc'))
+    const cid = await UploadsUseCases.completeUpload(user, upload.id)
+
+    const countNodes = nodesRepository.getNodeCount
+    jest
+      .spyOn(nodesRepository, 'getNodeCount')
+      .mockImplementationOnce(async (...args) => {
+        const counts = await countNodes(...args)
+        await UploadsUseCases.processMigration(upload.id)
+        return counts
+      })
+
+    const during = await UploadStatusUseCases.getUploadStatus(cid)
+    const after = await UploadStatusUseCases.getUploadStatus(cid)
+
+    expect(during.totalNodes).toBeNull()
+    expect(after.totalNodes).toBeGreaterThan(0)
   })
 })

@@ -7,6 +7,9 @@ const logger = createLogger('useCases:objects:uploadStatus')
 
 const getUploadStatus = async (cid: string): Promise<ObjectUploadState> => {
   logger.debug('Fetching upload status (cid=%s)', cid)
+  // Read before the counts, so a migration that finishes in between shows up
+  // in the counts rather than in neither.
+  const uploadStatus = await uploadsRepository.getStatusByCID(cid)
   const {
     totalCount,
     publishedCount,
@@ -17,10 +20,6 @@ const getUploadStatus = async (cid: string): Promise<ObjectUploadState> => {
     rootCid: cid,
   })
 
-  // Any account's unfinished upload can hold this CID, so upload rows only
-  // answer for an object that has no nodes yet.
-  const uploadStatus =
-    totalCount === 0 ? await uploadsRepository.getStatusByCID(cid) : null
   // COMPLETING and FAILED are included deliberately: an upload row still exists
   // for both (only a successful migration removes the artifacts) and neither has
   // written any nodes, so the counting path below would report 0 uploaded of 0
@@ -38,7 +37,11 @@ const getUploadStatus = async (cid: string): Promise<ObjectUploadState> => {
   // field plus frontend work; until then a FAILED upload reads as Processing,
   // and auto_drive_upload_migration_unrecoverable (emitted where the upload is
   // parked) is what makes it visible to us.
+  //
+  // Any account's unfinished upload can hold this CID, so an upload row only
+  // counts while the object has no nodes.
   const hasNoNodesYet =
+    totalCount === 0 &&
     uploadStatus &&
     [
       UploadStatus.MIGRATING,
