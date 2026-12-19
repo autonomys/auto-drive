@@ -629,7 +629,7 @@ const acceptInvitation = async (
   if (roleOf(organization.value, sender) !== OrganizationRole.Admin) {
     const senderUser = await AuthManager.getUserFromPublicId(sender)
     if (!senderUser?.organizationId || senderUser.role !== UserRole.Admin) {
-      await organizationInvitationsRepository.revoke(invitationId, null)
+      await organizationInvitationsRepository.lapse(invitation)
       return err(
         new ConflictError(
           'This invitation is no longer valid. Ask the organization for a new one.',
