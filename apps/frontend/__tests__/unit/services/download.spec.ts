@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { Buffer } from 'buffer';
 
 const mockStreamSaver = {
+  mitm: 'https://jimmywarting.github.io/StreamSaver.js/mitm.html?version=2.0.0',
   createWriteStream: jest.fn(() => ({
     getWriter: () => ({ write: jest.fn() }),
   })),
@@ -17,7 +18,10 @@ jest.mock('@/utils/auth', () => ({
   getAuthSession: jest.fn(async () => null),
 }));
 
-import { createDownloadService } from '../../../src/services/download';
+import {
+  createDownloadService,
+  STREAMSAVER_MITM,
+} from '../../../src/services/download';
 
 const api = {
   fetchUploadedObjectMetadata: jest.fn(async () => ({
@@ -64,5 +68,15 @@ describe('download service', () => {
       ['data-cid', expect.objectContaining({ password: undefined })],
     ]);
     expect(openDatabase).not.toHaveBeenCalled();
+  });
+
+  it("uses StreamSaver's helper page from the app's own origin", async () => {
+    const { fetchFile } = createDownloadService(api as never);
+
+    await fetchFile('cid', { password: 'secret' });
+
+    expect(STREAMSAVER_MITM).toBe('/streamsaver/mitm.html');
+    expect(mockStreamSaver.mitm).toBe(STREAMSAVER_MITM);
+    expect(mockStreamSaver.createWriteStream).toHaveBeenCalled();
   });
 });

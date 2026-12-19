@@ -22,6 +22,18 @@ export interface DownloadApi {
   fetchFile: (cid: string, options?: DownloadOptions) => Promise<void>;
 }
 
+// StreamSaver's helper page, copied into public/streamsaver.
+export const STREAMSAVER_MITM = '/streamsaver/mitm.html';
+
+const loadStreamSaver = async () => {
+  const streamSaver = await import('streamsaver');
+  // StreamSaver reads its settings from its CommonJS exports, which a dynamic
+  // import exposes as `default` (the namespace object is read-only).
+  (streamSaver as unknown as { default: { mitm: string } }).default.mitm =
+    STREAMSAVER_MITM;
+  return streamSaver;
+};
+
 export const createDownloadService = (api: Api) => {
   const fetchFile = async (cid: string, options?: DownloadOptions) => {
     const { password, skipDecryption, onProgress } = options ?? {};
@@ -52,7 +64,7 @@ export const createDownloadService = (api: Api) => {
     const { metadata } = await api.fetchUploadedObjectMetadata(cid);
     const totalSize = Number(metadata.totalSize);
 
-    const StreamSaver = await import('streamsaver');
+    const StreamSaver = await loadStreamSaver();
 
     const session = await getAuthSession().catch(() => null);
     const hasSession = !!session?.accessToken && !!session?.authProvider;

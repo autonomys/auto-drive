@@ -72,13 +72,15 @@ const serialize = (directives) =>
  * stricter enforced policy would break before it is turned on.
  *
  * @param {NodeJS.ProcessEnv} [env]
+ * @param {{ framedByApp?: boolean }} [options] for pages the app shows in a
+ *   frame of its own
  * @returns {{ key: string, value: string }[]}
  */
-const securityHeaders = (env = process.env) => {
+const securityHeaders = (env = process.env, { framedByApp = false } = {}) => {
   const previews = previewSources(env);
 
   const enforced = {
-    'frame-ancestors': [keyword('none')],
+    'frame-ancestors': [keyword(framedByApp ? 'self' : 'none')],
     'base-uri': [keyword('none')],
     // next-auth's built-in sign-in page posts to itself and then redirects to
     // the provider, and Chrome applies form-action to that redirect.
@@ -132,7 +134,7 @@ const securityHeaders = (env = process.env) => {
     'frame-src': [
       ...previews,
       // StreamSaver's download helper page.
-      'https://jimmywarting.github.io',
+      keyword('self'),
       'https://verify.walletconnect.org',
       'https://verify.walletconnect.com',
     ],
