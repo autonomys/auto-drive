@@ -223,4 +223,24 @@ describe('Session exchange', () => {
     expect(response.headers.get('set-cookie')).toBeNull()
     expect(await registeredSessions()).toBe(sessionsBefore)
   })
+
+  it('leaves no session behind when the refresh token cannot be signed', async () => {
+    const user = await UsersUseCases.onboardUser(createUnonboardedUser())
+    if (!user) throw new Error('Failed to onboard user')
+    const sessionsBefore = await registeredSessions()
+    // The access token is signed first.
+    const sign = jwt.sign
+    jest
+      .spyOn(jwt, 'sign')
+      .mockImplementationOnce(sign)
+      .mockImplementationOnce(() => {
+        throw new Error('signing failed')
+      })
+
+    const { response } = await signIn(user.oauthProvider, user.oauthUserId)
+
+    expect(response.status).toBe(500)
+    expect(response.headers.get('set-cookie')).toBeNull()
+    expect(await registeredSessions()).toBe(sessionsBefore)
+  })
 })

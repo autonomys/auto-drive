@@ -1,7 +1,9 @@
+import { jest } from '@jest/globals'
 import { DeletionUseCases } from '../src/useCases/deletion.js'
 import { UsersUseCases } from '../src/useCases/users.js'
 import { DeletionRequestStatus, User } from '@auto-drive/models'
 import { closeDatabase, getDatabase } from '../src/drivers/pg.js'
+import { usersRepository } from '../src/repositories/users.js'
 import { dbMigration } from './utils/dbMigrate.js'
 import { createUnonboardedUser } from './utils/mocks.js'
 
@@ -137,6 +139,34 @@ describe('DeletionUseCases', () => {
       },
     )
 
+    it('keeps it when a sign-in overlaps the anonymisation', async () => {
+      const user = await onboard()
+      const request = await DeletionUseCases.requestDeletion(user)
+      await DeletionUseCases.markAsProcessing(request.id)
+      // The sign-in has read the row by the time the account is anonymised.
+      const read = usersRepository.getUserByOAuthInformation
+      const overlap = jest
+        .spyOn(usersRepository, 'getUserByOAuthInformation')
+        .mockImplementationOnce(async (provider, id) => {
+          const row = await read(provider, id)
+          await DeletionUseCases.anonymiseUser(request.id)
+          return row
+        })
+
+      const signedIn = await signIn({
+        ...user,
+        oauthUsername: 'renamed',
+        oauthAvatarUrl: 'https://example.com/renamed.png',
+      }).finally(() => overlap.mockRestore())
+
+      const anonymised = await stored(user)
+      expect(anonymised).toMatchObject({
+        oauthUsername: expect.stringMatching(/^deleted-user-[0-9a-f]{16}$/),
+        oauthAvatarUrl: '',
+      })
+      expect(signedIn).toEqual(anonymised)
+    })
+
     it('still takes a changed profile from the provider until then', async () => {
       const user = await onboard()
       await DeletionUseCases.requestDeletion(user)
@@ -185,6 +215,33 @@ describe('DeletionUseCases', () => {
         {
           oauth_username: renamed.oauthUsername,
           oauth_avatar_url: renamed.oauthAvatarUrl,
+        },
+      ])
+    })
+
+    it('still takes it for a user row that has no username', async () => {
+      const { oauthProvider, oauthUserId } = createUnonboardedUser()
+      const db = await getDatabase()
+      await db.query(
+        'INSERT INTO users.users (oauth_provider, oauth_user_id) VALUES ($1, $2)',
+        [oauthProvider, oauthUserId],
+      )
+
+      await UsersUseCases.getUserByOAuthUser({
+        provider: oauthProvider,
+        id: oauthUserId,
+        username: 'named',
+        avatarUrl: 'https://example.com/named.png',
+      })
+
+      const { rows } = await db.query(
+        'SELECT oauth_username, oauth_avatar_url FROM users.users WHERE oauth_provider = $1 AND oauth_user_id = $2',
+        [oauthProvider, oauthUserId],
+      )
+      expect(rows).toEqual([
+        {
+          oauth_username: 'named',
+          oauth_avatar_url: 'https://example.com/named.png',
         },
       ])
     })

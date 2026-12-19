@@ -149,12 +149,13 @@ const createRefreshToken = async (user: MaybeUser, id: string) => {
     id,
   }
 
-  await jwtTokenRegistry.addTokenToRegistry(payload.id)
-
-  return jwt.sign(payload, JWT_SECRET, {
+  const refreshToken = jwt.sign(payload, JWT_SECRET, {
     expiresIn: '7d',
     algorithm: JWT_SECRET_ALGORITHM,
   })
+  await jwtTokenRegistry.addTokenToRegistry(payload.id)
+
+  return refreshToken
 }
 
 // Partner end users get no refresh token: they sign in again when their

@@ -215,18 +215,21 @@ const getUserByOAuthUser = async (user: OAuthUser): Promise<MaybeUser> => {
     })
   }
 
-  // If the user has a username and has been updated, update the username
-  if (user.username && dbUser.oauth_username !== user.username) {
-    await usersRepository.updateUsername(user.provider, user.id, user.username)
-  }
-
-  // If the user has an avatar url and has been updated, update the avatar url
-  if (user.avatarUrl && dbUser.oauth_avatar_url !== user.avatarUrl) {
-    await usersRepository.updateAvatarUrl(
+  const username = user.username || dbUser.oauth_username
+  const avatarUrl = user.avatarUrl || dbUser.oauth_avatar_url
+  if (
+    username !== dbUser.oauth_username ||
+    avatarUrl !== dbUser.oauth_avatar_url
+  ) {
+    const updated = await usersRepository.updateProfile(
       user.provider,
       user.id,
-      user.avatarUrl,
+      { oauth_username: username, oauth_avatar_url: avatarUrl },
+      dbUser.oauth_username,
     )
+    // The row changed after it was read, as when the account is anonymised
+    // meanwhile, so the sign-in starts again from the row as it is now.
+    if (!updated) return getUserByOAuthUser(user)
   }
 
   return userFromTable({
