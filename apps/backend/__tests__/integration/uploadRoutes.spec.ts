@@ -251,6 +251,21 @@ describe('Upload routes answer client errors with their own status', () => {
     })
   })
 
+  it('POST /uploads/folder answers 402 when no upload credits are left', async () => {
+    const response = await postJson(
+      '/uploads/folder',
+      {
+        fileTree: { name: 'f', type: 'folder', id: 'f', children: [] },
+        uploadOptions: null,
+      },
+      authHeaders('no-credits'),
+    )
+    expect({ status: response.status, body: await response.json() }).toEqual({
+      status: 402,
+      body: { error: 'Not enough upload credits' },
+    })
+  })
+
   describe('POST /uploads/file/:uploadId/chunk', () => {
     it('answers 400 when a processed part is replaced with different content', async () => {
       const upload = await createUpload()

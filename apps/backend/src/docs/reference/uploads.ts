@@ -1,3 +1,5 @@
+import { config } from '../../config.js'
+import { MAX_FOLDER_DEPTH } from '../../core/uploads/folderTree.js'
 import { autoDriveServers } from './servers.js'
 
 const customerReferenceHeader = {
@@ -64,6 +66,7 @@ export const uploads = {
     '/uploads/folder': {
       post: {
         summary: 'Uploads - Create a new folder upload',
+        description: `The file tree lists every file and sub-folder. A folder can have at most ${config.express.uploadFolderMaxEntries} files and sub-folders, of which at most ${config.express.uploadFolderMaxSubFolders} can be sub-folders, nested at most ${MAX_FOLDER_DEPTH} levels deep. Upload a larger folder in parts, or as one archive.`,
         tags: ['Auto Drive API'],
         servers: autoDriveServers,
         parameters: [customerReferenceHeader],
@@ -98,7 +101,16 @@ export const uploads = {
             },
           },
           '400': {
-            description: 'Invalid input',
+            description:
+              'Invalid input, or the folder has too many files or sub-folders or is nested too deep',
+          },
+          '402': {
+            description:
+              'No upload credits left, or the daily upload limit or the end user\'s upload quota is used up. A folder created before that can still be completed.',
+          },
+          '413': {
+            description:
+              'The request body is too large. It can hold 300 bytes for each file and sub-folder allowed.',
           },
           '500': {
             description: 'Failed to create upload',

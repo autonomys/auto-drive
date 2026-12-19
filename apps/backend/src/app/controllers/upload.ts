@@ -18,6 +18,7 @@ import { handleInternalError } from '../../shared/utils/neverthrow.js'
 import { BadRequestError, handleError } from '../../errors/index.js'
 import { config } from '../../config.js'
 import { parseCustomerReference } from '../../core/uploads/customerReference.js'
+import { checkFolderTreeSize } from '../../core/uploads/folderTree.js'
 import { err, ok, Result } from 'neverthrow'
 
 const logger = createLogger('http:controllers:upload')
@@ -30,7 +31,7 @@ const CUSTOMER_REFERENCE_HEADER = 'x-customer-reference'
 // apis/frontendApp.ts mounts this router before its body parsers, so each route
 // reads its JSON body here, after the credential check. Resolves false once it
 // has answered a body it could not read. The limit defaults to 100 KB.
-const readJson = (req: Request, res: Response, limit?: string) =>
+const readJson = (req: Request, res: Response, limit?: number) =>
   new Promise<boolean>((resolve) => {
     json({ limit })(req, res, (err?: { status?: number; message?: string }) => {
       if (err) {
@@ -39,6 +40,22 @@ const readJson = (req: Request, res: Response, limit?: string) =>
       resolve(!err)
     })
   })
+
+// An entry of a folder tree holds its full path, as its id. The SDK sends 100 to
+// 200 bytes for each.
+const FOLDER_TREE_BYTES_PER_ENTRY = 300
+
+// A body can have an issue for each of its entries, and an issue can hold text
+// from the body, so only the start of it is logged.
+const summarizeIssues = ({ issues }: z.ZodError) => ({
+  issueCount: issues.length,
+  firstIssues: issues
+    .slice(0, 3)
+    .map(
+      ({ message, path }) =>
+        `${message.slice(0, 100)} at "${path.join('.').slice(0, 100)}"`,
+    ),
+})
 
 // The MIME type a file upload is created with: a string, or none. false counts
 // as none, as mime-types' lookup() answers it for an unknown type. Anything
@@ -170,29 +187,42 @@ uploadController.post(
     if (!user) {
       return
     }
-    // A folder tree grows with the number of files in it.
-    if (!(await readJson(req, res, config.express.requestSizeLimit))) {
+    const {
+      uploadFolderMaxEntries: maxEntries,
+      uploadFolderMaxSubFolders: maxSubFolders,
+    } = config.express
+    if (
+      !(await readJson(req, res, maxEntries * FOLDER_TREE_BYTES_PER_ENTRY))
+    ) {
       return
     }
     const { fileTree, uploadOptions } = req.body
+    const treeSize = checkFolderTreeSize(fileTree, {
+      maxEntries,
+      maxSubFolders,
+    })
+    if (treeSize.isErr()) {
+      logger.warn('Folder upload refused: %s', treeSize.error.message)
+      handleError(treeSize.error, res)
+      return
+    }
     const safeFileTree = FolderTreeFolderSchema.safeParse(fileTree)
     if (!safeFileTree.success) {
-      logger.error('Invalid file tree', {
-        error: safeFileTree.error,
-      })
+      logger.error('Invalid file tree', summarizeIssues(safeFileTree.error))
       res.status(400).json({
         error: 'Invalid file tree',
       })
       return
     }
 
-    const safeUploadOptions = z
-      .union([uploadOptionsSchema, z.null()])
+    const safeUploadOptions = uploadOptionsSchema
+      .nullable()
       .safeParse(uploadOptions)
     if (!safeUploadOptions.success) {
-      logger.error('Invalid upload options', {
-        error: safeUploadOptions.error,
-      })
+      logger.error(
+        'Invalid upload options',
+        summarizeIssues(safeUploadOptions.error),
+      )
       res.status(400).json({
         error: 'Invalid upload options',
       })
@@ -271,13 +301,14 @@ uploadController.post(
       return
     }
 
-    const safeUploadOptions = z
-      .union([uploadOptionsSchema, z.null()])
+    const safeUploadOptions = uploadOptionsSchema
+      .nullable()
       .safeParse(uploadOptions)
     if (!safeUploadOptions.success) {
-      logger.error('Invalid upload options', {
-        error: safeUploadOptions.error,
-      })
+      logger.error(
+        'Invalid upload options',
+        summarizeIssues(safeUploadOptions.error),
+      )
       res.status(400).json({
         error: 'Invalid upload options',
       })
