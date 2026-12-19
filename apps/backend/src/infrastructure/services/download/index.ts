@@ -25,11 +25,16 @@ const fsCache = createFileCache(
   }),
 )
 
+interface InFlightRetrieval {
+  cached: Promise<void>
+  hasWaitingRequests: boolean
+}
+
 // Full retrievals from the source that are still filling the caches, by CID. A
 // later request for the same CID waits for the entry and then reads the caches,
-// so overlapping requests cost one retrieval. An entry settles once both cache
+// so overlapping requests cost one retrieval. `cached` settles once both cache
 // writes have, and rejects with the retrieval's error.
-const inFlightRetrievals = new Map<string, Promise<void>>()
+const inFlightRetrievals = new Map<string, InFlightRetrieval>()
 
 const getFromCaches = async (
   cid: string,
@@ -75,7 +80,7 @@ const retrieveFromSource = async (
 
   const data = await FilesUseCases.retrieveObject(metadata, options)
 
-  return { data, size: BigInt(metadata.totalSize) }
+  return { data, size: BigInt(metadata.totalSize), type: metadata.type }
 }
 
 const forkIntoCaches = async (
@@ -133,7 +138,7 @@ const forkIntoCaches = async (
 
 const startSharedRetrieval = async (cid: string): Promise<Readable> => {
   const retrieval = (async () => {
-    const { data, size } = await retrieveFromSource(cid, {})
+    const { data, size, type } = await retrieveFromSource(cid, {})
     const guarded = withInactivityTimeout(
       data,
       config.params.downloadInactivityTimeoutMs,
@@ -141,17 +146,30 @@ const startSharedRetrieval = async (cid: string): Promise<Readable> => {
         config.params.downloadInactivityTimeoutMs / 1000
       }s`,
     )
-    return forkIntoCaches(cid, guarded, size)
+    const forked = await forkIntoCaches(cid, guarded, size)
+    if (type === 'folder') {
+      // Filling the caches alone is no reason to go on reading a whole folder.
+      forked.response.once('close', () => {
+        if (!guarded.readableEnded && !inFlight.hasWaitingRequests) {
+          forget()
+          guarded.destroy(new Error('The only client left before the zip ended'))
+        }
+      })
+    }
+    return forked
   })()
-  const cached = retrieval.then(({ cached }) => cached)
+  const inFlight: InFlightRetrieval = {
+    cached: retrieval.then(({ cached }) => cached),
+    hasWaitingRequests: false,
+  }
 
-  inFlightRetrievals.set(cid, cached)
+  inFlightRetrievals.set(cid, inFlight)
   const forget = () => {
-    if (inFlightRetrievals.get(cid) === cached) {
+    if (inFlightRetrievals.get(cid) === inFlight) {
       inFlightRetrievals.delete(cid)
     }
   }
-  cached.then(forget, forget)
+  inFlight.cached.then(forget, forget)
 
   const { response } = await retrieval
   return response
@@ -183,7 +201,8 @@ export const downloadService = {
     }
 
     logger.info('Waiting for the in-flight retrieval of cid %s', cid)
-    await inFlight
+    inFlight.hasWaitingRequests = true
+    await inFlight.cached
     return downloadService.download(cid, options)
   },
   handleCache: async (

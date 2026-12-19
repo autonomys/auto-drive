@@ -356,6 +356,11 @@ export const config = {
     dir: env('CACHE_DIR', './.cache'),
     maxSize: Number(env('CACHE_MAX_SIZE', DEFAULT_CACHE_MAX_SIZE.toString())),
     ttl: Number(env('CACHE_TTL', DEFAULT_CACHE_TTL.toString())),
+    // A folder larger than this is zipped when it is first downloaded, not
+    // after its upload.
+    maxPrebuiltZipSize: Number(
+      env('CACHE_MAX_PREBUILT_ZIP_SIZE', ONE_HUNDRED_MiB.toString()),
+    ),
   },
   rabbitmq: {
     url: env('RABBITMQ_URL'),
