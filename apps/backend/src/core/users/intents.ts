@@ -1563,11 +1563,14 @@ const getOverCapIntents = async (executor: User) => {
 // were credited normally, and the row exists only because no other one records
 // that the amount paid differed from the amount quoted. Filter on `reason` before
 // working the list as a queue.
-const getMispayments = async (executor: User) => {
+const getMispayments = async (
+  executor: User,
+  options?: Parameters<typeof intentMispaymentsRepository.list>[0],
+) => {
   if (executor.role !== UserRole.Admin) {
     return err(new ForbiddenError('Admin access required'))
   }
-  return ok(await intentMispaymentsRepository.list())
+  return ok(await intentMispaymentsRepository.list(options))
 }
 
 // Resets an OVER_CAP intent back to CONFIRMED so the payment manager polling

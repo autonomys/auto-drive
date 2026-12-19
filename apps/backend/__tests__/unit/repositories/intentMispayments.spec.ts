@@ -149,4 +149,35 @@ describe('Intent Mispayments Repository', () => {
       )
     }
   })
+
+  it('lists only the reason asked for', async () => {
+    await intentMispaymentsRepository.record({
+      intentId: '0xlapsed',
+      reason: IntentMispaymentReason.INTENT_EXPIRED,
+      tokenAmount: 1n,
+      txHash: '0xlapsedtx',
+      logIndex: 0,
+    })
+
+    const listed = await intentMispaymentsRepository.list({
+      reason: IntentMispaymentReason.INTENT_EXPIRED,
+    })
+
+    expect(listed.map((m) => m.intentId)).toEqual(['0xlapsed'])
+  })
+
+  it('pages through the list in the same order', async () => {
+    const all = await intentMispaymentsRepository.list()
+    expect(all.length).toBeGreaterThan(3)
+
+    const first = await intentMispaymentsRepository.list({ limit: 2 })
+    const second = await intentMispaymentsRepository.list({
+      limit: 2,
+      offset: 2,
+    })
+
+    expect([...first, ...second].map((m) => m.id)).toEqual(
+      all.slice(0, 4).map((m) => m.id),
+    )
+  })
 })

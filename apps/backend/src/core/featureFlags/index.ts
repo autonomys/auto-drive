@@ -77,7 +77,6 @@ const isActive = (key: string, value: FeatureFlag, user: User | null) => {
 const isStaffDomain = (user: User | null) => {
   return Boolean(
     user &&
-      user.oauthProvider !== 'web3-wallet' &&
       config.featureFlags.staffDomains.some(
         (domain) =>
           user.oauthUsername &&
@@ -89,7 +88,6 @@ const isStaffDomain = (user: User | null) => {
 const isStaffUsername = (user: User | null) => {
   return Boolean(
     user &&
-      user.oauthProvider !== 'web3-wallet' &&
       config.featureFlags.allowlistedUsernames.some(
         (username) => username === user.oauthUsername?.toLowerCase(),
       ),
@@ -98,7 +96,7 @@ const isStaffUsername = (user: User | null) => {
 
 const isStaff = (user: User | null) => {
   logger.debug('Checking if user is employee:', user)
-  return Boolean(user && (isStaffDomain(user) || isStaffUsername(user)))
+  return hasGoogleAuth(user) && (isStaffDomain(user) || isStaffUsername(user))
 }
 
 export const FeatureFlagsUseCases = {
