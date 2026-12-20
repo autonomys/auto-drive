@@ -25,11 +25,10 @@ let isRunning = false
  *   inserts only the nodes the root does not have yet, so a sequential re-drive
  *   (after a failed/partial run or a worker restart) is idempotent rather than
  *   duplicating rows (nodes.cid has no unique constraint); and processMigration
- *   skips an upload while a migration for the same root is already running, so
- *   a concurrent re-drive can't race it. A skipped upload stays MIGRATING and
- *   is picked up again here. The staleness window just makes re-drives of
- *   healthy in-flight migrations rare (isTaskQueueBusy can't see an unacked
- *   in-flight migrate).
+ *   runs one migration per root at a time and skips an upload that is already
+ *   running or waiting, so a concurrent re-drive can't race it. The staleness
+ *   window just makes re-drives of healthy in-flight migrations rare
+ *   (isTaskQueueBusy can't see an unacked in-flight migrate).
  * - Each re-drive stamps updated_at=now(), so a genuinely failing upload is
  *   retried at most once per window rather than every cycle.
  * - A successful migration deletes its upload rows (removeUploadArtifacts), so
