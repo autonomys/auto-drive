@@ -68,6 +68,45 @@ const saveNodes = async (nodes: Node[]) => {
   })
 }
 
+/**
+ * Inserts only the nodes whose (root_cid, head_cid, cid) the table does not
+ * hold yet. Rows already there are left as they are, with whatever publish and
+ * archive state they carry. The nodes of one call must be distinct: the check
+ * does not see rows inserted by the same statement.
+ */
+const saveMissingNodes = async (
+  nodes: Pick<
+    Node,
+    'cid' | 'root_cid' | 'head_cid' | 'type' | 'encoded_node'
+  >[],
+) => {
+  // Same reason as saveNodes: VALUES over an empty list is not valid SQL.
+  if (nodes.length === 0) return
+
+  const db = await getDatabase()
+
+  return db.query({
+    text: pgFormat(
+      `INSERT INTO nodes (cid, root_cid, head_cid, type, encoded_node)
+       SELECT v.cid, v.root_cid, v.head_cid, v.type, v.encoded_node
+       FROM (VALUES %L) AS v(cid, root_cid, head_cid, type, encoded_node)
+       WHERE NOT EXISTS (
+         SELECT 1 FROM nodes n
+         WHERE n.root_cid = v.root_cid
+           AND n.cid = v.cid
+           AND n.head_cid = v.head_cid
+       )`,
+      nodes.map((node) => [
+        node.cid,
+        node.root_cid,
+        node.head_cid,
+        node.type,
+        node.encoded_node,
+      ]),
+    ),
+  })
+}
+
 const getNode = async (cid: string) => {
   const db = await getDatabase()
 
@@ -657,6 +696,7 @@ export const nodesRepository = {
   getNodeCount,
   saveNode,
   saveNodes,
+  saveMissingNodes,
   getArchivingNodesCID,
   setNodeArchivingData,
   getNodesByHeadCid,

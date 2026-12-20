@@ -330,10 +330,10 @@ describe('migration of uploads that repeat a chunk', () => {
     expect(shape[0].rows).toBe(51)
     expect(shape).toHaveLength(152)
 
-    const saveNodes = nodesRepository.saveNodes
+    const saveMissingNodes = nodesRepository.saveMissingNodes
     jest
-      .spyOn(nodesRepository, 'saveNodes')
-      .mockImplementationOnce(saveNodes)
+      .spyOn(nodesRepository, 'saveMissingNodes')
+      .mockImplementationOnce(saveMissingNodes)
       .mockImplementationOnce(async () => {
         throw new Error('connection terminated unexpectedly')
       })
@@ -341,7 +341,7 @@ describe('migration of uploads that repeat a chunk', () => {
     await expect(UploadsUseCases.processMigration(uploadId)).rejects.toThrow(
       'connection terminated unexpectedly',
     )
-    jest.mocked(nodesRepository.saveNodes).mockRestore()
+    jest.mocked(nodesRepository.saveMissingNodes).mockRestore()
 
     // Partial progress: the first batch is written, nothing was cleaned up, and
     // the upload is still waiting to be migrated.

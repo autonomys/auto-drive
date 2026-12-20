@@ -192,22 +192,21 @@ const migrateFromBlockstoreToNodesTable = async (
     )
   }
 
-  // Clear any nodes already written for this root before re-inserting. migrate
-  // is not idempotent on its own: nodes.cid has no unique constraint
-  // (nodes_pkey was dropped in 20250924123851), so a re-driven migration — the
-  // recovery sweep, a handler retry, or a redelivery after a worker restart —
-  // would re-INSERT and silently duplicate rows (which then fan out into
-  // duplicate publish work via getCidsByRootCid). Deleting by root_cid first
-  // makes each run produce a clean set. The per-upload guard in processMigration
-  // prevents a concurrent run from racing this delete+insert; deletion is scoped
-  // to this root_cid, so nodes shared with other objects are untouched, and only
-  // not-yet-published nodes are affected (a published object's upload row is
-  // already gone, so it is never re-driven).
-  await nodesRepository.removeNodeByRootCid(cidToString(rootCID))
-
+  // The root may already have rows: from an earlier run of this migration that
+  // failed part-way, or from another upload of the same content, whose nodes
+  // may be published, archived, or still waiting for the publisher. Those rows
+  // are kept, and only the nodes the root does not have yet are inserted.
+  // Replacing them would drop the chain and archive positions recorded on them,
+  // and the object would be published again. Keeping them is safe because each
+  // batch below is one INSERT, and a row's content follows from its cid, root
+  // and head. Skipping what exists also keeps a re-driven run from duplicating
+  // rows, as nodes.cid has no unique constraint (dropped in 20250924123851).
+  // processMigration runs one migration per root at a time, so two runs never
+  // both see a node as missing.
   for (const upload of uploads) {
     const headCID = await getUploadCID(upload.id)
     const cids = await blockstoreRepository.getDistinctCids(upload.id)
+    let inserted = 0
 
     for (let i = 0; i < cids.length; i += MIGRATION_BATCH_SIZE) {
       const batch = cids.slice(i, i + MIGRATION_BATCH_SIZE)
@@ -221,24 +220,22 @@ const migrateFromBlockstoreToNodesTable = async (
         )
       }
 
-      await nodesRepository.saveNodes(
+      const result = await nodesRepository.saveMissingNodes(
         entries.map((entry) => ({
           cid: entry.cid,
           root_cid: cidToString(rootCID),
           head_cid: cidToString(headCID),
           type: decodeIPLDNodeData(entry.data).type,
           encoded_node: entry.data.toString('base64'),
-          block_published_on: null,
-          tx_published_on: null,
-          piece_index: null,
-          piece_offset: null,
         })),
       )
+      inserted += result?.rowCount ?? 0
     }
 
     logger.info(
-      'Migrated %d distinct nodes to the nodes table (uploadId=%s, headCid=%s)',
+      'Migrated %d distinct nodes to the nodes table, inserting %d not already there (uploadId=%s, headCid=%s)',
       cids.length,
+      inserted,
       upload.id,
       cidToString(headCID),
     )
@@ -279,6 +276,12 @@ const getCidsByRootCid = async (rootCid: string): Promise<string[]> => {
   return nodesRepository
     .getNodesByRootCid(rootCid)
     .then((e) => e.map((e) => e.cid))
+}
+
+const getUnpublishedCidsByRootCid = async (
+  rootCid: string,
+): Promise<string[]> => {
+  return nodesRepository.getUnpublishedNodeCidsByRootCid(rootCid)
 }
 
 const getNodesByCids = async (cids: string[]): Promise<Node[]> => {
@@ -371,6 +374,7 @@ export const NodesUseCases = {
   migrateFromBlockstoreToNodesTable,
   processNodeArchived,
   getCidsByRootCid,
+  getUnpublishedCidsByRootCid,
   getNodesByCids,
   scheduleNodeArchiving,
   setPublishedOn,
