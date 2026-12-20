@@ -198,11 +198,15 @@ const migrateFromBlockstoreToNodesTable = async (
   // are kept, and only the nodes the root does not have yet are inserted.
   // Replacing them would drop the chain and archive positions recorded on them,
   // and the object would be published again. Keeping them is safe because each
-  // batch below is one INSERT, and a row's content follows from its cid, root
-  // and head. Skipping what exists also keeps a re-driven run from duplicating
-  // rows, as nodes.cid has no unique constraint (dropped in 20250924123851).
-  // processMigration runs one migration per root at a time, so two runs never
-  // both see a node as missing.
+  // batch below is one statement, and a row's content follows from its cid,
+  // root and head. Skipping what exists also keeps a re-driven run from
+  // duplicating rows, as nodes.cid has no unique constraint (dropped in
+  // 20250924123851). processMigration runs one migration per root at a time, so
+  // two runs never both see a node as missing.
+  //
+  // A kept row whose data was reclaimed gets it back from this upload. A
+  // download of the object may be reading those chunks from this upload's
+  // blockstore, which removeUploadArtifacts deletes once the migration is done.
   for (const upload of uploads) {
     const headCID = await getUploadCID(upload.id)
     const cids = await blockstoreRepository.getDistinctCids(upload.id)

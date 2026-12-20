@@ -1,4 +1,11 @@
-import { jest, describe, it, expect, beforeEach, afterEach } from '@jest/globals'
+import {
+  jest,
+  describe,
+  it,
+  expect,
+  beforeEach,
+  afterEach,
+} from '@jest/globals'
 import { UploadsUseCases } from '../../../src/core/uploads/uploads.js'
 import { NodesUseCases } from '../../../src/core/objects/nodes.js'
 import { ObjectUseCases } from '../../../src/core/objects/object.js'
@@ -31,7 +38,10 @@ describe('UploadsUseCases.scheduleNodesPublish', () => {
     await UploadsUseCases.scheduleNodesPublish('root-cid')
 
     expect(publishSpy).toHaveBeenCalledTimes(1)
-    const task = publishSpy.mock.calls[0][0] as { id: string; params: { nodes: string[] } }
+    const task = publishSpy.mock.calls[0][0] as {
+      id: string
+      params: { nodes: string[] }
+    }
     expect(task.id).toBe('publish-nodes')
     expect(task.params.nodes).toEqual(cids)
   })
@@ -116,7 +126,9 @@ describe('UploadsUseCases.tagUpload', () => {
   beforeEach(() => {
     jest.replaceProperty(config.params, 'forbiddenExtensions', ['exe', 'bin'])
     addTagSpy = jest.spyOn(ObjectUseCases, 'addTag').mockResolvedValue()
-    jest.spyOn(NodesUseCases, 'getUnpublishedCidsByRootCid').mockResolvedValue([cid])
+    jest
+      .spyOn(NodesUseCases, 'getUnpublishedCidsByRootCid')
+      .mockResolvedValue([cid])
     publishSpy = jest.spyOn(EventRouter, 'publish').mockReturnValue()
   })
 
@@ -183,7 +195,7 @@ describe('UploadsUseCases.processMigration', () => {
     jest.restoreAllMocks()
   })
 
-  it('skips a migration for a root that is already being migrated', async () => {
+  it('migrates uploads of the same root one at a time', async () => {
     jest
       .spyOn(uploadsRepository, 'getUploadEntryById')
       .mockImplementation(
@@ -202,7 +214,7 @@ describe('UploadsUseCases.processMigration', () => {
       .mockResolvedValue([])
     jest.spyOn(EventRouter, 'publish').mockReturnValue()
 
-    // Hold the first run inside its migration, so it keeps the root's guard.
+    // Hold the first run inside its migration, so the root stays busy.
     let started: () => void = () => {}
     const firstStarted = new Promise<void>((resolve) => (started = resolve))
     let release: () => void = () => {}
@@ -217,19 +229,28 @@ describe('UploadsUseCases.processMigration', () => {
 
     const first = UploadsUseCases.processMigration('upload-1')
     await firstStarted
-    // A redelivery of the same upload, and another upload of the same content.
+    // Another upload of the same content waits for the first to finish.
+    let secondDone = false
+    const second = UploadsUseCases.processMigration('upload-2').then(() => {
+      secondDone = true
+    })
+    // A redelivery of the running upload and of the waiting one are skipped.
     await UploadsUseCases.processMigration('upload-1')
     await UploadsUseCases.processMigration('upload-2')
     expect(migrate).toHaveBeenCalledTimes(1)
+    expect(secondDone).toBe(false)
 
     release()
     await expect(first).resolves.toBeUndefined()
+    await second
+    expect(migrate).toHaveBeenCalledTimes(2)
+    expect(migrate).toHaveBeenLastCalledWith('upload-2')
 
-    // Guard released: a later run for the same root proceeds.
+    // With both done, a later run for the same root proceeds at once.
     await expect(
       UploadsUseCases.processMigration('upload-2'),
     ).resolves.toBeUndefined()
-    expect(migrate).toHaveBeenCalledTimes(2)
+    expect(migrate).toHaveBeenCalledTimes(3)
     expect(migrate).toHaveBeenLastCalledWith('upload-2')
   })
 })

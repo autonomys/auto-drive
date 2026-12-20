@@ -70,9 +70,11 @@ const saveNodes = async (nodes: Node[]) => {
 
 /**
  * Inserts only the nodes whose (root_cid, head_cid, cid) the table does not
- * hold yet. Rows already there are left as they are, with whatever publish and
- * archive state they carry. The nodes of one call must be distinct: the check
- * does not see rows inserted by the same statement.
+ * hold yet, and gives back their data to existing rows that have none. Rows
+ * already there keep whatever publish and archive state they carry: only a
+ * NULL encoded_node is written, so a concurrent publish confirmation on the
+ * same row is not lost. The nodes of one call must be distinct: the check does
+ * not see rows inserted by the same statement.
  */
 const saveMissingNodes = async (
   nodes: Pick<
@@ -87,9 +89,19 @@ const saveMissingNodes = async (
 
   return db.query({
     text: pgFormat(
-      `INSERT INTO nodes (cid, root_cid, head_cid, type, encoded_node)
+      `WITH v (cid, root_cid, head_cid, type, encoded_node) AS (VALUES %L),
+       restored AS (
+         UPDATE nodes n
+         SET encoded_node = v.encoded_node
+         FROM v
+         WHERE n.root_cid = v.root_cid
+           AND n.cid = v.cid
+           AND n.head_cid = v.head_cid
+           AND n.encoded_node IS NULL
+       )
+       INSERT INTO nodes (cid, root_cid, head_cid, type, encoded_node)
        SELECT v.cid, v.root_cid, v.head_cid, v.type, v.encoded_node
-       FROM (VALUES %L) AS v(cid, root_cid, head_cid, type, encoded_node)
+       FROM v
        WHERE NOT EXISTS (
          SELECT 1 FROM nodes n
          WHERE n.root_cid = v.root_cid
@@ -722,4 +734,3 @@ export const nodesRepository = {
   getUnrecoverablePublishingRootCids,
   touchUnpublishedNodesByRootCid,
 }
-

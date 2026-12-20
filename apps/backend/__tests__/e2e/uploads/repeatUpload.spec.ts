@@ -1,5 +1,6 @@
 import { jest } from '@jest/globals'
 import { randomBytes } from 'crypto'
+import { Readable } from 'stream'
 import { UploadStatus, UserWithOrganization } from '@auto-drive/models'
 import { dbMigration } from '../../utils/dbMigrate.js'
 import {
@@ -8,13 +9,14 @@ import {
   unmockMethods,
 } from '../../utils/mocks.js'
 import { UploadsUseCases } from '../../../src/core/uploads/uploads.js'
-import { MigrationRecoveryUseCases } from '../../../src/core/uploads/migrationRecovery.js'
 import { NodesUseCases } from '../../../src/core/objects/nodes.js'
+import { ObjectUseCases } from '../../../src/core/objects/object.js'
+import { FilesUseCases } from '../../../src/core/objects/files/index.js'
 import { AccountsUseCases } from '../../../src/core/index.js'
 import { nodesRepository } from '../../../src/infrastructure/repositories/index.js'
-import { blockstoreRepository } from '../../../src/infrastructure/repositories/uploads/index.js'
 import { uploadsRepository } from '../../../src/infrastructure/repositories/uploads/uploads.js'
 import { getDatabase } from '../../../src/infrastructure/drivers/pg.js'
+import { FileGateway } from '../../../src/infrastructure/services/dsn/fileGateway/index.js'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -104,8 +106,7 @@ describe('uploading content that already exists', () => {
     return { uploadId: created.id, cid }
   }
 
-  const enqueued = () =>
-    published.mock.calls.flatMap(([, task]) => task as any)
+  const enqueued = () => published.mock.calls.flatMap(([, task]) => task as any)
 
   const nodesQueuedForPublishing = async (cid: string) => {
     published.mockClear()
@@ -143,7 +144,7 @@ describe('uploading content that already exists', () => {
     expect(await nodesQueuedForPublishing(first.cid)).toEqual([])
   })
 
-  it('keeps a published object whose node data was reclaimed', async () => {
+  it('keeps the publish state of a reclaimed object and restores its data', async () => {
     const parts = newContent()
     const first = await upload(alice, 'reclaimed.bin', parts)
     await UploadsUseCases.processMigration(first.uploadId)
@@ -159,7 +160,7 @@ describe('uploading content that already exists', () => {
     expect(await uploadsRepository.getUploadEntryById(second.uploadId)).toBe(
       null,
     )
-    expect(await nodeState(first.cid)).toEqual(before)
+    expect(await nodeState(first.cid)).toEqual({ ...before, with_data: 42 })
     expect(await keptPublishState(first.cid)).toBe(42)
     expect(await nodesQueuedForPublishing(first.cid)).toEqual([])
   })
@@ -177,66 +178,114 @@ describe('uploading content that already exists', () => {
     const released = new Promise<void>((resolve) => (release = resolve))
     let started!: () => void
     const firstStarted = new Promise<void>((resolve) => (started = resolve))
+    const order: string[] = []
     const spy = jest
       .spyOn(NodesUseCases, 'migrateFromBlockstoreToNodesTable')
       .mockImplementation(async (uploadId) => {
+        order.push(`start ${uploadId}`)
         if (uploadId === first.uploadId) {
           started()
           await released
         }
-        return migrate(uploadId)
+        await migrate(uploadId)
+        order.push(`end ${uploadId}`)
       })
 
     const firstRun = UploadsUseCases.processMigration(first.uploadId)
+    let secondRun: Promise<void> | undefined
     try {
       await firstStarted
-      await UploadsUseCases.processMigration(second.uploadId)
+      secondRun = UploadsUseCases.processMigration(second.uploadId)
+      // Long enough for the second run to reach the root's queue.
+      await new Promise((resolve) => setTimeout(resolve, 500))
 
-      expect(spy).toHaveBeenCalledTimes(1)
+      expect(order).toEqual([`start ${first.uploadId}`])
       expect(
         (await uploadsRepository.getUploadEntryById(second.uploadId))?.status,
       ).toBe(UploadStatus.MIGRATING)
-      expect(
-        await blockstoreRepository.getDistinctCids(second.uploadId),
-      ).toHaveLength(42)
     } finally {
       release()
       await firstRun
+      await secondRun
       spy.mockRestore()
     }
 
-    expect(await uploadsRepository.getUploadEntryById(first.uploadId)).toBe(
-      null,
-    )
-    const afterFirst = await nodeState(first.cid)
-    expect(afterFirst.rows).toBe(42)
-    expect(afterFirst.duplicated).toBe(0)
+    expect(order).toEqual([
+      `start ${first.uploadId}`,
+      `end ${first.uploadId}`,
+      `start ${second.uploadId}`,
+      `end ${second.uploadId}`,
+    ])
+    for (const { uploadId } of [first, second]) {
+      expect(await uploadsRepository.getUploadEntryById(uploadId)).toBe(null)
+    }
+    const after = await nodeState(first.cid)
+    expect(after.rows).toBe(42)
+    expect(after.duplicated).toBe(0)
+    expect(
+      enqueued().filter(
+        (task) => task.id === 'tag-upload' && task.params.cid === first.cid,
+      ),
+    ).toHaveLength(2)
+  })
 
-    // The skipped upload is still migrating, so the recovery sweep re-drives
-    // it once it is stale, and that run completes it.
+  it('finishes a download started during a repeat upload of a reclaimed file', async () => {
+    const content = randomBytes(8 * MiB)
+    const first = await upload(alice, 'reread.bin', [content])
+    await UploadsUseCases.processMigration(first.uploadId)
+    await markPublishedAndArchived(first.cid)
+    await ObjectUseCases.onObjectArchived(first.cid)
+    await nodesRepository.removeNodeDataByRootCid(first.cid)
+
+    const second = await upload(bob, 'reread.bin', [content])
+    expect(second.cid).toBe(first.cid)
+    const metadata = (
+      await ObjectUseCases.getMetadata(second.cid)
+    )._unsafeUnwrap()
+    if (metadata.type !== 'file') throw new Error('Expected a file')
+    expect(metadata.chunks.length).toBeGreaterThan(100)
+
+    // Either a gateway read or a local read is fine. A local stream fetches
+    // its first 100 chunks before returning and the rest as it is consumed.
+    const gateway = jest
+      .spyOn(FileGateway, 'getFile')
+      .mockImplementation(async () => Readable.from([content]))
+    try {
+      const stream = await FilesUseCases.retrieveFullFile(metadata)
+      await UploadsUseCases.processMigration(second.uploadId)
+      const chunks: Buffer[] = []
+      for await (const chunk of stream) chunks.push(chunk)
+      expect(Buffer.concat(chunks).equals(content)).toBe(true)
+    } finally {
+      gateway.mockRestore()
+    }
+  })
+
+  it('restores a stripped unpublished chunk when a repeat upload supplies its bytes', async () => {
+    const parts = newContent()
+    const first = await upload(alice, 'repair.bin', parts)
+    await UploadsUseCases.processMigration(first.uploadId)
+    const metadata = (
+      await ObjectUseCases.getMetadata(first.cid)
+    )._unsafeUnwrap()
+    if (metadata.type !== 'file') throw new Error('Expected a file')
+    const cid = metadata.chunks[0].cid
+    // Reproduce the legacy state reported by getUnrecoverablePublishingRootCids.
     await sql(
-      `UPDATE uploads.uploads SET updated_at = NOW() - INTERVAL '1 day'
-        WHERE id = $1`,
-      [second.uploadId],
+      'UPDATE nodes SET encoded_node = NULL WHERE cid = $1 AND block_published_on IS NULL',
+      [cid],
     )
-    published.mockClear()
-    await MigrationRecoveryUseCases.processMigrationRecovery()
-    expect(enqueued()).toContainEqual(
-      expect.objectContaining({
-        id: 'migrate-upload-nodes',
-        params: { uploadId: second.uploadId },
-      }),
-    )
+    expect(await NodesUseCases.getChunkData(cid)).toBeUndefined()
 
-    published.mockClear()
+    const second = await upload(bob, 'repair.bin', parts)
+    expect(second.cid).toBe(first.cid)
+    expect(await NodesUseCases.getChunkData(cid)).toBeDefined()
     await UploadsUseCases.processMigration(second.uploadId)
 
-    expect(await uploadsRepository.getUploadEntryById(second.uploadId)).toBe(
-      null,
-    )
-    expect(await nodeState(first.cid)).toEqual(afterFirst)
-    expect(enqueued()).toContainEqual(
-      expect.objectContaining({ id: 'tag-upload', params: { cid: first.cid } }),
-    )
+    const queued = await nodesQueuedForPublishing(second.cid)
+    expect({
+      readable: !!(await NodesUseCases.getChunkData(cid)),
+      scheduled: queued.includes(cid),
+    }).toEqual({ readable: true, scheduled: true })
   })
 })
