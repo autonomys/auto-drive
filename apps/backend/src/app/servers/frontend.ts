@@ -18,12 +18,14 @@
   // (start:publish:worker) instead. Publishing runs in a single process either
   // way, keeping signing-account nonces collision-free.
   EventRouter.listenPublishEvents()
+  // Whatever the purchase flags say, as task-manager is: payments already
+  // waiting must still be confirmed before their price lock runs out.
+  EventRouter.listenPaymentEvents()
   if (
     config.featureFlags.flags.buyCredits.active ||
     config.featureFlags.flags.buyCredits.staffOnly
   ) {
     paymentManager.start()
-    EventRouter.listenPaymentEvents()
 
     // The all-in-one server is both the API and the worker, so it owns the
     // treasury poller too. A no-op without a USDC configuration.

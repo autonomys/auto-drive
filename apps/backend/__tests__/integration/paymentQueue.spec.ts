@@ -1,4 +1,12 @@
-import { jest, describe, it, expect, beforeAll, afterAll } from '@jest/globals'
+import {
+  jest,
+  describe,
+  it,
+  expect,
+  beforeAll,
+  beforeEach,
+  afterAll,
+} from '@jest/globals'
 import { createServer } from 'http'
 import { AddressInfo } from 'net'
 import { Channel, ChannelModel, connect } from 'amqplib'
@@ -87,10 +95,16 @@ describe('Payment queue', () => {
   beforeAll(async () => {
     inspector = await connect(process.env.RABBITMQ_URL!)
     inspectorChannel = await inspector.createChannel()
+  })
+
+  beforeEach(async () => {
     for (const queue of ['task-manager', 'payment-manager']) {
       await inspectorChannel.assertQueue(queue)
       await inspectorChannel.purgeQueue(queue)
     }
+    node.mined = false
+    node.watched.clear()
+    node.confirmed.clear()
   })
 
   afterAll(async () => {
@@ -116,10 +130,11 @@ describe('Payment queue', () => {
       .spyOn(UploadsUseCases, 'tagUpload')
       .mockResolvedValue(ok(undefined))
 
+    EventRouter.listenFrontendEvents()
     EventRouter.listenPaymentEvents()
-    // With the one passed on above, one more than can be handled at a time.
+    // One more than can be handled at a time.
     EventRouter.publish(
-      Array.from({ length: PREFETCH }, (_, i) => watchTask(i + 2)),
+      Array.from({ length: PREFETCH + 1 }, (_, i) => watchTask(i + 2)),
     )
     expect(
       await waitFor(

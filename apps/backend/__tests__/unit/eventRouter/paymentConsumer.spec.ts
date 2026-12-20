@@ -99,18 +99,22 @@ describe('Payment queue consumer', () => {
       ['BUY_CREDITS_ACTIVE'],
       ['payment watchers', 'payment-manager'],
     ],
-    ['frontendWorker', ['TASK_MANAGER_ACTIVE'], ['task-manager']],
+    [
+      'frontendWorker',
+      ['TASK_MANAGER_ACTIVE'],
+      ['task-manager', 'payment-manager'],
+    ],
     [
       'frontend',
       ['BUY_CREDITS_ACTIVE'],
       [
         'task-manager',
         'publish-manager',
-        'payment watchers',
         'payment-manager',
+        'payment watchers',
       ],
     ],
-    ['frontend', [], ['task-manager', 'publish-manager']],
+    ['frontend', [], ['task-manager', 'publish-manager', 'payment-manager']],
     [
       'publishWorker',
       ['TASK_MANAGER_ACTIVE', 'BUY_CREDITS_ACTIVE'],

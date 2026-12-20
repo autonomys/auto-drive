@@ -70,7 +70,6 @@
     config.featureFlags.flags.buyCredits.staffOnly
   ) {
     paymentManager.start()
-    EventRouter.listenPaymentEvents()
 
     // Beside the payment watchers, and for the same reason they are here: one
     // process. It is the single writer of the treasury balance gate, which every
@@ -89,6 +88,15 @@
     creditExpiryJob.start()
 
     somethingActive = true
+  }
+  if (
+    config.featureFlags.flags.taskManager.active ||
+    config.featureFlags.flags.buyCredits.active ||
+    config.featureFlags.flags.buyCredits.staffOnly
+  ) {
+    // Also with purchases switched off: payments already waiting must still be
+    // confirmed before their price lock runs out.
+    EventRouter.listenPaymentEvents()
   }
   if (!somethingActive) {
     logger.info('No services active, exiting')

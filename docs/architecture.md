@@ -273,8 +273,9 @@ flowchart LR
 > `publish-manager` rather than signing it.
 >
 > Waiting for a payment to be confirmed (`watch-intent-tx`) takes minutes too, so
-> it has its own `payment-manager` queue. The process that runs the payment
-> watchers consumes it: the frontend worker, or the all-in-one server.
+> it has its own `payment-manager` queue. The frontend worker or the all-in-one
+> server consumes it, also while purchases are switched off, so that payments
+> already waiting are confirmed before their price lock runs out.
 
 #### Task Types
 

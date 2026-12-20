@@ -161,7 +161,7 @@ PostgreSQL with `db-migrate` for migrations. Migration SQL files live in `apps/b
 
 ### Message Queue
 
-RabbitMQ queues: `task-manager`, `download-manager`, `publish-manager`, `payment-manager`, `frontend-errors`, `download-errors`, `publish-errors`, `payment-errors`. On-chain publishing (`publish-nodes`, `ensure-object-published`) is isolated on `publish-manager`, consumed only by the single publish worker. Waiting for a payment to be confirmed (`watch-intent-tx`) is isolated on `payment-manager`, consumed only by the process that starts the payment manager. Tasks have a retry mechanism with `retriesLeft` counter; a failed task retries on its own queue and lands on the matching `*-errors` queue when retries are exhausted.
+RabbitMQ queues: `task-manager`, `download-manager`, `publish-manager`, `payment-manager`, `frontend-errors`, `download-errors`, `publish-errors`, `payment-errors`. On-chain publishing (`publish-nodes`, `ensure-object-published`) is isolated on `publish-manager`, consumed only by the single publish worker. Waiting for a payment to be confirmed (`watch-intent-tx`) is isolated on `payment-manager`, consumed by the frontend worker or the all-in-one server, also while purchases are switched off. Tasks have a retry mechanism with `retriesLeft` counter; a failed task retries on its own queue and lands on the matching `*-errors` queue when retries are exhausted.
 
 ## Code Conventions
 
