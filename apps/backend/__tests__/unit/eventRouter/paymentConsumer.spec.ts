@@ -46,7 +46,14 @@ for (const job of [
   }))
 }
 
-const FLAGS = ['TASK_MANAGER_ACTIVE', 'BUY_CREDITS_ACTIVE'] as const
+const FLAGS = [
+  'TASK_MANAGER_ACTIVE',
+  'BUY_CREDITS_ACTIVE',
+  'ALL_SERVICES_ACTIVE',
+  'BUY_CREDITS_STAFF_ONLY',
+  'TASK_MANAGER_DISABLED',
+  'OBJECT_MAPPING_ARCHIVER_ACTIVE',
+] as const
 type Flag = (typeof FLAGS)[number]
 
 const serve = async (server: string, flags: Flag[]) => {
