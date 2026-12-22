@@ -105,7 +105,10 @@ describe('folder zip', () => {
     ['A:B', 'x.txt', './A:B/x.txt'],
     ['C:\\photos', 'x.txt', './C:/photos/x.txt'],
     ['/album', 'x.txt', 'album/x.txt'],
-    ['album', '../../x.txt', 'x.txt'],
+    ['album', '../../x.txt', 'album/_/_/x.txt'],
+    ['..', 'x.txt', '_/x.txt'],
+    ['.', 'x.txt', '_/x.txt'],
+    ['album', '..', 'album/_'],
     ['album', 'sub/x.txt', 'album/sub/x.txt'],
   ])('can zip a folder %s with a file %s', async (folder, file, path) => {
     const { cid } = mockFolder(folder, [[file, 'content']])
@@ -113,6 +116,18 @@ describe('folder zip', () => {
     const zip = await readAll(await retrieveAndReassembleFolderAsZip(cid))
 
     expect(unzip(zip)).toMatchObject({ [path]: 'content' })
+  })
+
+  it('keeps a sub-folder named .. inside its folder', async () => {
+    const { cid } = mockFolder('album', [['..', [['x.txt', 'content']]]])
+
+    const zip = await readAll(await retrieveAndReassembleFolderAsZip(cid))
+
+    expect(unzip(zip)).toEqual({
+      'album/': null,
+      'album/_/': null,
+      'album/_/x.txt': 'content',
+    })
   })
 
   it('reads one file at a time', async () => {
@@ -179,6 +194,27 @@ describe('folder zip', () => {
       expect(download).not.toHaveBeenCalledWith('three')
     },
   )
+
+  it.each([
+    ['a later file is cut short', 'two', 't'],
+    ['the last file is cut short', 'three', 't'],
+    ['a file is longer than its stored size', 'two', 'two and more'],
+  ])('fails the stream when %s', async (_, wrongFile, content) => {
+    const { cid, download } = mockFolder('album', [
+      ['1', 'one'],
+      ['2', 'two'],
+      ['3', 'three'],
+    ])
+    download.mockImplementation(async (cid) =>
+      Readable.from([Buffer.from(cid === wrongFile ? content : cid)]),
+    )
+
+    const zip = await retrieveAndReassembleFolderAsZip(cid)
+
+    await expect(readAll(zip)).rejects.toThrow('unexpected number of bytes')
+    // The next file may be open already, and is closed again.
+    await new Promise((resolve) => setImmediate(resolve))
+  })
 
   it('stops reading when the zip is destroyed', async () => {
     const { cid, download } = mockFolder('album', [

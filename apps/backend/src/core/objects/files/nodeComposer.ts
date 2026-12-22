@@ -1,4 +1,3 @@
-import { posix } from 'path'
 import { PassThrough, Readable, addAbortSignal } from 'stream'
 import { finished } from 'stream/promises'
 import { OffchainFolderMetadata } from '@autonomys/auto-dag-data'
@@ -94,9 +93,15 @@ export const composeNodesDataAsFileReadable = async ({
 }
 
 // yazl refuses drive letters, absolute paths and '..'. A folder on macOS can be
-// called 'A:B', which looks like a drive letter.
+// called 'A:B', which looks like a drive letter, and SDK 1.8.0 and older call the
+// root folder '..' when they upload '../photos'.
 const toZipPath = (path: string): string => {
-  const relativePath = posix.resolve('/', path.replaceAll('\\', '/')).slice(1)
+  const relativePath =
+    path
+      .split(/[\\/]/)
+      .filter(Boolean)
+      .map((segment) => (segment === '.' || segment === '..' ? '_' : segment))
+      .join('/') || '_'
   return /^[a-z]:/i.test(relativePath) ? `./${relativePath}` : relativePath
 }
 
@@ -157,16 +162,20 @@ export const retrieveAndReassembleFolderAsZip = async (
   handleReadableError(output, 'Zip stream error for folder cid %s', cid)
   const outputClosed = new AbortController()
   output.once('close', () => outputClosed.abort())
+  zip.on('error', (error) => output.destroy(error))
 
   const writeZip = async (onFirstFile: () => void) => {
     folders.forEach((path) => zip.addEmptyDirectory(path))
-    for (const [path, { cid: fileCid }] of orderedFiles) {
+    for (const [path, { cid: fileCid, totalSize }] of orderedFiles) {
       const file = addAbortSignal(
         outputClosed.signal,
         await downloadService.download(fileCid),
       )
       onFirstFile()
-      zip.addReadStream(file, path, { compress: false })
+      zip.addReadStream(file, path, {
+        compress: false,
+        size: Number(totalSize),
+      })
       await finished(file)
     }
     onFirstFile()
