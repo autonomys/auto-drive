@@ -1,4 +1,4 @@
-import { Router } from 'express'
+import { Request, Response, Router } from 'express'
 import {
   ApiKeyScope,
   ObjectSummary,
@@ -33,6 +33,7 @@ import {
 import { handleError, ChunkNotFoundError, HttpError } from '../../errors/index.js'
 import { sendMetricToVictoria } from '../../infrastructure/drivers/vmetrics.js'
 import { config } from '../../config.js'
+import { z } from 'zod'
 
 const logger = createLogger('http:controllers:object')
 
@@ -56,23 +57,45 @@ const withVisibleRowOwners = async (
 // only what it shows anyone (withVisibleOwners).
 const allowEndUsers = allowPartnerEndUsers({ removed: true })
 
+const pageQuery = z.object({
+  limit: z.coerce.number().int().min(1).max(500).default(100),
+  offset: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .max(Number.MAX_SAFE_INTEGER)
+    .default(0),
+})
+
+const parsePage = (req: Request, res: Response) => {
+  const page = pageQuery.safeParse(req.query)
+  if (!page.success) {
+    res.status(400).json({
+      error: 'limit must be 1 to 500 and offset a non-negative integer',
+    })
+    return
+  }
+  return page.data
+}
+
 objectController.get(
   '/roots',
   allowEndUsers,
   asyncSafeHandler(async (req, res) => {
     const user = await handleAuth(req, res)
-    const { scope, limit, offset } = req.query
     if (!user) {
       return
     }
 
-    const limitNumber = limit ? parseInt(limit as string) : undefined
-    const offsetNumber = offset ? parseInt(offset as string) : undefined
+    const page = parsePage(req, res)
+    if (!page) {
+      return
+    }
 
     const getResult = await handleInternalError(
       ObjectUseCases.getRootObjects(
         // Partner end users only ever get their own.
-        scope === 'user' || isPartnerEndUser(user)
+        req.query.scope === 'user' || isPartnerEndUser(user)
           ? {
               user,
               scope: 'user',
@@ -80,8 +103,8 @@ objectController.get(
           : {
               scope: 'global',
             },
-        limitNumber,
-        offsetNumber,
+        page.limit,
+        page.offset,
       ),
       'Failed to get root objects',
     )
@@ -103,12 +126,13 @@ objectController.get(
       return
     }
 
-    const { limit, offset } = req.query
-    const limitNumber = limit ? parseInt(limit as string) : undefined
-    const offsetNumber = offset ? parseInt(offset as string) : undefined
+    const page = parsePage(req, res)
+    if (!page) {
+      return
+    }
 
     const getResult = await handleInternalError(
-      ObjectUseCases.getSharedRoots(user, limitNumber, offsetNumber),
+      ObjectUseCases.getSharedRoots(user, page.limit, page.offset),
       'Failed to get shared roots',
     )
 
@@ -130,12 +154,13 @@ objectController.get(
       return
     }
 
-    const { limit, offset } = req.query
-    const limitNumber = limit ? parseInt(limit as string) : undefined
-    const offsetNumber = offset ? parseInt(offset as string) : undefined
+    const page = parsePage(req, res)
+    if (!page) {
+      return
+    }
 
     const deleteResult = await handleInternalError(
-      ObjectUseCases.getMarkedAsDeletedRoots(user, limitNumber, offsetNumber),
+      ObjectUseCases.getMarkedAsDeletedRoots(user, page.limit, page.offset),
       'Failed to get deleted roots',
     )
 
@@ -165,14 +190,18 @@ objectController.get(
       return
     }
 
-    const limit = req.query.limit
-      ? parseInt(req.query.limit as string)
-      : undefined
+    const query = z
+      .object({ limit: z.coerce.number().int().min(1).max(100).default(5) })
+      .safeParse(req.query)
+    if (!query.success) {
+      res.status(400).json({ error: 'limit must be 1 to 100' })
+      return
+    }
 
     const searchResult = await handleInternalError(
       ObjectUseCases.searchByCIDOrName(
         cid,
-        limit,
+        query.data.limit,
         user && scope === 'user'
           ? {
               user,
@@ -645,12 +674,13 @@ objectController.get(
       return
     }
 
-    const { limit, offset } = req.query
-    const limitNumber = limit ? parseInt(limit as string) : 100
-    const offsetNumber = offset ? parseInt(offset as string) : 0
+    const page = parsePage(req, res)
+    if (!page) {
+      return
+    }
 
     const toBeReviewedList = await handleInternalErrorResult(
-      ObjectUseCases.getToBeReviewedList(executor, limitNumber, offsetNumber),
+      ObjectUseCases.getToBeReviewedList(executor, page.limit, page.offset),
       'Failed to get to be reviewed list',
     )
     if (toBeReviewedList.isErr()) {
