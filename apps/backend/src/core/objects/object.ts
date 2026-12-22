@@ -140,11 +140,16 @@ const searchByCIDOrName = async (
     }))
   }
 
-  const cids = await searchMetadataByCID(query, limit - names.length, filter)
-  return [...names, ...cids].slice(0, limit).map((e) => ({
-    cid: e.head_cid,
-    name: e.metadata.name!,
-  }))
+  // Not `limit - names.length`: objects already found by name can match here
+  // too, and would take the place of ones that only match by CID.
+  const cids = await searchMetadataByCID(query, limit, filter)
+  const foundByName = new Set(names.map((e) => e.head_cid))
+  return [...names, ...cids.filter((e) => !foundByName.has(e.head_cid))]
+    .slice(0, limit)
+    .map((e) => ({
+      cid: e.head_cid,
+      name: e.metadata.name!,
+    }))
 }
 
 const getRootObjects = async (

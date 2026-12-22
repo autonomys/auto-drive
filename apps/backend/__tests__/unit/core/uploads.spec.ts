@@ -8,9 +8,6 @@ import {
 } from '@jest/globals'
 import { UploadsUseCases } from '../../../src/core/uploads/uploads.js'
 import { uploadsRepository } from '../../../src/infrastructure/repositories/uploads/uploads.js'
-import { blockstoreRepository } from '../../../src/infrastructure/repositories/uploads/blockstore.js'
-import { filePartsRepository } from '../../../src/infrastructure/repositories/uploads/fileParts.js'
-import { fileProcessingInfoRepository } from '../../../src/infrastructure/repositories/uploads/fileProcessingInfo.js'
 import { UploadStatus, UserWithOrganization } from '@auto-drive/models'
 import { ForbiddenError, ObjectNotFoundError } from '../../../src/errors/index.js'
 
@@ -38,33 +35,22 @@ describe('UploadsUseCases.abortUpload', () => {
     jest.restoreAllMocks()
   })
 
-  // Spies on every call that can tear an upload down. Abort deletes only the
-  // rows, which cascade to the rest.
-  const spyArtifactDeletes = () => ({
-    blockstore: jest
-      .spyOn(blockstoreRepository, 'deleteBlockstoreEntries')
-      .mockResolvedValue(undefined as any),
-    uploads: jest
+  // The one call that tears an upload down: the rest goes by cascade.
+  const spyUploadDelete = () =>
+    jest
       .spyOn(uploadsRepository, 'deleteEntriesByRootUploadId')
-      .mockResolvedValue([]),
-    parts: jest
-      .spyOn(filePartsRepository, 'deleteChunksByUploadId')
-      .mockResolvedValue(undefined as any),
-    procInfo: jest
-      .spyOn(fileProcessingInfoRepository, 'deleteFileProcessingInfo')
-      .mockResolvedValue(undefined as any),
-  })
+      .mockResolvedValue([])
 
   it('aborts a PENDING upload and tears down its artifacts', async () => {
     jest
       .spyOn(uploadsRepository, 'getUploadEntryById')
       .mockResolvedValue(pendingUpload)
-    const spies = spyArtifactDeletes()
+    const remove = spyUploadDelete()
 
     const result = await UploadsUseCases.abortUpload(mockUser, 'upload123')
 
     expect(result.isOk()).toBe(true)
-    expect(spies.uploads).toHaveBeenCalledWith('upload123', expect.anything())
+    expect(remove).toHaveBeenCalledWith('upload123', expect.anything())
   })
 
   it('returns NoSuchUpload for an unknown upload id', async () => {
@@ -96,15 +82,12 @@ describe('UploadsUseCases.abortUpload', () => {
     jest
       .spyOn(uploadsRepository, 'getUploadEntryById')
       .mockResolvedValue({ ...pendingUpload, status: UploadStatus.MIGRATING })
-    const spies = spyArtifactDeletes()
+    const remove = spyUploadDelete()
 
     const result = await UploadsUseCases.abortUpload(mockUser, 'upload123')
 
     expect(result.isErr()).toBe(true)
     expect(result._unsafeUnwrapErr()).toBeInstanceOf(ObjectNotFoundError)
-    expect(spies.blockstore).not.toHaveBeenCalled()
-    expect(spies.uploads).not.toHaveBeenCalled()
-    expect(spies.parts).not.toHaveBeenCalled()
-    expect(spies.procInfo).not.toHaveBeenCalled()
+    expect(remove).not.toHaveBeenCalled()
   })
 })

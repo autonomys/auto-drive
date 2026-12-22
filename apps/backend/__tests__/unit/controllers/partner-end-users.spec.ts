@@ -357,11 +357,7 @@ describe('Partner end users', () => {
 
       await roots()
 
-      expect(getRootObjects).toHaveBeenCalledWith(
-        { scope: 'global' },
-        undefined,
-        undefined,
-      )
+      expect(getRootObjects).toHaveBeenCalledWith({ scope: 'global' }, 100, 0)
     })
 
     it('refuses them on objects they do not own', async () => {

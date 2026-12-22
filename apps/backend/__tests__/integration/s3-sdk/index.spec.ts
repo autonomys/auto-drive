@@ -1157,6 +1157,22 @@ describe('AWS S3 - SDK', () => {
         ),
       ).rejects.toMatchObject({ $metadata: { httpStatusCode: 404 } })
 
+      // So is UploadPart, whether or not migration has removed the upload yet.
+      await expect(
+        s3Client.send(
+          new UploadPartCommand({
+            Bucket,
+            Key: Key2,
+            UploadId,
+            PartNumber: 2,
+            Body: Buffer.alloc(16 * 1024, 'z'),
+          }),
+        ),
+      ).rejects.toMatchObject({
+        name: 'NoSuchUpload',
+        $metadata: { httpStatusCode: 404 },
+      })
+
       // The completed object is still there.
       await expect(
         s3Client.send(new HeadObjectCommand({ Bucket, Key: Key2 })),

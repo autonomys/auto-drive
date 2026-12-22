@@ -47,7 +47,11 @@ import { CID } from 'multiformats'
 import { createLogger } from '../../infrastructure/drivers/logger.js'
 import { AccountsUseCases } from '../users/accounts.js'
 import { UploadPartsChangedError } from './errors.js'
-import { BadRequestError, PaymentRequiredError } from '../../errors/index.js'
+import {
+  BadRequestError,
+  ObjectNotFoundError,
+  PaymentRequiredError,
+} from '../../errors/index.js'
 
 const logger = createLogger('useCases:uploads:uploadProcessing')
 
@@ -78,9 +82,12 @@ const withFileProcessingLock = async <T>(
         client,
         uploadId,
       )
+    // The row is created with a file upload and removed with it (ON DELETE
+    // CASCADE), so a missing row means the upload was aborted or migrated away
+    // since the caller read it.
     if (!info) {
-      logger.error('File processing info not found (uploadId=%s)', uploadId)
-      throw new Error('File processing info not found')
+      logger.warn('File processing info not found (uploadId=%s)', uploadId)
+      throw new ObjectNotFoundError(`Upload ${uploadId} not found`)
     }
     return fn(client, info)
   })

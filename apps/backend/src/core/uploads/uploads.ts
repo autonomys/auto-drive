@@ -28,7 +28,6 @@ import { CID } from 'multiformats'
 import { EventRouter } from '../../infrastructure/eventRouter/index.js'
 import { createTask, Task } from '../../infrastructure/eventRouter/tasks.js'
 import { config } from '../../config.js'
-import { blockstoreRepository } from '../../infrastructure/repositories/uploads/blockstore.js'
 import {
   CompletedUpload,
   completedUploadsRepository,
@@ -325,7 +324,8 @@ const createFileInFolder = async (
   if (existing) {
     return sameFile(existing)
   }
-  assertAcceptsParts(uploadId, upload.status, 'files')
+  const accepts = { answerCompleted: true, what: 'files' } as const
+  assertAcceptsParts(uploadId, upload.status, accepts)
   await refuseUploadWithNothingLeft(user)
 
   // The folder upload's row lock makes the check and the insert one step for
@@ -333,6 +333,9 @@ const createFileInFolder = async (
   // folder upload in between.
   const file = await withTransaction(async (client) => {
     const folder = await uploadsRepository.lockUploadEntry(uploadId, client)
+    if (!folder) {
+      return null
+    }
     const created = await uploadsRepository.getFileInFolder(
       uploadId,
       relativeId,
@@ -341,7 +344,7 @@ const createFileInFolder = async (
     if (created) {
       return created
     }
-    assertAcceptsParts(uploadId, folder?.status, 'files')
+    assertAcceptsParts(uploadId, folder.status, accepts)
     return insertFileUpload(
       user,
       name,
@@ -353,6 +356,10 @@ const createFileInFolder = async (
       client,
     )
   })
+  if (!file) {
+    // Aborted or migrated since the first read.
+    throw await missingUploadError(user, uploadId, 'files')
+  }
 
   return sameFile(file)
 }
@@ -390,25 +397,34 @@ const drainLoop = async (uploadId: string): Promise<void> => {
   }
 }
 
-// 409 while a completion holds the claim, 400 once the upload is past it.
+// 409 while a completion holds the claim. Past it, the answer the upload gets
+// once migration has removed its row: 400 with `answerCompleted`, otherwise 404,
+// which S3 answers as NoSuchUpload.
 const assertAcceptsParts = (
   uploadId: string,
-  status?: UploadStatus,
-  what: 'parts' | 'files' = 'parts',
+  status: UploadStatus | undefined,
+  {
+    answerCompleted,
+    what = 'parts',
+  }: { answerCompleted: boolean; what?: 'parts' | 'files' },
 ) => {
-  if (status !== UploadStatus.PENDING) {
-    const message = `Upload ${uploadId} is ${status ?? 'gone'} and no longer accepts ${what}`
-    throw status === UploadStatus.COMPLETING
-      ? new ConflictError(message)
-      : new BadRequestError(message)
+  if (status === UploadStatus.PENDING) {
+    return
   }
+  const message = `Upload ${uploadId} is ${status ?? 'gone'} and no longer accepts ${what}`
+  if (status === UploadStatus.COMPLETING) {
+    throw new ConflictError(message)
+  }
+  throw answerCompleted
+    ? new BadRequestError(message)
+    : new ObjectNotFoundError(message)
 }
 
 /**
- * With `answerCompleted`, a part sent to an upload whose nodes were already
- * migrated, which removes its row, is refused with 400 to its owner, saying the
- * upload is completed. Without it, such an upload is not found, which S3
- * answers as NoSuchUpload, as the S3 specification says.
+ * With `answerCompleted`, a part sent to a completed upload is refused with 400
+ * to its owner, saying so, whether or not its nodes were migrated yet, which
+ * removes its row. Without it, such an upload is not found, which S3 answers as
+ * NoSuchUpload, as the S3 specification says.
  */
 const uploadChunk = async (
   user: UserWithOrganization,
@@ -423,18 +439,23 @@ const uploadChunk = async (
     index,
     user.oauthUserId,
   )
+  const missingUpload = async () =>
+    answerCompleted
+      ? missingUploadError(user, uploadId, 'parts')
+      : uploadNotFound(uploadId)
   const upload = await uploadsRepository.getUploadEntryById(uploadId)
   if (!upload) {
     logger.warn('Upload not found (uploadId=%s)', uploadId)
-    throw answerCompleted
-      ? await missingUploadError(user, uploadId, 'parts')
-      : uploadNotFound(uploadId)
+    throw await missingUpload()
   }
   await checkPermissions(upload, user)
+  if (upload.type !== UploadType.FILE) {
+    throw new BadRequestError(`Upload ${uploadId} is not a file upload`)
+  }
   // Refuses at once a part sent while a completion holds the row lock for its
   // derivation, instead of after the derivation (or the 60 s lock timeout). The
   // check under the lock below is the one that counts.
-  assertAcceptsParts(uploadId, upload.status)
+  assertAcceptsParts(uploadId, upload.status, { answerCompleted })
 
   // The guards and store run under the upload's row lock, so the status and
   // cursor they check cannot change until the part is stored, whichever process
@@ -451,6 +472,7 @@ const uploadChunk = async (
           uploadId,
           (await uploadsRepository.getUploadEntryById(uploadId, client))
             ?.status,
+          { answerCompleted },
         )
 
         const lastProcessed = info.last_processed_part_index ?? -1
@@ -503,9 +525,18 @@ const uploadChunk = async (
         }
         return true
       },
-    )
+    ).catch(async (error) => {
+      // Aborted, or completed and migrated, since the first read.
+      throw error instanceof ObjectNotFoundError ? await missingUpload() : error
+    })
     if (stored) {
-      await drainLoop(uploadId)
+      await drainLoop(uploadId).catch((error) => {
+        // The part is stored. If the upload was removed since, nothing is left
+        // to drain.
+        if (!(error instanceof ObjectNotFoundError)) {
+          throw error
+        }
+      })
     }
   })
 }
@@ -698,6 +729,22 @@ const completeUpload = async (
   }
 }
 
+// The CID of a migrating upload from its root node. 404 if migration removed the
+// upload meanwhile (see removeUploadArtifacts): it is gone, not broken.
+const getRootCidOrNotFound = async (uploadId: string): Promise<string> => {
+  try {
+    return cidToString(await BlockstoreUseCases.getUploadCID(uploadId))
+  } catch (error) {
+    if (
+      error instanceof UnrecoverableUploadError &&
+      !(await uploadsRepository.getUploadEntryById(uploadId))
+    ) {
+      throw uploadNotFound(uploadId)
+    }
+    throw error
+  }
+}
+
 // A repeat completeUpload call for an upload that already finished is a no-op
 // that returns the existing CID. Reached both when the status read sees
 // MIGRATING and when the completion claim is lost to a winner that has already
@@ -720,14 +767,12 @@ const resolveAlreadyCompletedUpload = async (
   uploadId: string,
   { redriveMigration }: { redriveMigration: boolean },
 ): Promise<string> => {
-  // From the record where there is one: migration removes the blockstore
-  // entries before the row, so the row can still say migrating once they are
-  // gone. Uploads already migrating when the record was introduced have none.
+  // From the record where there is one: migration may have removed the upload
+  // since it was read as migrating, and the record outlives it. Uploads already
+  // migrating when the record was introduced have none.
   const completed =
     await completedUploadsRepository.getCompletedUpload(uploadId)
-  const cid =
-    completed?.cid ??
-    cidToString(await BlockstoreUseCases.getUploadCID(uploadId))
+  const cid = completed?.cid ?? (await getRootCidOrNotFound(uploadId))
   const isRootUpload = upload.root_upload_id === uploadId
   // Age comes from Postgres, not from Date.now() against the parsed row: see
   // getUploadAgeMs. Looked up only when a re-drive is otherwise on the table, so
@@ -852,10 +897,11 @@ const scheduleNodeMigration = async (uploadId: string): Promise<void> => {
 }
 
 const removeUploadArtifacts = async (uploadId: string): Promise<void> => {
-  await blockstoreRepository.deleteBlockstoreEntries(uploadId)
+  // Cascades to the blockstore, parts and file-processing-info rows in the same
+  // statement, so a concurrent reader never sees an upload row whose blockstore
+  // rows are already gone. Keep it the only delete: one that failed after the
+  // upload row is gone could not be retried, as migration needs that row.
   await uploadsRepository.deleteEntriesByRootUploadId(uploadId)
-  await filePartsRepository.deleteChunksByUploadId(uploadId)
-  await fileProcessingInfoRepository.deleteFileProcessingInfo(uploadId)
 }
 
 const PUBLISH_BATCH_SIZE = 50
