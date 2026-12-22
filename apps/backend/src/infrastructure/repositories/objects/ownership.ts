@@ -9,6 +9,8 @@ type Ownership = {
   marked_as_deleted: Date | null
 }
 
+// Gives the user a viewer row, taking one they removed out of Trash. An admin
+// row is left as it is, in Trash or not.
 const setUserAsOwner = async (
   cid: string,
   provider: string,
@@ -17,7 +19,7 @@ const setUserAsOwner = async (
   const db = await getDatabase()
 
   await db.query<Ownership>({
-    text: 'INSERT INTO object_ownership (cid, oauth_provider, oauth_user_id, is_admin, marked_as_deleted) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (cid, oauth_provider, oauth_user_id) DO UPDATE SET is_admin = EXCLUDED.is_admin, marked_as_deleted = EXCLUDED.marked_as_deleted',
+    text: 'INSERT INTO object_ownership (cid, oauth_provider, oauth_user_id, is_admin, marked_as_deleted) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (cid, oauth_provider, oauth_user_id) DO UPDATE SET marked_as_deleted = EXCLUDED.marked_as_deleted WHERE object_ownership.is_admin IS NOT TRUE',
     values: [cid, provider, userId, false, null],
   })
 }

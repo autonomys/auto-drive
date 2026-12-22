@@ -20,4 +20,5 @@ select_permissions:
           oauth_provider: { _eq: "X-Hasura-Oauth-Provider" },
           oauth_user_id: { _eq: "X-Hasura-Oauth-User-Id" },
         }
+      limit: 1000
       allow_aggregations: true

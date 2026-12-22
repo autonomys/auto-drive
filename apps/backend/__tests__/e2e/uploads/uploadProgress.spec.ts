@@ -1,3 +1,4 @@
+import { jest } from '@jest/globals'
 import { dbMigration } from '../../utils/dbMigrate.js'
 import {
   createMockUser,
@@ -503,6 +504,29 @@ describe('Upload progress', () => {
     await expect(
       UploadsUseCases.getUploadProgress(user, folderId),
     ).rejects.toThrow(ObjectNotFoundError)
+  })
+
+  // An abort can finish between the first read of the folder upload and its row
+  // lock.
+  it('answers 404 for a file created while its folder upload is aborted', async () => {
+    const folder = await UploadsUseCases.createFolderUpload(
+      user,
+      'folder',
+      { name: 'folder', type: 'folder', id: 'folder', children: [] },
+      null,
+    )
+    const pending = await uploadsRepository.getUploadEntryById(folder.id)
+    expect((await UploadsUseCases.abortUpload(user, folder.id)).isOk()).toBe(
+      true,
+    )
+
+    jest
+      .spyOn(uploadsRepository, 'getUploadEntryById')
+      .mockResolvedValueOnce(pending)
+    await expect(
+      UploadsUseCases.createFileInFolder(user, folder.id, 'a', 'a.txt', null),
+    ).rejects.toThrow(ObjectNotFoundError)
+    expect(await uploadsRepository.getUploadsByRoot(folder.id)).toEqual([])
   })
 
   // A btree entry holds at most 2,704 bytes, and a path can be longer. Random,

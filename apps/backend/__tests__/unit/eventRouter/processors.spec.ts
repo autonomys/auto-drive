@@ -9,6 +9,7 @@ import {
 import { PaymentMethod } from '@auto-drive/models'
 import { processFrontendTask } from '../../../src/infrastructure/eventRouter/processors/frontend.js'
 import { processDownloadTask } from '../../../src/infrastructure/eventRouter/processors/download.js'
+import { processPaymentTask } from '../../../src/infrastructure/eventRouter/processors/payment.js'
 import { processPublishTask } from '../../../src/infrastructure/eventRouter/processors/publish.js'
 import { Rabbit } from '../../../src/infrastructure/drivers/rabbit.js'
 import { UploadsUseCases } from '../../../src/core/uploads/uploads.js'
@@ -143,32 +144,12 @@ describe('EventRouter Processors', () => {
       )
     })
 
-    it('should handle watch-intent-tx task', async () => {
+    it('should forward watch-intent-tx to the payment queue instead of waiting for it', async () => {
       const watchTransactionSpy = jest
         .spyOn(paymentManager, 'watchTransaction')
         .mockResolvedValue(undefined)
-
-      const task = {
-        id: 'watch-intent-tx',
-        params: { txHash: '0xtxhash' },
-        retriesLeft: 3,
-      }
-
-      await processFrontendTask(task)
-
-      // No payment method on the task, as every task queued before the second
-      // chain existed. The schema defaults it to AI3, which is what all of them
-      // are — rejecting them would drop watch requests for payments already on
-      // chain.
-      expect(watchTransactionSpy).toHaveBeenCalledWith(
-        '0xtxhash',
-        PaymentMethod.AI3_NATIVE,
-      )
-    })
-
-    it('routes a watch-intent-tx task for a USDC intent to Ethereum', async () => {
-      const watchTransactionSpy = jest
-        .spyOn(paymentManager, 'watchTransaction')
+      const rabbitPublishSpy = jest
+        .spyOn(Rabbit, 'publish')
         .mockResolvedValue(undefined)
 
       const task = {
@@ -177,18 +158,13 @@ describe('EventRouter Processors', () => {
           txHash: '0xethtxhash',
           paymentMethod: PaymentMethod.USDC_ETH,
         },
-        retriesLeft: 3,
+        retriesLeft: 2,
       }
 
       await processFrontendTask(task)
 
-      // A hash is the same 32 bytes on either chain, so the chain has to travel
-      // with the task: looked up on Auto EVM, an Ethereum hash does not error,
-      // it just never resolves.
-      expect(watchTransactionSpy).toHaveBeenCalledWith(
-        '0xethtxhash',
-        PaymentMethod.USDC_ETH,
-      )
+      expect(watchTransactionSpy).not.toHaveBeenCalled()
+      expect(rabbitPublishSpy.mock.calls).toEqual([['payment-manager', task]])
     })
 
     it('should handle reclaim-archived-data task', async () => {
@@ -387,5 +363,86 @@ describe('EventRouter Processors', () => {
         expect.anything(),
       )
     })
+  })
+
+  describe('processPaymentTask', () => {
+    it('should handle watch-intent-tx task', async () => {
+      const watchTransactionSpy = jest
+        .spyOn(paymentManager, 'watchTransaction')
+        .mockResolvedValue(undefined)
+
+      const task = {
+        id: 'watch-intent-tx',
+        params: { txHash: '0xtxhash' },
+        retriesLeft: 3,
+      }
+
+      await processPaymentTask(task)
+
+      // No payment method on the task, as every task queued before the second
+      // chain existed. The schema defaults it to AI3, which is what all of them
+      // are — rejecting them would drop watch requests for payments already on
+      // chain.
+      expect(watchTransactionSpy).toHaveBeenCalledWith(
+        '0xtxhash',
+        PaymentMethod.AI3_NATIVE,
+      )
+    })
+
+    it('routes a watch-intent-tx task for a USDC intent to Ethereum', async () => {
+      const watchTransactionSpy = jest
+        .spyOn(paymentManager, 'watchTransaction')
+        .mockResolvedValue(undefined)
+
+      const task = {
+        id: 'watch-intent-tx',
+        params: {
+          txHash: '0xethtxhash',
+          paymentMethod: PaymentMethod.USDC_ETH,
+        },
+        retriesLeft: 3,
+      }
+
+      await processPaymentTask(task)
+
+      // A hash is the same 32 bytes on either chain, so the chain has to travel
+      // with the task: looked up on Auto EVM, an Ethereum hash does not error,
+      // it just never resolves.
+      expect(watchTransactionSpy).toHaveBeenCalledWith(
+        '0xethtxhash',
+        PaymentMethod.USDC_ETH,
+      )
+    })
+
+    it.each([
+      { retriesLeft: 2, queue: 'payment-manager', next: 1 },
+      { retriesLeft: 0, queue: 'payment-errors', next: 3 },
+    ])(
+      'sends a failed task with $retriesLeft retries left to $queue only',
+      async ({ retriesLeft, queue, next }) => {
+        jest
+          .spyOn(paymentManager, 'watchTransaction')
+          .mockRejectedValue(new Error('timed out'))
+        const rabbitPublishSpy = jest
+          .spyOn(Rabbit, 'publish')
+          .mockResolvedValue(undefined)
+
+        await processPaymentTask({
+          id: 'watch-intent-tx',
+          params: { txHash: '0xtxhash' },
+          retriesLeft,
+        })
+
+        expect(rabbitPublishSpy.mock.calls).toEqual([
+          [
+            queue,
+            expect.objectContaining({
+              id: 'watch-intent-tx',
+              retriesLeft: next,
+            }),
+          ],
+        ])
+      },
+    )
   })
 })

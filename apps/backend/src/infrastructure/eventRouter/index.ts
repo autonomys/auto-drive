@@ -8,6 +8,10 @@ import {
   processFrontendTask,
 } from './processors/frontend.js'
 import {
+  paymentErrorPublishedQueue,
+  processPaymentTask,
+} from './processors/payment.js'
+import {
   processPublishTask,
   publishErrorPublishedQueue,
 } from './processors/publish.js'
@@ -63,6 +67,9 @@ export const EventRouter = {
   listenPublishEvents: () => {
     startConsumer('publish-manager', processPublishTask)
   },
+  listenPaymentEvents: () => {
+    startConsumer('payment-manager', processPaymentTask)
+  },
   /**
    * Consumes the error queues and alerts on what lands there.
    *
@@ -94,6 +101,7 @@ export const EventRouter = {
       frontendErrorPublishedQueue,
       downloadErrorPublishedQueue,
       publishErrorPublishedQueue,
+      paymentErrorPublishedQueue,
     ] as const) {
       // Failures are logged (and the rejection handled) by startConsumer;
       // stopTaskErrors catches its own await of the same promise.
@@ -164,6 +172,8 @@ const getTargetQueueByTask = (task: Task) => {
     case 'publish-nodes':
     case 'ensure-object-published':
       return 'publish-manager'
+    case 'watch-intent-tx':
+      return 'payment-manager'
     default:
       return 'task-manager'
   }
@@ -177,6 +187,8 @@ const getFailedTaskQueue = (task: Task) => {
       return downloadErrorPublishedQueue
     case 'publish-manager':
       return publishErrorPublishedQueue
+    case 'payment-manager':
+      return paymentErrorPublishedQueue
     default:
       throw new Error(`Unknown task: ${task.id}`)
   }

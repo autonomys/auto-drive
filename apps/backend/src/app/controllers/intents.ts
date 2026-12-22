@@ -259,7 +259,7 @@ intentsController.post(
     // three are reasonable for a real hash and wrong for anything else, and a
     // value that is not 32 hex bytes cannot be a real one — viem will not even
     // look it up, so the watch task can only fail and retry its way onto
-    // frontend-errors.
+    // payment-errors.
     //
     // Checked after the lower-casing above so the pattern does not have to accept
     // both cases, which would let two spellings of one hash through — the exact

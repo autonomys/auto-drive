@@ -1,5 +1,10 @@
+import securityHeaders from './securityHeaders.js';
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  async headers() {
+    return [{ source: '/:path*', headers: securityHeaders() }];
+  },
   webpack: (config) => {
     config.resolve.fallback = {
       ...config.resolve.fallback,

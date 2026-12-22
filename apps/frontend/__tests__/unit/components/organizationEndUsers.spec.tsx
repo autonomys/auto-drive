@@ -8,13 +8,19 @@ import {
   within,
 } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { persistQueryClientSave } from '@tanstack/react-query-persist-client';
 import type { ButtonHTMLAttributes } from 'react';
 import {
   OrganizationRole,
   type OrganizationOverview,
+  type PartnerEndUser,
+  type UsageReport,
 } from '@auto-drive/models';
 import toast from 'react-hot-toast';
 import { OrganizationEndUsers } from '../../../src/components/views/Organization/OrganizationEndUsers';
+import { UsageReportView } from '../../../src/components/views/UsageReport';
+import { queryPersistOptions } from '../../../src/utils/queryPersistence';
+import { QUERY_CACHE_STORAGE_KEY } from '../../../src/utils/sessionScope';
 
 const setMaxEndUserQuota =
   jest.fn<(organizationId: string, bytes: number) => Promise<unknown>>();
@@ -22,7 +28,22 @@ const setDefaultEndUserQuota =
   jest.fn<(organizationId: string, bytes: number | null) => Promise<unknown>>();
 const setDailyUploadLimit =
   jest.fn<(organizationId: string, bytes: number | null) => Promise<unknown>>();
-const api = { setMaxEndUserQuota, setDefaultEndUserQuota, setDailyUploadLimit };
+const getOrganizationEndUsers =
+  jest.fn<
+    (
+      organizationId: string,
+      limit: number,
+      offset: number,
+    ) => Promise<{ endUsers: PartnerEndUser[]; totalCount: number }>
+  >();
+const getUsageReport = jest.fn<() => Promise<UsageReport>>();
+const api = {
+  setMaxEndUserQuota,
+  setDefaultEndUserQuota,
+  setDailyUploadLimit,
+  getOrganizationEndUsers,
+  getUsageReport,
+};
 
 jest.mock('../../../src/contexts/network', () => ({
   useNetwork: () => ({ api, network: { id: 'mainnet' } }),
@@ -83,13 +104,17 @@ const overview = (
 
 const onChanged = jest.fn<() => Promise<unknown>>();
 
-const renderEndUsers = (value: OrganizationOverview) =>
+const newClient = () =>
+  new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+      mutations: { retry: false },
+    },
+  });
+
+const renderEndUsers = (value: OrganizationOverview, client = newClient()) =>
   render(
-    <QueryClientProvider
-      client={
-        new QueryClient({ defaultOptions: { mutations: { retry: false } } })
-      }
-    >
+    <QueryClientProvider client={client}>
       <OrganizationEndUsers overview={value} onChanged={onChanged} />
     </QueryClientProvider>,
   );
@@ -109,6 +134,7 @@ describe('organization end users', () => {
     setMaxEndUserQuota.mockResolvedValue({});
     setDefaultEndUserQuota.mockResolvedValue({});
     setDailyUploadLimit.mockResolvedValue({});
+    getOrganizationEndUsers.mockResolvedValue({ endUsers: [], totalCount: 0 });
     onChanged.mockResolvedValue(undefined);
   });
 
@@ -392,5 +418,210 @@ describe('organization end users', () => {
     expect(screen.getByRole('status').textContent).toMatch(
       /^Before end users can upload/,
     );
+  });
+
+  describe('the list of end users', () => {
+    const endUser = (
+      n: number,
+      changes: Partial<PartnerEndUser> = {},
+    ): PartnerEndUser => ({
+      address: `0x${String(n).padStart(40, '0')}`,
+      publicId: `public-${n}`,
+      customerReference: `customer-${n}`,
+      uploadQuotaBytes: null,
+      createdAt: '2026-12-16T12:00:00.000Z',
+      removedAt: null,
+      closedAt: null,
+      ...changes,
+    });
+    // The cells of one person's row, after their reference and address.
+    const row = async (reference: string) =>
+      within((await screen.findByText(reference)).closest('tr') as HTMLElement)
+        .getAllByRole('cell')
+        .slice(2)
+        .map((cell) => cell.textContent);
+
+    it("shows admins each person's quota and status", async () => {
+      const at = '2026-12-17T12:00:00.000Z';
+      getOrganizationEndUsers.mockResolvedValue({
+        endUsers: [
+          endUser(1),
+          endUser(2, { uploadQuotaBytes: GiB, removedAt: at }),
+          // Above a maximum that was lowered since.
+          endUser(3, { uploadQuotaBytes: 5 * GiB, removedAt: at, closedAt: at }),
+        ],
+        totalCount: 3,
+      });
+      renderEndUsers(overview({ maxEndUserQuotaBytes: String(2 * GiB) }));
+
+      expect(await row('customer-1')).toEqual([
+        'Default',
+        expect.stringMatching(/^Dec 16, 2026/),
+        'Active',
+      ]);
+      expect(await row('customer-2')).toEqual([
+        '1 GB',
+        expect.anything(),
+        expect.stringMatching(/^Removed Dec 17, 2026/),
+      ]);
+      expect(await row('customer-3')).toEqual([
+        '2 GB',
+        expect.anything(),
+        expect.stringMatching(/^Closed their account Dec 17, 2026/),
+      ]);
+      expect(screen.queryByText('Next')).toBeNull();
+    });
+
+    it('loads a page at a time', async () => {
+      getOrganizationEndUsers.mockImplementation(async (_, limit, offset) => ({
+        endUsers: Array.from({ length: Math.min(limit, 30 - offset) }, (_, i) =>
+          endUser(offset + i + 1),
+        ),
+        totalCount: 30,
+      }));
+      renderEndUsers(overview());
+      const button = (name: string) =>
+        screen.getByText(name) as HTMLButtonElement;
+
+      expect(await screen.findByText('customer-25')).toBeTruthy();
+      expect(screen.queryByText('customer-26')).toBeNull();
+      expect(button('Previous').disabled).toBe(true);
+
+      fireEvent.click(button('Next'));
+      expect(await screen.findByText('customer-30')).toBeTruthy();
+      expect(screen.queryByText('customer-25')).toBeNull();
+      expect(screen.getByText('26 to 30 of 30')).toBeTruthy();
+      expect(button('Next').disabled).toBe(true);
+      expect(getOrganizationEndUsers.mock.calls).toEqual([
+        [organizationId, 25, 0],
+        [organizationId, 25, 25],
+      ]);
+    });
+
+    it('can go back from, or retry, a page that fails to load', async () => {
+      const load = async (_: string, limit: number, offset: number) => ({
+        endUsers: Array.from({ length: Math.min(limit, 30 - offset) }, (_, i) =>
+          endUser(offset + i + 1),
+        ),
+        totalCount: 30,
+      });
+      let failing = true;
+      getOrganizationEndUsers.mockImplementation((id, limit, offset) =>
+        failing && offset > 0
+          ? Promise.reject(new Error('Out of reach'))
+          : load(id, limit, offset),
+      );
+      renderEndUsers(overview());
+
+      await screen.findByText('customer-1');
+      fireEvent.click(screen.getByText('Next'));
+      await screen.findByText(/be loaded: Out of reach$/);
+      fireEvent.click(screen.getByText('Previous'));
+      expect(await screen.findByText('customer-1')).toBeTruthy();
+
+      fireEvent.click(screen.getByText('Next'));
+      await screen.findByText(/be loaded: Out of reach$/);
+      failing = false;
+      fireEvent.click(screen.getByText('Try again'));
+      expect(await screen.findByText('customer-30')).toBeTruthy();
+    });
+
+    it("doesn't give the old rows the new page's range while it loads", async () => {
+      const first = Array.from({ length: 25 }, (_, i) => endUser(i + 1));
+      let loaded = (_: { endUsers: PartnerEndUser[]; totalCount: number }) => {};
+      getOrganizationEndUsers
+        .mockResolvedValueOnce({ endUsers: first, totalCount: 26 })
+        .mockReturnValueOnce(new Promise((resolve) => (loaded = resolve)));
+      renderEndUsers(overview());
+
+      expect(await screen.findByText('1 to 25 of 26')).toBeTruthy();
+      fireEvent.click(screen.getByText('Next'));
+      expect(await screen.findByText('Loading…')).toBeTruthy();
+      expect(screen.getByText('customer-1')).toBeTruthy();
+      expect(screen.queryByText(/of 26$/)).toBeNull();
+
+      loaded({ endUsers: [endUser(26)], totalCount: 26 });
+      expect(await screen.findByText('26 to 26 of 26')).toBeTruthy();
+      expect(screen.queryByText('Loading…')).toBeNull();
+    });
+
+    it("stays out of the browser's storage, as does the usage report", async () => {
+      getOrganizationEndUsers.mockResolvedValue({
+        endUsers: [endUser(1)],
+        totalCount: 1,
+      });
+      getUsageReport.mockResolvedValue({
+        accountId: 'account',
+        from: '2026-12-01T00:00:00.000Z',
+        to: '2026-12-17T00:00:00.000Z',
+        attributionStart: null,
+        uploads: {
+          count: 1,
+          bytes: '1',
+          freeTierBytes: '0',
+          purchasedBytes: '1',
+          freeCreditBytes: '0',
+          unattributedBytes: '0',
+          ai3Value: '0',
+        },
+        downloads: { count: 0, bytes: '0' },
+        apiKeys: [],
+        customerReferences: [
+          {
+            customerReference: 'customer-2',
+            uploadCount: 1,
+            uploadBytes: '1',
+            purchasedBytes: '1',
+            freeCreditBytes: '0',
+            ai3Value: '0',
+            downloadCount: 0,
+            downloadBytes: '0',
+          },
+        ],
+        purchases: [],
+        freeCredits: [],
+        freeCreditChanges: [],
+        balance: null,
+        freeCreditBalance: null,
+      });
+      const client = newClient();
+      client.setQueryData(['other'], 'saved');
+      renderEndUsers(overview(), client);
+      render(
+        <QueryClientProvider client={client}>
+          <UsageReportView accountId='account' />
+        </QueryClientProvider>,
+      );
+      await screen.findByText('customer-1');
+      await screen.findByText('customer-2');
+
+      // As the app saves it (contexts/web3.tsx).
+      await persistQueryClientSave({
+        queryClient: client,
+        ...queryPersistOptions(),
+      });
+      const saved = localStorage.getItem(QUERY_CACHE_STORAGE_KEY);
+      expect(saved).toContain('"other"');
+      expect(saved).not.toContain('customer-');
+    });
+
+    it('is not loaded for members, whom the backend refuses', () => {
+      renderEndUsers(overview({ canManageMembers: false }));
+
+      expect(screen.queryByText('Enrolled')).toBeNull();
+      expect(getOrganizationEndUsers).not.toHaveBeenCalled();
+    });
+
+    it("says when there is nobody, and when it can't be loaded", async () => {
+      const { unmount } = renderEndUsers(overview());
+      expect(
+        await screen.findByText('Nobody has been enrolled yet.'),
+      ).toBeTruthy();
+      unmount();
+
+      getOrganizationEndUsers.mockRejectedValue(new Error('Out of reach'));
+      renderEndUsers(overview());
+      expect(await screen.findByText(/be loaded: Out of reach$/)).toBeTruthy();
+    });
   });
 });

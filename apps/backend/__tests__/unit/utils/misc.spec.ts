@@ -1,11 +1,22 @@
 import { describe, it, expect, afterEach } from '@jest/globals'
 import {
+  escapeLikePattern,
   positiveIntEnv,
   positiveBigIntEnv,
 } from '../../../src/shared/utils/misc.js'
 
 const KEY = 'TEST_POSITIVE_INT_ENV'
 const BIGINT_KEY = 'TEST_POSITIVE_BIGINT_ENV'
+
+describe('escapeLikePattern', () => {
+  it('escapes backslashes and both LIKE wildcards', () => {
+    expect(escapeLikePattern('a\\b%c_d')).toBe('a\\\\b\\%c\\_d')
+  })
+
+  it('leaves other characters alone', () => {
+    expect(escapeLikePattern('report (1).pdf')).toBe('report (1).pdf')
+  })
+})
 
 describe('positiveIntEnv', () => {
   afterEach(() => {

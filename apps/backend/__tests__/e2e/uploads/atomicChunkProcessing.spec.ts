@@ -28,7 +28,11 @@ import { filePartsRepository } from '../../../src/infrastructure/repositories/up
 import { fileProcessingInfoRepository } from '../../../src/infrastructure/repositories/uploads/fileProcessingInfo.js'
 import { uploadsRepository } from '../../../src/infrastructure/repositories/uploads/uploads.js'
 import { toBlockstoreRow } from '../../../src/infrastructure/services/upload/uploadProcessorCache/blockstore.js'
-import { BadRequestError, ConflictError } from '../../../src/errors/index.js'
+import {
+  BadRequestError,
+  ConflictError,
+  ObjectNotFoundError,
+} from '../../../src/errors/index.js'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -401,15 +405,115 @@ describe('atomic per-part processing', () => {
     ).rejects.toBeInstanceOf(ConflictError)
     await uploadsRepository.releaseUploadCompletionClaim(uploadId)
 
+    // Past completion the upload answers as it will once migration has removed
+    // the row: as gone to S3, as completed over REST.
     await expectCleanResult(uploadId, name, file)
     const rows = await chunkRows(uploadId)
     await expect(
       UploadsUseCases.uploadChunk(user, uploadId, 1, late),
+    ).rejects.toBeInstanceOf(ObjectNotFoundError)
+    await expect(
+      UploadsUseCases.uploadChunk(user, uploadId, 1, late, {
+        answerCompleted: true,
+      }),
     ).rejects.toBeInstanceOf(BadRequestError)
     expect(await chunkRows(uploadId)).toBe(rows)
     expect(
       await filePartsRepository.getPartIndicesGreaterThan(uploadId, 0),
     ).toEqual([])
+  })
+
+  // An abort can finish between a part's first read of the upload and its row
+  // lock. The part then finds the upload gone and answers 404, not 500.
+  it('answers not found for a part that loses the race with an abort', async () => {
+    const uploadId = await createUpload('aborted.bin')
+    const pending = await uploadsRepository.getUploadEntryById(uploadId)
+    expect((await UploadsUseCases.abortUpload(user, uploadId)).isOk()).toBe(
+      true,
+    )
+
+    jest
+      .spyOn(uploadsRepository, 'getUploadEntryById')
+      .mockResolvedValueOnce(pending)
+    await expect(
+      UploadsUseCases.uploadChunk(user, uploadId, 0, randomBytes(1000)),
+    ).rejects.toBeInstanceOf(ObjectNotFoundError)
+    expect(await chunkRows(uploadId)).toBe(0)
+  })
+
+  // Likewise for a completion whose nodes are migrated before the part takes the
+  // lock: the part gets the answer the next call gets.
+  it('answers completed over REST for a part that loses the race with a completion', async () => {
+    const uploadId = await createUpload('completed.bin')
+    await UploadsUseCases.uploadChunk(user, uploadId, 0, randomBytes(1000))
+    const pending = await uploadsRepository.getUploadEntryById(uploadId)
+    await UploadsUseCases.completeUpload(user, uploadId)
+    await UploadsUseCases.processMigration(uploadId)
+
+    const firstRead = jest.spyOn(uploadsRepository, 'getUploadEntryById')
+    firstRead.mockResolvedValueOnce(pending)
+    await expect(
+      UploadsUseCases.uploadChunk(user, uploadId, 1, randomBytes(1000), {
+        answerCompleted: true,
+      }),
+    ).rejects.toBeInstanceOf(BadRequestError)
+    firstRead.mockResolvedValueOnce(pending)
+    await expect(
+      UploadsUseCases.uploadChunk(user, uploadId, 1, randomBytes(1000)),
+    ).rejects.toBeInstanceOf(ObjectNotFoundError)
+  })
+
+  it('accepts a stored part when the upload is removed before the drain', async () => {
+    const uploadId = await createUpload('removed-before-drain.bin')
+    const { processNextPart } = UploadFileProcessingUseCase
+    const drain = jest
+      .spyOn(UploadFileProcessingUseCase, 'processNextPart')
+      .mockImplementationOnce(async (id) => {
+        expect((await UploadsUseCases.abortUpload(user, id)).isOk()).toBe(true)
+        return processNextPart(id)
+      })
+
+    await UploadsUseCases.uploadChunk(user, uploadId, 0, randomBytes(1000))
+    expect(drain).toHaveBeenCalledTimes(1)
+    expect(await uploadsRepository.getUploadEntryById(uploadId)).toBeNull()
+  })
+
+  // Migration deletes only the upload row, which cascades to the rest, so a
+  // failed cleanup leaves all of it in place and the retried task can start over.
+  it('retries a migration whose cleanup failed, and leaves no rows behind', async () => {
+    const uploadId = await createUpload('cleanup-retry.bin')
+    await UploadsUseCases.uploadChunk(user, uploadId, 0, randomBytes(PART_SIZE))
+    const cid = await UploadsUseCases.completeUpload(user, uploadId)
+    const rows = await chunkRows(uploadId)
+    expect(rows).toBeGreaterThan(0)
+    const publish = mockRabbitPublish()
+    const scheduled = () =>
+      publish.mock.calls
+        .map(([, task]) => task as { id: string; params: { cid?: string } })
+        .filter(({ params }) => params.cid === cid)
+        .map(({ id }) => id)
+
+    jest
+      .spyOn(uploadsRepository, 'deleteEntriesByRootUploadId')
+      .mockRejectedValueOnce(new Error('connection dropped'))
+    await expect(UploadsUseCases.processMigration(uploadId)).rejects.toThrow(
+      'connection dropped',
+    )
+    expect(scheduled()).toEqual([])
+    expect(await chunkRows(uploadId)).toBe(rows)
+
+    await UploadsUseCases.processMigration(uploadId)
+    expect(scheduled()).toEqual(['tag-upload', 'populate-cache'])
+    expect(await uploadsRepository.getUploadEntryById(uploadId)).toBeNull()
+    expect(await blockstoreRepository.getBlockstoreEntries(uploadId)).toEqual(
+      [],
+    )
+    expect(await filePartsRepository.getChunksByUploadId(uploadId)).toEqual([])
+    expect(
+      await fileProcessingInfoRepository.getFileProcessingInfoByUploadId(
+        uploadId,
+      ),
+    ).toBeNull()
   })
 
   // A checked-out client has no pool 'error' listener, so without one of its own
