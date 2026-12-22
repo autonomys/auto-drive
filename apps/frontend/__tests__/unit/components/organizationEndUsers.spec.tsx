@@ -572,6 +572,28 @@ describe('organization end users', () => {
       ]);
     });
 
+    it('starts the full list on its first page again once the search is cleared', async () => {
+      getOrganizationEndUsers.mockImplementation(
+        async (_, limit, offset, search) =>
+          search === 'nobody'
+            ? { endUsers: [], totalCount: 0 }
+            : { endUsers: [endUser(offset + 1)], totalCount: 30 },
+      );
+      renderEndUsers(overview());
+      await screen.findByText('customer-1');
+      fireEvent.click(screen.getByText('Next'));
+      expect(await screen.findByText('26 to 30 of 30')).toBeTruthy();
+
+      const search = (value: string) =>
+        fireEvent.change(screen.getByRole('searchbox'), { target: { value } });
+      search('nobody');
+      expect(await screen.findByText('No end user matches.')).toBeTruthy();
+      search('');
+
+      expect(await screen.findByText('1 to 25 of 30')).toBeTruthy();
+      expect(screen.getByText('customer-1')).toBeTruthy();
+    });
+
     it('can go back from, or retry, a page that fails to load', async () => {
       const load = async (_: string, limit: number, offset: number) => ({
         endUsers: Array.from({ length: Math.min(limit, 30 - offset) }, (_, i) =>

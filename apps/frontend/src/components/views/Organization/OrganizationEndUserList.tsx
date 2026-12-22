@@ -47,10 +47,14 @@ export const OrganizationEndUserList = ({
   const { api, network } = useNetwork();
   const [input, setInput] = useState('');
   const search = useDebounce(input.trim(), SEARCH_DEBOUNCE_MS);
-  // Kept with its search, so a new search starts on the first page.
-  const [current, setCurrent] = useState({ search, page: 0 });
-  const page = current.search === search ? current.page : 0;
-  const setPage = (next: number) => setCurrent({ search, page: next });
+  const [page, setPage] = useState(0);
+  // Any change of search, clearing it included, starts on the first page.
+  // Reset while rendering, so the old page is never fetched for it.
+  const [pageSearch, setPageSearch] = useState(search);
+  if (pageSearch !== search) {
+    setPageSearch(search);
+    setPage(0);
+  }
   const offset = page * PAGE_SIZE;
 
   const { data, error, isPlaceholderData, refetch } = useQuery({
