@@ -792,7 +792,7 @@ const checkArchivalStatusForObjects = async (
 }
 
 // A head_cid can span several metadata rows (one per root_cid) with
-// diverging tags, and getMetadata returns an arbitrary one — so don't guard
+// diverging tags, and getMetadata returns only the first one, so don't guard
 // the updates on a single row's tags here. The repository updates are
 // per-row idempotent (dedup in addTag's SQL, array_remove is a no-op for
 // absent tags), making both calls safe to run unconditionally.

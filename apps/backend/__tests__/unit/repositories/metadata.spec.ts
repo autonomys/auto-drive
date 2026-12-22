@@ -55,6 +55,29 @@ describe('Metadata Repository', () => {
     expect(result?.metadata.dataCid).toBe(metadata.dataCid)
   })
 
+  it('should get the first stored row when the rows of a head cid disagree', async () => {
+    const headCid = 'first-row-head-cid'
+    const db = await getDatabase()
+    const insertRow = (rootCid: string, mimeType: string, createdAt: string) =>
+      db.query({
+        text: 'INSERT INTO metadata (root_cid, head_cid, metadata, created_at) VALUES ($1, $2, $3, $4)',
+        values: [
+          rootCid,
+          headCid,
+          JSON.stringify({ type: 'file', mimeType }),
+          createdAt,
+        ],
+      })
+
+    await insertRow('first-row-root-later', 'text/html', '2026-01-02')
+    await insertRow('first-row-root-earlier', 'text/plain', '2026-01-01')
+
+    const result = await metadataRepository.getMetadata(headCid)
+
+    expect(result?.root_cid).toBe('first-row-root-earlier')
+    expect(result?.metadata).toMatchObject({ mimeType: 'text/plain' })
+  })
+
   it('should search metadata by CID', async () => {
     const rootCid = 'search-root-cid'
     const headCid = 'search-head-cid'
