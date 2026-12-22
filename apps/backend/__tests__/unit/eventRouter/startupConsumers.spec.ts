@@ -82,6 +82,7 @@ describe('EventRouter startup consumers', () => {
     EventRouter.listenFrontendEvents()
     EventRouter.listenDownloadEvents()
     EventRouter.listenPublishEvents()
+    EventRouter.listenPaymentEvents()
 
     // Long enough for the failing connects to settle and for Node to have made
     // up its mind about whether anything handled them.
@@ -98,9 +99,12 @@ describe('EventRouter startup consumers', () => {
     // subscribes above.
     expect(
       await waitFor(() =>
-        ['task-manager', 'download-manager', 'publish-manager'].every((queue) =>
-          consumedQueues.includes(queue),
-        ),
+        [
+          'task-manager',
+          'download-manager',
+          'publish-manager',
+          'payment-manager',
+        ].every((queue) => consumedQueues.includes(queue)),
       ),
     ).toBe(true)
     expect(unhandled).toEqual([])
