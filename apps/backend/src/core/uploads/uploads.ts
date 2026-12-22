@@ -49,6 +49,7 @@ import {
   UploadCompletionInProgressError,
 } from './errors.js'
 import { stampCustomerReference } from './customerReference.js'
+import { toStoredMimeType } from '../../shared/utils/mimeType.js'
 import { AccountsUseCases } from '../users/accounts.js'
 import { checkUploadLimits } from '../users/endUserQuota.js'
 
@@ -207,6 +208,7 @@ const createFileUpload = async (
     name,
   )
   assertNameFits(name)
+  mimeType = toStoredMimeType(mimeType)
   rootId = rootId ?? null
   relativeId = relativeId ?? null
   customerReference = stampCustomerReference(user, customerReference)
@@ -290,6 +292,7 @@ const createFileInFolder = async (
     )
   }
   assertNameFits(name)
+  mimeType = toStoredMimeType(mimeType)
 
   // The options say how the client encoded the bytes, so a retry that changed
   // them must not get the file created with the old ones. Compared as stored
@@ -305,7 +308,7 @@ const createFileInFolder = async (
   const sameFile = (file: UploadEntry): FileUpload => {
     if (
       file.name !== name ||
-      file.mime_type !== mimeType ||
+      toStoredMimeType(file.mime_type) !== mimeType ||
       !isDeepStrictEqual(asStored(file.upload_options), options)
     ) {
       throw new BadRequestError(

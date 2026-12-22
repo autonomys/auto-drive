@@ -1,4 +1,5 @@
 import { Request, Response, Router } from 'express'
+import { validate as isUuid } from 'uuid'
 import {
   ApiKeyScope,
   ObjectSummary,
@@ -323,9 +324,9 @@ objectController.post(
     const { publicId } = req.body
     const { cid } = req.params
 
-    if (!publicId) {
+    if (!isUuid(publicId)) {
       res.status(400).json({
-        error: 'Missing `publicId` in request body',
+        error: 'Missing or invalid `publicId` in request body',
       })
       return
     }

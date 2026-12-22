@@ -34,6 +34,7 @@ import { err, ok, Result } from 'neverthrow'
 import { FileGateway } from '../../infrastructure/services/dsn/fileGateway/index.js'
 import { config } from '../../config.js'
 import {
+  BadRequestError,
   ForbiddenError,
   IllegalContentError,
   NotAcceptableError,
@@ -270,7 +271,9 @@ const shareObject = async (
   executor: User,
   cid: string,
   publicId: string,
-): Promise<Result<void, ForbiddenError | ObjectNotFoundError>> => {
+): Promise<
+  Result<void, BadRequestError | ForbiddenError | ObjectNotFoundError>
+> => {
   logger.debug(
     'Attempting to share object (cid=%s) with user (publicId=%s)',
     cid,
@@ -306,6 +309,13 @@ const shareObject = async (
       publicId,
     )
     return err(new ObjectNotFoundError('User public ID is required'))
+  }
+
+  if (
+    user.oauthProvider === executor.oauthProvider &&
+    user.oauthUserId === executor.oauthUserId
+  ) {
+    return err(new BadRequestError('An object cannot be shared with yourself'))
   }
 
   await OwnershipUseCases.setUserAsOwner(user, cid)

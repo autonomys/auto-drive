@@ -27,7 +27,7 @@ export const uploads = {
                   mimeType: {
                     type: 'string',
                     description:
-                      'The MIME type of the file. Leave it out, or send null or false, when it is unknown.',
+                      'The MIME type of the file. Leave it out, or send null or false, when it is unknown. A string that is not a media type, or is longer than 255 characters, is stored as unknown. If the same file was uploaded before, it keeps the type it has.',
                   },
                   uploadOptions: {
                     $ref: '#/components/schemas/UploadOptions',
@@ -75,7 +75,9 @@ export const uploads = {
                 properties: {
                   fileTree: { $ref: '#/components/schemas/FolderTree' },
                   uploadOptions: {
-                    $ref: '#/components/schemas/UploadOptions',
+                    description:
+                      'Not stored: a folder has no options of its own. Send them with each of its files.',
+                    allOf: [{ $ref: '#/components/schemas/UploadOptions' }],
                   },
                 },
                 required: ['fileTree'],
@@ -136,7 +138,7 @@ export const uploads = {
                   mimeType: {
                     type: 'string',
                     description:
-                      'The MIME type of the file. Leave it out, or send null or false, when it is unknown.',
+                      'The MIME type of the file. Leave it out, or send null or false, when it is unknown. A string that is not a media type, or is longer than 255 characters, is stored as unknown. If the same file was uploaded before, it keeps the type it has.',
                   },
                   relativeId: {
                     type: 'string',
