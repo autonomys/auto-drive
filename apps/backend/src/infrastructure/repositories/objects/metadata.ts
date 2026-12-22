@@ -56,7 +56,7 @@ const setMetadata = async (
         SELECT m.metadata
         FROM metadata m
         WHERE m.head_cid = $2
-        ORDER BY m.created_at
+        ORDER BY m.created_at, m.root_cid
         LIMIT 1
       ), $3), $4, (
         SELECT array_agg(DISTINCT tag)

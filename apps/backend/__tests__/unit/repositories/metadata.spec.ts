@@ -15,6 +15,25 @@ const clearTagsOfRow = async (rootCid: string, headCid: string) => {
   })
 }
 
+// Rows of one head_cid that disagree, which setMetadata no longer stores.
+const insertRow = async (
+  rootCid: string,
+  headCid: string,
+  mimeType: string,
+  createdAt: string,
+) => {
+  const db = await getDatabase()
+  await db.query({
+    text: 'INSERT INTO metadata (root_cid, head_cid, metadata, created_at) VALUES ($1, $2, $3, $4)',
+    values: [
+      rootCid,
+      headCid,
+      JSON.stringify({ type: 'file', mimeType }),
+      createdAt,
+    ],
+  })
+}
+
 describe('Metadata Repository', () => {
   beforeAll(async () => {
     await dbMigration.up()
@@ -57,25 +76,41 @@ describe('Metadata Repository', () => {
 
   it('should get the first stored row when the rows of a head cid disagree', async () => {
     const headCid = 'first-row-head-cid'
-    const db = await getDatabase()
-    const insertRow = (rootCid: string, mimeType: string, createdAt: string) =>
-      db.query({
-        text: 'INSERT INTO metadata (root_cid, head_cid, metadata, created_at) VALUES ($1, $2, $3, $4)',
-        values: [
-          rootCid,
-          headCid,
-          JSON.stringify({ type: 'file', mimeType }),
-          createdAt,
-        ],
-      })
-
-    await insertRow('first-row-root-later', 'text/html', '2026-01-02')
-    await insertRow('first-row-root-earlier', 'text/plain', '2026-01-01')
+    await insertRow('first-row-root-later', headCid, 'text/html', '2026-01-02')
+    await insertRow(
+      'first-row-root-earlier',
+      headCid,
+      'text/plain',
+      '2026-01-01',
+    )
 
     const result = await metadataRepository.getMetadata(headCid)
 
     expect(result?.root_cid).toBe('first-row-root-earlier')
     expect(result?.metadata).toMatchObject({ mimeType: 'text/plain' })
+  })
+
+  it('should copy to a new row the row it reads when rows were stored at the same time', async () => {
+    const headCid = 'tied-rows-head-cid'
+    const metadata: OffchainMetadata = {
+      totalSize: 100n,
+      type: 'file',
+      dataCid: headCid,
+      totalChunks: 1,
+      chunks: [],
+      name: 'tied-rows-file',
+      mimeType: 'text/css',
+    }
+    await insertRow('tied-rows-root-b', headCid, 'text/html', '2026-01-01')
+    await insertRow('tied-rows-root-a', headCid, 'text/plain', '2026-01-01')
+
+    const read = await metadataRepository.getMetadata(headCid)
+    await metadataRepository.setMetadata('tied-rows-root-c', headCid, metadata)
+    const [copied] =
+      await metadataRepository.getMetadataByRootCid('tied-rows-root-c')
+
+    expect(read?.metadata).toMatchObject({ mimeType: 'text/plain' })
+    expect(copied.metadata).toEqual(read?.metadata)
   })
 
   it('should search metadata by CID', async () => {
