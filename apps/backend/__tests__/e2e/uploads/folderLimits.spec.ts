@@ -238,9 +238,13 @@ describe('Folder upload limits', () => {
         WHERE root_upload_id = $1 AND id <> $1 ORDER BY name`,
       [folder.id],
     )
+    const stored = (name: string) => ({
+      ...sub(name, []),
+      id: expect.any(String),
+    })
     expect(rows).toEqual([
-      { name: 'a', children: [sub('b', []), sub('d', [])] },
-      { name: 'b', children: [sub('c', [])] },
+      { name: 'a', children: [stored('b'), stored('d')] },
+      { name: 'b', children: [stored('c')] },
       { name: 'c', children: [] },
       { name: 'd', children: [] },
     ])

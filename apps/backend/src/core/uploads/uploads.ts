@@ -135,6 +135,17 @@ const assertFolderTreeNamesFit = (tree: FolderTree): void => {
   }
 }
 
+// Completion finds each sub-folder by its id, and a client can send one id for
+// several folders, or for a folder and a file.
+const withUniqueSubFolderIds = (tree: FolderTreeFolder): FolderTreeFolder => ({
+  ...tree,
+  children: tree.children.map((child) =>
+    child.type === 'folder'
+      ? { ...withUniqueSubFolderIds(child), id: v4() }
+      : child,
+  ),
+})
+
 // An upload's size is known only once it completes, when the limits are
 // checked again with it, so a new upload is refused here only when nothing is
 // left: of a partner end user's quota, or of the account's daily upload limit,
@@ -253,7 +264,7 @@ export const createFolderUpload = async (
     UploadType.FOLDER,
     UploadStatus.PENDING,
     name,
-    folderTree,
+    withUniqueSubFolderIds(folderTree),
     null,
     uploadId,
     null,
@@ -263,7 +274,7 @@ export const createFolderUpload = async (
     customerReference,
   )
 
-  return mapTableToModel(result) as FolderUpload
+  return { ...mapTableToModel(result), fileTree: folderTree } as FolderUpload
 }
 
 // Get-or-create: a file is identified within its folder upload by its relative
