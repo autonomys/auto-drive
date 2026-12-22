@@ -150,14 +150,13 @@ export const getS3Method = (req: Request): string => {
 // not see. Two reasons, handled identically:
 //  - PutObject / UploadPart: the request body IS the stored object, so it must be
 //    kept byte-for-byte — S3 never inflates a stored body; Content-Encoding is
-//    opaque metadata. Left alone, Express gunzips gzip/deflate bodies (stored
-//    bytes then wouldn't match the declared encoding) or 415s unknown encodings
-//    (br, zstd) before they can be stored.
+//    opaque metadata. Left alone, the parser 415s every encoded body before it
+//    can be stored.
 //  - CreateMultipartUpload / CopyObject: no stored body, but Content-Encoding
 //    rides along as pure metadata on an empty body the parser still inspects.
 //    body-parser checks the encoding before it notices the body is empty
-//    (Content-Length: 0 counts as "has body"), so 'br' → 415 and 'gzip' → 400
-//    (gunzip on empty input) before the handler could read it as metadata.
+//    (Content-Length: 0 counts as "has body"), so it would 415 before the
+//    handler could read it as metadata.
 // For all of them, neutralizeContentEncoding moves the header onto a
 // request-scoped stash that getObjectMetadata reads back.
 const CONTENT_ENCODING_WRITE_OPS = new Set([
@@ -186,8 +185,7 @@ const neutralizeContentEncoding = (
   ) {
     // Stash on a request-scoped side channel (not a header) so it round-trips as
     // metadata without being forgeable over the wire, then hide the real header
-    // from the parser (which would otherwise inflate a stored body, or 415/400 on
-    // an empty one).
+    // from the parser, which would otherwise refuse the request.
     stashContentEncoding(req, encoding)
     delete req.headers['content-encoding']
   }
@@ -272,22 +270,31 @@ const authenticateBeforeBody = async (
   }
 }
 
+// S3 object bodies are opaque binary payloads. Always read the request body
+// as raw bytes regardless of (or the absence of) a Content-Type header.
+// `type: '*/*'` is insufficient: type-is returns false when no Content-Type
+// header is present, and the AWS CLI omits it on PutObject/UploadPart, which
+// left req.body as `{}` and broke uploads.
+const rawBody = (limit: string) =>
+  raw({ type: () => true, inflate: false, limit })
+
+const readObjectBody = rawBody('200mb')
+// The largest body of any other operation is a CompleteMultipartUpload list:
+// 10,000 parts with checksums come to about 2 MB.
+const readRequestBody = rawBody('4mb')
+
+const readBody = (req: Request, res: Response, next: NextFunction) => {
+  const isObjectBody = ['PutObject', 'UploadPart'].includes(getS3Method(req))
+  return (isObjectBody ? readObjectBody : readRequestBody)(req, res, next)
+}
+
 s3Controller.use(
   '/:key(*)',
   authenticateBeforeBody,
   // Runs before the parser: moves a client Content-Encoding aside for the write
-  // ops that carry it, so the parser neither inflates a stored body nor 415/400s
-  // on an empty one (see above).
+  // ops that carry it, so the parser does not refuse them (see above).
   neutralizeContentEncoding,
-  // S3 object bodies are opaque binary payloads. Always read the request body
-  // as raw bytes regardless of (or the absence of) a Content-Type header.
-  // `type: '*/*'` is insufficient: type-is returns false when no Content-Type
-  // header is present, which the AWS CLI omits on PutObject/UploadPart — that
-  // left req.body as `{}` and broke uploads.
-  raw({
-    type: () => true,
-    limit: '200mb',
-  }),
+  readBody,
   asyncSafeHandler(async (req: Request, res: Response) => {
     const s3Method = getS3Method(req)
     if (rejectIfTargetCannotExist(req, res, s3Method)) return

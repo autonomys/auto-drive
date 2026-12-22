@@ -5,9 +5,11 @@ import {
   UploadType,
 } from '@auto-drive/models'
 import { createLogger } from '../../infrastructure/drivers/logger.js'
+import { blockstoreRepository } from '../../infrastructure/repositories/uploads/blockstore.js'
 import { uploadsRepository } from '../../infrastructure/repositories/uploads/uploads.js'
 import { BlockstoreUseCases } from './blockstore.js'
 import {
+  decodeIPLDNodeData,
   fileMetadata,
   folderMetadata,
   MetadataType,
@@ -48,13 +50,20 @@ const generateFileArtifacts = async (
     BigInt(0).valueOf(),
   )
 
+  // The options come from the root node, which the CID covers, not from the
+  // upload: the chunker drops a compression claim that the bytes don't match.
+  const [root] = await blockstoreRepository.getByType(
+    uploadId,
+    MetadataType.File,
+  )
+
   const metadata = fileMetadata(
     cid,
     chunks,
     totalSize,
     upload.name,
     upload.mime_type,
-    upload.upload_options ?? undefined,
+    decodeIPLDNodeData(root.data).uploadOptions,
   )
 
   logger.debug('File metadata generated (cid=%s, totalSize=%d)', cid, totalSize)
@@ -106,12 +115,9 @@ const generateFolderArtifacts = async (
     totalSize: e.metadata.totalSize,
   }))
 
-  const metadata = folderMetadata(
-    folderCID,
-    childrenMetadata,
-    upload.name,
-    upload.upload_options ?? undefined,
-  )
+  // Without the upload's options: the folder's node has none, and its files
+  // keep their own.
+  const metadata = folderMetadata(folderCID, childrenMetadata, upload.name)
 
   logger.debug(
     'Folder metadata generated (cid=%s, children=%d)',

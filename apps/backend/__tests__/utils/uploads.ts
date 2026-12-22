@@ -1,3 +1,4 @@
+import { FileUploadOptions } from '@autonomys/auto-dag-data'
 import { FolderTreeFolder, UserWithOrganization } from '@auto-drive/models'
 import { UploadsUseCases } from '../../src/core/uploads/uploads.js'
 import { PreconditionError } from './error.js'
@@ -7,12 +8,13 @@ export const uploadFile = async (
   name: string,
   content: Buffer | string,
   mimeType: string,
+  uploadOptions: FileUploadOptions | null = null,
 ) => {
   const upload = await UploadsUseCases.createFileUpload(
     user,
     name,
     mimeType,
-    null,
+    uploadOptions,
   )
 
   if (!upload) {
@@ -44,6 +46,7 @@ export const uploadFolder = async (
   user: UserWithOrganization,
   folderName: string,
   files: { name: string; content: Buffer | string; mimeType: string }[],
+  uploadOptions: FileUploadOptions | null = null,
 ): Promise<{ folderCid: string; childCids: Record<string, string> }> => {
   const fileTree: FolderTreeFolder = {
     name: folderName,
@@ -60,7 +63,7 @@ export const uploadFolder = async (
     user,
     folderName,
     fileTree,
-    null,
+    uploadOptions,
   )
   if (!folderUpload) {
     throw new PreconditionError('Failed to create folder upload')

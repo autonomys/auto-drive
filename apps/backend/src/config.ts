@@ -151,9 +151,16 @@ export const config = {
   },
   express: {
     port: Number(env('PORT', '3000')),
-    // Largest JSON body POST /uploads/folder reads (its file tree). The other
-    // routes' JSON and URL-encoded bodies keep body-parser's default, 100 KB.
-    requestSizeLimit: env('REQUEST_SIZE_LIMIT', '200mb'),
+    // Most files and sub-folders POST /uploads/folder accepts in one folder. Its
+    // body limit follows from this. Completing a folder of 20,000 took 22 to 25 s
+    // on a laptop, so measure it before raising this.
+    uploadFolderMaxEntries: positiveIntEnv('UPLOAD_FOLDER_MAX_ENTRIES', 20_000),
+    // Most sub-folders among those, at any level. They are created from the list
+    // alone, without a request each.
+    uploadFolderMaxSubFolders: positiveIntEnv(
+      'UPLOAD_FOLDER_MAX_SUBFOLDERS',
+      2_000,
+    ),
     // Largest file part POST /uploads/file/:uploadId/chunk accepts. The default
     // matches the S3 endpoint's per-request body limit.
     uploadChunkMaxBytes: positiveIntEnv(

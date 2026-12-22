@@ -11,7 +11,6 @@ import { CID } from 'multiformats'
 import pg from 'pg'
 import {
   FolderUpload,
-  Upload,
   UploadStatus,
   UploadType,
   FolderTree,
@@ -146,61 +145,62 @@ const getChunksByNodeType = async (
 }
 
 const processFileTree = async (
-  rootUploadId: string,
-  currentUpload: Upload,
+  rootUpload: FolderUpload,
+  uploadId: string,
   fileTree: FolderTreeFolder,
 ): Promise<CID> => {
   logger.debug(
     'processFileTree invoked (rootUploadId=%s, folderName=%s)',
-    rootUploadId,
+    rootUpload.id,
     fileTree.name,
   )
-  const childrenCids = await Promise.all(
+  const children = await Promise.all(
     fileTree.children.map(async (child) => {
       if (child.type === 'folder') {
-        const subfolderUpload = await UploadsUseCases.createSubFolderUpload(
-          rootUploadId,
+        const { id } = await UploadsUseCases.createSubFolderUpload(
+          rootUpload,
           child,
         )
-        return processFileTree(rootUploadId, subfolderUpload, child)
+        return { id, cid: await processFileTree(rootUpload, id, child) }
       } else {
         const fileUpload = await uploadsRepository.getUploadEntriesByRelativeId(
-          rootUploadId,
+          rootUpload.id,
           child.id,
         )
         if (!fileUpload) {
           logger.warn(
             'File upload not found (root_upload_id=%s, relative_id=%s)',
-            rootUploadId,
+            rootUpload.id,
             child.id,
           )
           throw new Error(
-            `File upload not found (root_upload_id=${rootUploadId}, relative_id=${child.id})`,
+            `File upload not found (root_upload_id=${rootUpload.id}, relative_id=${child.id})`,
           )
         }
 
-        return getFileUploadIdCID(fileUpload.id)
+        const { id } = fileUpload
+        return { id, cid: await getFileUploadIdCID(id) }
       }
     }),
   )
 
-  logger.trace('processFileTree children CIDs count=%d', childrenCids.length)
+  logger.trace('processFileTree children CIDs count=%d', children.length)
 
-  const blockstore = await getUploadBlockstore(currentUpload.id)
+  const blockstore = await getUploadBlockstore(uploadId)
 
   const childrenNodesLengths = await Promise.all(
-    childrenCids.map((cid) =>
+    children.map(({ id, cid }) =>
       blockstoreRepository
-        .getByCIDAndRootUploadId(rootUploadId, cidToString(cid))
+        .getByCIDWithoutData(id, cidToString(cid))
         .then((e) => {
           if (!e) {
             logger.warn(
-              'Blockstore entry not found (root_upload_id=%s, cid=%s)',
-              rootUploadId,
+              'Blockstore entry not found (upload_id=%s, cid=%s)',
+              id,
               cidToString(cid),
             )
             throw new Error(
-              `Blockstore entry not found (root_upload_id=${rootUploadId}, cid=${cidToString(
+              `Blockstore entry not found (upload_id=${id}, cid=${cidToString(
                 cid,
               )})`,
             )
@@ -219,7 +219,7 @@ const processFileTree = async (
 
   return processFolderToIPLDFormat(
     blockstore,
-    childrenCids,
+    children.map(({ cid }) => cid),
     fileTree.name,
     totalSize,
     {
@@ -254,7 +254,7 @@ const processFolderUpload = async (upload: FolderUpload): Promise<CID> => {
   }
 
   const fileTree = upload.fileTree
-  const cid = await processFileTree(upload.id, upload, fileTree)
+  const cid = await processFileTree(upload, upload.id, fileTree)
 
   logger.debug(
     'processFolderUpload completed (uploadId=%s, cid=%s)',

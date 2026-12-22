@@ -488,7 +488,15 @@ accountController.get(
       return
     }
 
-    const limit = req.query.limit ? parseInt(req.query.limit as string) : 10
+    const query = z
+      .object({ limit: z.coerce.number().int().min(1).max(1000).default(10) })
+      .safeParse(req.query)
+    if (!query.success) {
+      res.status(400).json({ error: queryError(query.error) })
+      return
+    }
+
+    const { limit } = query.data
     const type = req.query.type === 'download' ? 'download' : 'upload'
 
     const fromDate = req.query.from
