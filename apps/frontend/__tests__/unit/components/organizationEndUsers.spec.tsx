@@ -494,6 +494,31 @@ describe('organization end users', () => {
       expect((await row('customer-2'))[0]).toBe('0 B of 1 GB');
     });
 
+    it('marks who is near their quota, at a 0 quota only once they upload', async () => {
+      getOrganizationEndUsers.mockResolvedValue({
+        endUsers: [
+          endUser(1, { uploadQuotaBytes: GiB, uploadedBytes: 0.9 * GiB }),
+          endUser(2, { uploadQuotaBytes: GiB, uploadedBytes: GiB / 2 }),
+          endUser(3, { uploadQuotaBytes: 0 }),
+          // Uploaded before their quota was lowered.
+          endUser(4, { uploadQuotaBytes: 0, uploadedBytes: 1 }),
+        ],
+        totalCount: 4,
+      });
+      renderEndUsers(overview({ maxEndUserQuotaBytes: String(2 * GiB) }));
+      const marked = async (reference: string) =>
+        within(
+          (await screen.findByText(reference)).closest('tr') as HTMLElement,
+        )
+          .getAllByRole('cell')[2]
+          .className.includes('text-amber-600');
+
+      expect(await marked('customer-1')).toBe(true);
+      expect(await marked('customer-2')).toBe(false);
+      expect(await marked('customer-3')).toBe(false);
+      expect(await marked('customer-4')).toBe(true);
+    });
+
     it('loads a page at a time', async () => {
       getOrganizationEndUsers.mockImplementation(async (_, limit, offset) => ({
         endUsers: Array.from({ length: Math.min(limit, 30 - offset) }, (_, i) =>

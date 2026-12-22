@@ -159,7 +159,9 @@ export const OrganizationEndUserList = ({
                     <TableBodyCell
                       className={cn(
                         'whitespace-nowrap',
-                        endUser.uploadedBytes >= 0.9 * quota(endUser) &&
+                        // At a 0 quota, only once they have uploaded something.
+                        endUser.uploadedBytes > 0 &&
+                          endUser.uploadedBytes >= 0.9 * quota(endUser) &&
                           'text-amber-600 dark:text-amber-400',
                       )}
                     >
@@ -170,7 +172,9 @@ export const OrganizationEndUserList = ({
                           ? ' (maximum)'
                           : ' (default)')}
                     </TableBodyCell>
-                    <TableBodyCell>{formatDate(endUser.createdAt)}</TableBodyCell>
+                    <TableBodyCell>
+                      {formatDate(endUser.createdAt)}
+                    </TableBodyCell>
                     <TableBodyCell>{status(endUser)}</TableBodyCell>
                   </TableBodyRow>
                 ))}
