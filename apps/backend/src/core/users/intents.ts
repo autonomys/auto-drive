@@ -151,14 +151,8 @@ const DECIMAL_DIGITS = /^\d+$/
 /**
  * Parse the wire form of `requestedBytes` into a bigint.
  *
- * Absent (or an explicit null) means "no size given", which is a legitimate
- * request on the AI3 path: the create endpoint must keep accepting the body-less
- * calls the frontend makes today. It will not be legitimate on the USDC path,
- * where the size is what the charge is computed FROM: the oracle now reports a
- * size-independent VWAP of realized fills (#746, landed in #807), so it prices a
- * byte and the intent has to say how many. That path therefore has to require a
- * size — a check for the caller rather than for this parser, whose job ends at
- * the wire shape.
+ * Absent (or an explicit null) means "no size given". createIntent refuses
+ * that; this parser's job ends at the wire shape.
  *
  * A decimal string is the canonical form. Every other size on an intent
  * (shannonsPerByte, paymentAmount) already crosses the wire as a string, and a
@@ -206,8 +200,7 @@ const parseRequestedBytes = (
 /**
  * Parse the wire form of `paymentMethod`.
  *
- * Absent means AI3 — the live frontend posts no body at all, and that request
- * must keep meaning exactly what it means today.
+ * Absent means AI3, the asset every intent was in before USDC existed.
  *
  * An unrecognised value is rejected rather than defaulted. Defaulting would let a
  * typo ('usdc', 'USDC_ETH') quietly create an AI3 intent, and the caller would
@@ -252,10 +245,10 @@ const parsePaymentMethod = (
 // was checked here — proportionally more, on either payment method, because an
 // intent locks a single scalar rate (shannonsPerByte, and on the USDC path the
 // effective rate #747 persists) and nothing on it varies with the size paid for.
-// That drift is a deliberate accepted cost of letting any payment amount settle
-// an intent, and it is the authoritative check that bounds it: re-measuring the
-// real balance under the advisory lock, an overpayment can walk an account up to
-// the cap but never past it. The excess lands as OVER_CAP for admin review,
+// That drift is a deliberate accepted cost of letting any payment that reaches
+// the quote settle an intent, and it is the authoritative check that bounds
+// it: re-measuring the real balance under the advisory lock, an overpayment can
+// walk an account up to the cap but never past it. The excess lands as OVER_CAP for admin review,
 // which is the same place an unchecked purchase would have landed.
 //
 // Measures exactly what the authoritative check measures — SUM of
@@ -334,12 +327,10 @@ const quoteErrorToHttpError = (
 }
 
 type CreateIntentOptions = {
-  // How many bytes the purchase is for. Optional on the AI3 path, where it only
-  // gates creation against the cap. REQUIRED for USDC_ETH, which has to quote a
-  // specific size.
+  // How many bytes the purchase is for. Required: createIntent refuses a
+  // purchase without one. Optional here only because it arrives from the wire.
   requestedBytes?: bigint
-  // Defaults to AI3_NATIVE so existing callers — including the live frontend,
-  // which posts no body — keep their current behaviour exactly.
+  // Defaults to AI3_NATIVE.
   paymentMethod?: PaymentMethod
 }
 
@@ -497,32 +488,20 @@ const createIntent = async (
     }
   }
 
-  // The USDC path cannot price a purchase without knowing its size, so the size
-  // is required there and optional on AI3.
-  //
-  // Not a stylistic asymmetry — the two paths owe different things at creation.
-  // An AI3 intent locks a per-byte rate and lets whatever arrives on-chain
-  // settle it, so it can be created without anyone having decided how much to
-  // buy. A USDC intent has to name a number the user is asked to transfer, and
-  // that number is the oracle's rate times the size: the rate prices ONE BYTE
-  // (a VWAP of realized fills, size-independent since #807), so without a size
-  // there is no amount to charge and nothing to put in quoted_token_amount.
+  // Every purchase names its size. The amount to pay is the per-byte rate times
+  // the size, and a payment settles the intent only if it reaches that amount
+  // (see markIntentAsConfirmed). On USDC the size is also what the oracle's
+  // rate, which prices one byte, is applied to.
   //
   // Checked here rather than in parseRequestedBytes because a caller reaching
-  // this use case directly must be held to the same rule — the parser's job
-  // ends at the wire shape. Enforced at all rather than by making the field
-  // required on the endpoint, because `POST /intents` is a documented API-key
-  // flow for third-party integrators (see featureFlags.hasGoogleAuth) and every
-  // one of them is on AI3 today.
-  if (
-    paymentMethod === PaymentMethod.USDC_ETH &&
-    requestedBytes === undefined
-  ) {
+  // this use case directly must be held to the same rule; the parser's job
+  // ends at the wire shape.
+  if (requestedBytes === undefined) {
     return err(
       new BadRequestError(
-        'requestedBytes is required when paying in USDC: the amount charged ' +
-          'is the per-byte rate times the purchase size, so there is nothing ' +
-          'to quote without it',
+        'requestedBytes is required: the amount to pay is the per-byte rate ' +
+          'times the purchase size. @autonomys/auto-drive 1.6.16 and later ' +
+          'send it.',
       ),
     )
   }
@@ -530,39 +509,35 @@ const createIntent = async (
   // Validate and cap-check before getPrice(): that call goes over a WebSocket to
   // the consensus chain, and a request that is already invalid should not pay
   // for it.
-  if (requestedBytes !== undefined) {
-    if (requestedBytes <= 0n) {
-      return err(
-        new BadRequestError(
-          `Invalid requestedBytes: ${requestedBytes} — must be a positive ` +
-            'number of bytes',
-        ),
-      )
-    }
+  if (requestedBytes <= 0n) {
+    return err(
+      new BadRequestError(
+        `Invalid requestedBytes: ${requestedBytes} — must be a positive ` +
+          'number of bytes',
+      ),
+    )
   }
 
   // Credits go to the account the purchase was made for, even if the buyer
   // moves to another organisation before the payment confirms.
   const account = await AccountsUseCases.getOrCreateAccount(executor)
 
-  if (requestedBytes !== undefined) {
-    // A single purchase larger than the whole cap can never be granted, whatever
-    // the account balance is. Failing it as a malformed request is clearer than
-    // a headroom message.
-    const { maxBytes } = AccountsUseCases.getCreditTerms(account)
-    if (requestedBytes > maxBytes) {
-      return err(
-        new BadRequestError(
-          `Invalid requestedBytes: ${requestedBytes} exceeds the maximum ` +
-            `${maxBytes} bytes purchasable per account`,
-        ),
-      )
-    }
+  // A single purchase larger than the whole cap can never be granted, whatever
+  // the account balance is. Failing it as a malformed request is clearer than
+  // a headroom message.
+  const { maxBytes } = AccountsUseCases.getCreditTerms(account)
+  if (requestedBytes > maxBytes) {
+    return err(
+      new BadRequestError(
+        `Invalid requestedBytes: ${requestedBytes} exceeds the maximum ` +
+          `${maxBytes} bytes purchasable per account`,
+      ),
+    )
+  }
 
-    const headroom = await checkCapHeadroom(account, requestedBytes)
-    if (headroom.isErr()) {
-      return err(headroom.error)
-    }
+  const headroom = await checkCapHeadroom(account, requestedBytes)
+  if (headroom.isErr()) {
+    return err(headroom.error)
   }
 
   const { price } = await IntentsUseCases.getPrice()
@@ -601,10 +576,10 @@ const createIntent = async (
     Date.now() + config.credits.intentExpiryMinutes * 60 * 1000,
   )
 
-  // AI3 path: requestedBytes is deliberately not persisted. It exists to gate
-  // creation against the cap, and nothing downstream reads it — credits are
-  // derived from paymentAmount / shannonsPerByte, so a stored copy would be a
-  // number that looks like a balance, never agrees with one, and has no reader.
+  // The AI3 the purchase is worth: on AI3 the amount to pay, on USDC what the
+  // token amount is quoted for.
+  const quotedAi3Shannons = requestedBytes * shannonsPerByte
+
   if (paymentMethod !== PaymentMethod.USDC_ETH) {
     const intent = await intentsRepository.createIntent({
       id: randomBytes32(),
@@ -615,18 +590,17 @@ const createIntent = async (
       shannonsPerByte,
       paymentMethod,
       expiresAt,
+      quotedAi3Shannons,
     })
 
     return ok(intent)
   }
 
-  // USDC path. requestedBytes is guaranteed present by the guard above.
+  // USDC path.
   //
   // Quote the AI3 the purchase is worth, not the bytes: the oracle prices AI3,
   // and shannonsPerByte is what ties the two together. Locking both numbers on
   // the same intent is what makes the charge reproducible.
-  const quotedAi3Shannons = requestedBytes! * shannonsPerByte
-
   // A last-good rate prices the quote exactly as a fresh one does, and that is a
   // decision rather than an oversight. The oracle's number is a volume-weighted
   // average over days of realized fills, so the ORACLE_MAX_STALE_MS window (10
@@ -721,6 +695,19 @@ const getIntent = async (user: User, id: string) => {
   }
 
   return ok(intent)
+}
+
+// Payments in the transaction the owner registered with POST /intents/:id/watch
+// that did not settle the intent, for example one below the quote. Only that
+// transaction's: other payments naming the same intent are not the owner's to
+// see. Empty once the intent has left PENDING, whose status then says what
+// happened.
+const getRefusedPayments = async (intent: Intent) => {
+  if (intent.status !== IntentStatus.PENDING || !intent.txHash) return []
+  return intentMispaymentsRepository.listRefusedByIntentAndTransaction(
+    intent.id,
+    intent.txHash,
+  )
 }
 
 const updateIntent = async (intent: Intent) => {
@@ -1159,6 +1146,40 @@ const markIntentAsConfirmed = async ({
     )
   }
 
+  // A payment below the quote leaves the intent open for one that reaches it.
+  // The web app and the SDK pay the quote exactly. The 1% is slack for clients
+  // that compute the amount themselves; a payment within it settles the intent
+  // and is credited for what it is worth.
+  //
+  // A row with no quote predates the size being required and settles as it
+  // always did, until it expires.
+  const quoted = expectsToken
+    ? intent.quotedTokenAmount
+    : intent.quotedAi3Shannons
+  if (quoted !== undefined && suppliedAmount < quoted - quoted / 100n) {
+    logger.warn(
+      'markIntentAsConfirmed: payment is below the quote - recording it',
+      {
+        intentId,
+        quoted: quoted.toString(),
+        received: suppliedAmount.toString(),
+        txHash,
+        logIndex,
+      },
+    )
+    await recordMispayment({
+      intentId,
+      reason: IntentMispaymentReason.UNDERPAID,
+      expectedPaymentMethod: intent.paymentMethod ?? PaymentMethod.AI3_NATIVE,
+      paymentAmount,
+      tokenAmount,
+      fromAddress,
+      txHash,
+      logIndex,
+    })
+    return ok(intent)
+  }
+
   // Claim the intent. Conditional on it still being PENDING, because the status
   // read above is already stale by the time we get here: watchTransaction calls
   // this once per parsed log inside a Promise.all, so two payments for one intent
@@ -1271,30 +1292,24 @@ const markIntentAsConfirmed = async ({
   // Not a refusal, and the grant is unchanged: conversion is proportional, so the
   // user receives storage worth exactly what they sent, at the rate they were
   // quoted at. That is the settlement rule on both payment methods and it needs no
-  // human. But "handled" is not "unremarked". The API advertises quotedTokenAmount
-  // as the exact amount to pay, locked until expiresAt, so a payment that differs
-  // from it means the quote was missed — a stale UI, a hand-built contract call, a
-  // wallet the user edited. Afterwards the row holds both numbers and no reader
-  // compares them, so absent this the only signal is a balance the user has to
-  // notice looks short, which is neither detectable nor recoverable by us.
+  // human. But "handled" is not "unremarked". The API advertises the quote
+  // (quotedTokenAmount, or quotedAi3Shannons on AI3) as the exact amount to pay,
+  // locked until expiresAt, so a payment that differs from it means the quote
+  // was missed — a hand-built contract call, a wallet the user edited.
+  // Afterwards the row holds both numbers and no reader compares them, so absent
+  // this the only signal is a balance the user has to notice looks short, which
+  // is neither detectable nor recoverable by us.
   //
   // Recorded rather than refused because refusing is the strictly worse trade
   // here: it turns a self-resolving payment into an admin row and leaves a paying
   // user with no storage, and the queue it would land in has no grant path out.
-  //
-  // USDC only. An AI3 intent is quoted no amount at all — credits are
-  // paymentAmount / shannonsPerByte for whatever arrives — so there is no promise
-  // for a payment to deviate from.
-  if (
-    expectsToken &&
-    intent.quotedTokenAmount !== undefined &&
-    suppliedAmount !== intent.quotedTokenAmount
-  ) {
+  // A payment more than 1% short is the exception, refused above.
+  if (quoted !== undefined && suppliedAmount !== quoted) {
     logger.warn(
       'markIntentAsConfirmed: payment differs from the locked quote — crediting it proportionally',
       {
         intentId,
-        quotedTokenAmount: intent.quotedTokenAmount.toString(),
+        quoted: quoted.toString(),
         received: suppliedAmount.toString(),
         txHash,
       },
@@ -1302,7 +1317,7 @@ const markIntentAsConfirmed = async ({
     await recordMispayment({
       intentId,
       reason: IntentMispaymentReason.AMOUNT_OFF_QUOTE,
-      expectedPaymentMethod: PaymentMethod.USDC_ETH,
+      expectedPaymentMethod: intent.paymentMethod ?? PaymentMethod.AI3_NATIVE,
       paymentAmount,
       tokenAmount,
       fromAddress,
@@ -1791,6 +1806,7 @@ export const IntentsUseCases = {
   parseRequestedBytes,
   parsePaymentMethod,
   getIntent,
+  getRefusedPayments,
   updateIntent,
   triggerWatchIntent,
   onConfirmedIntent,

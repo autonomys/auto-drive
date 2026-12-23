@@ -109,24 +109,25 @@ export const intents = {
 2. Generate an API key from the dashboard
 3. Call \`GET /intents/contract\` to get the contract address, chain ID, and ABI
 4. Call \`GET /intents/price\` to get the current price per byte and per GB
-5. Call \`POST /intents\` with the API key to get an \`intentId\` with the price locked in
-6. Have the end user call \`payIntent(intentId)\` on the contract, sending AI3 as native value
+5. Call \`POST /intents\` with the API key and \`requestedBytes\` to get an \`intentId\` and the amount to pay, \`quotedAi3Shannons\`, with the price locked in
+6. Have the end user call \`payIntent(intentId)\` on the contract, sending \`quotedAi3Shannons\` of AI3 as native value
 7. Call \`POST /intents/:id/watch\` with the transaction hash
 8. Poll \`GET /intents/:id\` until status is \`completed\`
 9. Upload content via the Auto Drive SDK using the same API key`,
         tags: ['Auto Drive API'],
         servers: autoDriveServers,
         requestBody: {
-          required: false,
+          required: true,
           content: {
             'application/json': {
               schema: {
                 type: 'object',
+                required: ['requestedBytes'],
                 properties: {
                   requestedBytes: {
                     type: 'string',
                     description:
-                      'How many bytes the purchase is for, as a decimal string (a JSON number is also accepted while it is a safe integer). Checked against the per-account credit cap before the intent is created, so a purchase with no headroom fails here rather than after an irreversible on-chain payment. Optional when `paymentMethod` is `ai3_native`, where the intent locks a per-byte rate, any payment settles it, and the size is used only for that pre-check and then discarded. REQUIRED when `paymentMethod` is `usdc_eth`, where the amount charged is the AI3/USD rate applied to this size, returned as `quotedTokenAmount`.',
+                      'How many bytes the purchase is for, as a decimal string (a JSON number is also accepted while it is a safe integer). Checked against the per-account credit cap before the intent is created, so a purchase with no headroom fails here rather than after an irreversible on-chain payment. On `ai3_native` the amount to pay is this size times the locked per-byte rate, returned as `quotedAi3Shannons`. On `usdc_eth` it is the AI3/USD rate applied to that AI3 amount, returned as `quotedTokenAmount`.',
                     example: '1073741824',
                   },
                   paymentMethod: {
@@ -155,7 +156,7 @@ export const intents = {
           },
           '400': {
             description:
-              '`requestedBytes` was supplied but is not a positive whole number of bytes, or is larger than the per-account maximum; `requestedBytes` was omitted on a `usdc_eth` intent; or `paymentMethod` was not a recognised value',
+              '`requestedBytes` was omitted, is not a positive whole number of bytes, or is larger than the per-account maximum; or `paymentMethod` was not a recognised value',
           },
           '401': {
             description: 'Unauthorized: invalid credentials',
@@ -197,7 +198,38 @@ export const intents = {
             content: {
               'application/json': {
                 schema: {
-                  $ref: '#/components/schemas/Intent',
+                  allOf: [
+                    { $ref: '#/components/schemas/Intent' },
+                    {
+                      type: 'object',
+                      properties: {
+                        refusedPayments: {
+                          type: 'array',
+                          description:
+                            'Payments in the transaction registered with `POST /intents/:id/watch` that did not settle this intent, for example one more than 1% below the quote. No credits were added for them; contact support with the transaction hash rather than paying again. Empty unless the intent is still `pending`.',
+                          items: {
+                            type: 'object',
+                            properties: {
+                              reason: {
+                                type: 'string',
+                                example: 'underpaid',
+                              },
+                              txHash: { type: 'string' },
+                              logIndex: { type: 'integer' },
+                              paymentAmount: {
+                                type: 'string',
+                                description: 'AI3 received, in shannons',
+                              },
+                              tokenAmount: {
+                                type: 'string',
+                                description: 'USDC received, in base units',
+                              },
+                            },
+                          },
+                        },
+                      },
+                    },
+                  ],
                 },
               },
             },
@@ -346,7 +378,7 @@ export const intents = {
           quotedAi3Shannons: {
             type: 'string',
             description:
-              'For `usdc_eth`: the AI3 amount, in shannons, that `quotedTokenAmount` was quoted for. Together the two are the rate the payment converts to storage at, which is why paying exactly `quotedTokenAmount` grants exactly the bytes requested. Null on `ai3_native`.',
+              'The AI3 amount, in shannons, that the requested size is worth. For `ai3_native` it is the amount to pay (null on older intents created without a size). For `usdc_eth` it is what `quotedTokenAmount` was quoted for: together the two are the rate the payment converts to storage at, which is why paying exactly `quotedTokenAmount` grants exactly the bytes requested. A payment more than 1% below the quote does not settle the intent, which stays open until it expires.',
           },
           tokenAmount: {
             type: 'string',

@@ -135,32 +135,6 @@ export const usePrices = () => {
     [shannonsPerByte],
   );
 
-  const formatCreditsAsValue = useCallback(
-    (creditsInMb: number): bigint => {
-      if (typeof shannonsPerByte === 'undefined') {
-        return BigInt(0);
-      }
-
-      const precision = 10 ** 6;
-      return (
-        (BigInt(creditsInMb * shannonsPerByte * precision) * BigInt(10 ** 18)) /
-        BigInt(precision)
-      );
-    },
-    [shannonsPerByte],
-  );
-
-  const formatCreditsInMbAsValue = useCallback(
-    (creditsInMb: number): bigint => {
-      if (typeof shannonsPerByte === 'undefined') {
-        return BigInt(0);
-      }
-
-      return BigInt(creditsInMb * BYTES_PER_MiB) * BigInt(shannonsPerByte);
-    },
-    [shannonsPerByte],
-  );
-
   return {
     shannonsPerByte,
     usdPerAi3,
@@ -171,11 +145,9 @@ export const usePrices = () => {
     usdUnavailableReason,
     formatCreditsAsAi3,
     formatCreditsAsUsd,
-    formatCreditsAsValue,
     formatAi3AsCredits,
     formatCreditsInMbAsAi3,
     formatCreditsInMbAsUsd,
-    formatCreditsInMbAsValue,
     formatAi3AsCreditsInMb,
   };
 };
