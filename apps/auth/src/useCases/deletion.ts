@@ -1,4 +1,3 @@
-import { createHash } from 'crypto'
 import {
   User,
   DeletionRequestStatus,
@@ -13,7 +12,7 @@ import { apiKeysRepository } from '../repositories/apikeys.js'
 import { organizationMembersRepository } from '../repositories/organizationMembers.js'
 import { organizationMembershipChangesRepository } from '../repositories/organizationMembershipChanges.js'
 import { withTransaction } from '../drivers/pg.js'
-import { UsersUseCases } from './users.js'
+import { anonymisedUsername, UsersUseCases } from './users.js'
 import { createLogger } from '../drivers/logger.js'
 
 const logger = createLogger('useCases:deletion')
@@ -42,9 +41,6 @@ const mapRowToDeletionRequestWithUser = (
   ...mapRowToDeletionRequest(row),
   oauthUsername: row.oauth_username,
 })
-
-const hashPublicId = (publicId: string): string =>
-  createHash('sha256').update(publicId).digest('hex').slice(0, 16)
 
 const requestDeletion = async (
   user: User,
@@ -133,9 +129,6 @@ const anonymiseUser = async (requestId: string): Promise<void> => {
     )
   }
 
-  const hash = hashPublicId(request.user_public_id)
-  const anonymisedUsername = `deleted-user-${hash}`
-
   logger.info('Anonymising auth data for user %s (request %s)', request.user_public_id, requestId)
 
   // Soft-delete all API keys atomically to avoid races with user-initiated
@@ -188,7 +181,7 @@ const anonymiseUser = async (requestId: string): Promise<void> => {
   await usersRepository.updateUsername(
     request.oauth_provider,
     request.oauth_user_id,
-    anonymisedUsername,
+    anonymisedUsername(request.user_public_id),
   )
   await usersRepository.updateAvatarUrl(
     request.oauth_provider,

@@ -211,7 +211,7 @@ let usdcWatcher: ReturnType<typeof buildUsdcWatcher> | null = null
  * intent nobody is watching for.
  *
  * Resolved lazily rather than at module load, and that matters more than it
- * looks: `eventRouter/index.ts` imports the frontend processor, which reaches
+ * looks: `eventRouter/index.ts` imports the payment processor, which reaches
  * this file, so the download server and the publish worker evaluate this module
  * too. Throwing at import time would put those processes into a crash loop over
  * a payments variable they never read. Resolution happens instead in

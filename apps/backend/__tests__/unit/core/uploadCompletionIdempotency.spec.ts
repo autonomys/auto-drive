@@ -152,9 +152,9 @@ describe('UploadsUseCases.completeUpload idempotency', () => {
     expect(processing).not.toHaveBeenCalled()
   })
 
-  // A re-drive is a removeNodeByRootCid plus a full node re-insert, so it is
-  // rate-limited to the recovery sweep's window; a client retrying in a loop must
-  // not multiply that against a large object.
+  // A re-drive reads every node of the object back out of the blockstore, so
+  // it is rate-limited to the recovery sweep's window; a client retrying in a
+  // loop must not multiply that against a large object.
   it('does not re-drive migration for an upload that just started migrating', async () => {
     jest
       .spyOn(uploadsRepository, 'getUploadEntryById')

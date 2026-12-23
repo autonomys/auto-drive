@@ -15,6 +15,7 @@ import {
   refusedAmountReason,
 } from '@/utils/byteUnits';
 import { formatStorageSize } from '@/utils/number';
+import { OrganizationEndUserList } from './OrganizationEndUserList';
 
 const size = (bytes: string | number) => formatStorageSize(Number(bytes), 2);
 
@@ -116,10 +117,10 @@ const BytesForm = ({
 };
 
 /**
- * The organization's end users: how many it has against its cap, and the
- * limits on what they upload. End users aren't listed: there can be
- * thousands, and the partner manages them through the API. Its admins,
- * signed in, set the limits; everyone else sees them.
+ * The organization's end users: how many it has against its cap, the limits
+ * on what they upload and, for its admins, who they are. The partner enrolls
+ * and removes them through the API. Its admins, signed in, set the limits;
+ * everyone else sees them.
  */
 export const OrganizationEndUsers = ({
   overview,
@@ -214,8 +215,9 @@ export const OrganizationEndUsers = ({
         </h2>
         <p className='mt-1 text-sm text-gray-500'>
           Your customers, enrolled by your backend through the API, one each.
-          Their uploads are charged to {overview.name} within these limits. They
-          aren&apos;t listed here: list, enroll and remove them through the API.
+          Their uploads are charged to {overview.name} within these limits.
+          Enroll them, remove them and change one person&apos;s quota through
+          the API.
         </p>
       </div>
 
@@ -376,6 +378,11 @@ export const OrganizationEndUsers = ({
         <p className='text-xs text-gray-500'>
           Only the organization&apos;s admins, signed in, can change these.
         </p>
+      )}
+
+      {/* Who the backend lets list them. */}
+      {overview.canManageMembers && (
+        <OrganizationEndUserList overview={overview} />
       )}
     </section>
   );

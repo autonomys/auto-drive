@@ -1,5 +1,6 @@
 import { createGQLClientByNetwork } from '@/services/gql';
 import { NetworkId } from '@auto-drive/ui';
+import { notFound } from 'next/navigation';
 import {
   GetMetadataByHeadCidDocument,
   GetMetadataByHeadCidQuery,
@@ -20,6 +21,9 @@ export default async function ExplorerPage({
   });
 
   const objectInformation = mapObjectInformationFromQueryResult(data);
+  if (!objectInformation) {
+    notFound();
+  }
 
   return <PublicFileDetails objectInformation={objectInformation} />;
 }

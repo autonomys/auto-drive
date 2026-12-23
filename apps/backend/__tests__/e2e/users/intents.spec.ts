@@ -63,7 +63,7 @@ interface MockResponse extends Record<string, unknown> {
 
 const createMockReq = (user: User | null): MockRequest => {
   return {
-    body: {},
+    body: { requestedBytes: '1048576' },
     params: {},
     headers: {
       authorization: 'Bearer mock-token',

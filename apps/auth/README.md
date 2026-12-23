@@ -24,6 +24,7 @@ See `.env.sample` for required configuration including:
 - `DATABASE_URL` - PostgreSQL connection string
 - `JWT_SECRET` - Base64-encoded JWT secret
 - `API_SECRET` - Admin API authentication secret
+- `SESSION_EXCHANGE_SECRET` - Secret shared with the web app's server, for Google, Discord and GitHub sign-in
 
 ## Testing
 

@@ -485,9 +485,6 @@ describe('migrateFromBlockstoreToNodesTable over repeated content', () => {
     jest
       .spyOn(ObjectUseCases, 'getMetadata')
       .mockResolvedValue(ok({ type: 'file' } as any))
-    jest
-      .spyOn(nodesRepository, 'removeNodeByRootCid')
-      .mockResolvedValue(undefined as any)
 
     // 14 MB of zeros, streamed part by part through the real chunker exactly as
     // uploadChunk's drain loop does. Every full chunk is byte-identical, so one
@@ -512,7 +509,7 @@ describe('migrateFromBlockstoreToNodesTable over repeated content', () => {
 
     const insertedBatches: { cid: string }[][] = []
     jest
-      .spyOn(nodesRepository, 'saveNodes')
+      .spyOn(nodesRepository, 'saveMissingNodes')
       .mockImplementation(async (nodes) => {
         insertedBatches.push(nodes)
         return undefined
@@ -522,8 +519,8 @@ describe('migrateFromBlockstoreToNodesTable over repeated content', () => {
 
     await NodesUseCases.migrateFromBlockstoreToNodesTable(UPLOAD_ID)
 
-    // An empty batch once reached saveNodes, and the insert built from it was
-    // not valid SQL.
+    // An empty batch once reached the insert, and the statement built from it
+    // was not valid SQL.
     expect(insertedBatches.every((batch) => batch.length > 0)).toBe(true)
     // Each distinct node written exactly once, in the order it first appears.
     expect(insertedBatches.flat().map((node) => node.cid)).toEqual([
@@ -561,19 +558,14 @@ describe('migrateFromBlockstoreToNodesTable over repeated content', () => {
     jest
       .spyOn(ObjectUseCases, 'getMetadata')
       .mockResolvedValue(err(new ObjectNotFoundError('not found')))
-    const removeNodes = jest
-      .spyOn(nodesRepository, 'removeNodeByRootCid')
-      .mockResolvedValue(undefined as any)
-    const saveNodes = jest
-      .spyOn(nodesRepository, 'saveNodes')
+    const saveMissingNodes = jest
+      .spyOn(nodesRepository, 'saveMissingNodes')
       .mockResolvedValue(undefined)
 
     await expect(
       NodesUseCases.migrateFromBlockstoreToNodesTable(UPLOAD_ID),
     ).rejects.toBeInstanceOf(UnrecoverableUploadError)
-    // Nothing written, and nothing deleted either: the check happens before the
-    // clear-and-reinsert.
-    expect(removeNodes).not.toHaveBeenCalled()
-    expect(saveNodes).not.toHaveBeenCalled()
+    // Nothing written: the check happens before the first insert.
+    expect(saveMissingNodes).not.toHaveBeenCalled()
   })
 })

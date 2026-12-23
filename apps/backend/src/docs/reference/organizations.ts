@@ -58,6 +58,18 @@ const endUserSchema = {
   },
 }
 
+const listedEndUserSchema = {
+  type: 'object',
+  properties: {
+    ...endUserSchema.properties,
+    uploadedBytes: {
+      type: 'integer',
+      description:
+        'Every byte the end user has uploaded, removed files included: what their upload quota counts.',
+    },
+  },
+}
+
 const addressParameter = {
   name: 'address',
   in: 'path',
@@ -228,24 +240,32 @@ export const organizations = {
             required: false,
             schema: { type: 'integer', minimum: 0, default: 0 },
           },
+          {
+            name: 'search',
+            in: 'query',
+            required: false,
+            description:
+              'Only end users whose customer reference or address contains this, ignoring case',
+            schema: { type: 'string', maxLength: 128 },
+          },
         ],
         responses: {
           '200': {
             description:
-              'A page of end users, and how many there are, removed ones included',
+              'A page of end users, and how many there are in all that match, removed ones included',
             content: {
               'application/json': {
                 schema: {
                   type: 'object',
                   properties: {
-                    endUsers: { type: 'array', items: endUserSchema },
+                    endUsers: { type: 'array', items: listedEndUserSchema },
                     totalCount: { type: 'integer' },
                   },
                 },
               },
             },
           },
-          '400': { description: 'Invalid limit or offset' },
+          '400': { description: 'Invalid limit, offset or search' },
           '401': { description: 'Unauthorized' },
           '403': {
             description:
@@ -659,7 +679,7 @@ export const organizations = {
         type: 'string',
         enum: ['files', 'end_user_enrollment', 'end_user_removal', 'usage'],
         description:
-          '`files`: /uploads, /objects, /downloads and /s3. `usage`: the usage report routes. `end_user_enrollment`: enrolling and listing the end users of the organization, and changing their quotas. `end_user_removal`: listing and removing them.',
+          '`files`: /uploads, /objects, /downloads and /s3. `usage`: the usage report routes. `end_user_enrollment`: enrolling and listing the end users of the organization, with what each has uploaded, and changing their quotas. `end_user_removal`: listing them, with what each has uploaded, and removing them.',
       },
     },
   },

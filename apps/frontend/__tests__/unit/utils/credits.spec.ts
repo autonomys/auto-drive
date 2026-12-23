@@ -406,16 +406,11 @@ describe('normaliseMib', () => {
     }
   })
 
-  it('survives BOTH conversions Step 3 performs, not just mibToBytes', () => {
-    // Step 3 passes the normalised size to the AI3 pricing helper AND to
-    // mibToBytes. usePrices' formatCreditsInMbAsValue does
-    // `BigInt(creditsInMb * BYTES_PER_MiB) * BigInt(shannonsPerByte)` — its own
-    // BigInt(), on its own arithmetic — so a value that is safe for mibToBytes
-    // is not automatically safe for it. That is the hole `Number.isFinite`
-    // left: 1e308 rounds to itself, then 1e308 * 1048576 is Infinity.
-    //
-    // Replicated here rather than imported because the real one lives inside a
-    // React hook; the arithmetic is what matters and is asserted verbatim.
+  it('survives a BigInt of the size in bytes, not just mibToBytes', () => {
+    // `BigInt(mib * BYTES_PER_MiB)` does its own arithmetic, so a value that is
+    // safe for mibToBytes is not automatically safe for it. That is the hole
+    // `Number.isFinite` left: 1e308 rounds to itself, then 1e308 * 1048576 is
+    // Infinity.
     const priceArithmetic = (mib: number) => BigInt(mib * (1024 * 1024))
 
     for (const raw of [0.5, 1.4, '3', 100, 102400, 1.9999]) {

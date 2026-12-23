@@ -9,7 +9,6 @@ import { ObjectUseCases } from '../object.js'
 import { withTimeout } from '../../../shared/utils/timeout.js'
 import { config } from '../../../config.js'
 import { createLogger } from '../../../infrastructure/drivers/logger.js'
-import PizZip from 'pizzip'
 import { ChunkNotFoundError } from '../../../errors/index.js'
 
 const logger = createLogger('useCases:objects:files:fetchers')
@@ -42,7 +41,7 @@ export const DBObjectFetcher: ObjectFetcher = {
       })
     }
 
-    return retrieveAndReassembleFolderAsZip(new PizZip(), cid)
+    return retrieveAndReassembleFolderAsZip(cid)
   },
   async fetchNode(cid: string): Promise<Buffer> {
     const [chunkData] = await DBObjectFetcher.fetchNodes([cid])
@@ -94,7 +93,7 @@ export const FileGatewayObjectFetcher: ObjectFetcher = {
       }
     }
 
-    return retrieveAndReassembleFolderAsZip(new PizZip(), cid)
+    return retrieveAndReassembleFolderAsZip(cid)
   },
   async fetchNode(cid: string): Promise<Buffer> {
     const node = await withTimeout(

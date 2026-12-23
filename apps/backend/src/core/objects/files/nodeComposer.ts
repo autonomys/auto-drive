@@ -1,13 +1,21 @@
-import { Readable } from 'stream'
+import { PassThrough, Readable, addAbortSignal } from 'stream'
+import { finished } from 'stream/promises'
+import { OffchainFolderMetadata } from '@autonomys/auto-dag-data'
 import { handleReadableError } from '../../../shared/utils/index.js'
 import { createLogger } from '../../../infrastructure/drivers/logger.js'
 import { ObjectFetcher } from './fetchers.js'
 import { ObjectUseCases } from '../object.js'
 import { downloadService } from '../../../infrastructure/services/download/index.js'
-import { asyncIterableToPromiseOfArray } from '@autonomys/asynchronous'
-import PizZip from 'pizzip'
+import { ZipFile } from 'yazl'
 
 const logger = createLogger('useCases:objects:files:nodeComposer')
+
+type FolderChild = OffchainFolderMetadata['children'][number]
+
+interface FolderContents {
+  folders: Set<string>
+  files: Map<string, FolderChild>
+}
 
 export const composeNodesDataAsFileReadable = async ({
   fetcher,
@@ -84,11 +92,28 @@ export const composeNodesDataAsFileReadable = async ({
   return readable
 }
 
-export const retrieveAndReassembleFolderAsZip = async (
-  parent: PizZip,
+// yazl refuses drive letters, absolute paths and '..'. A folder on macOS can be
+// called 'A:B', which looks like a drive letter, and SDK 1.8.0 and older call the
+// root folder '..' when they upload '../photos'.
+const toZipPath = (path: string): string => {
+  const relativePath =
+    path
+      .split(/[\\/]/)
+      .filter(Boolean)
+      .map((segment) => (segment === '.' || segment === '..' ? '_' : segment))
+      .join('/') || '_'
+  return /^[a-z]:/i.test(relativePath) ? `./${relativePath}` : relativePath
+}
+
+/**
+ * Every sub-folder and file below a folder, by path in its zip. The last of two
+ * files with the same path wins.
+ */
+export const getFolderContents = async (
   cid: string,
-): Promise<Readable> => {
-  logger.debug('retrieveAndReassembleFolderAsZip called (cid=%s)', cid)
+  parentPath = '',
+  contents: FolderContents = { folders: new Set(), files: new Map() },
+): Promise<FolderContents> => {
   const getMetadataResult = await ObjectUseCases.getMetadata(cid)
   if (getMetadataResult.isErr()) {
     throw new Error(`Metadata with CID ${cid} not found`)
@@ -103,30 +128,66 @@ export const retrieveAndReassembleFolderAsZip = async (
     throw new Error(`Metadata with CID ${cid} is not a folder`)
   }
 
-  const folder = parent.folder(metadata.name)
+  const path = `${parentPath}${metadata.name}/`
+  contents.folders.add(toZipPath(path))
+  for (const child of metadata.children) {
+    if (child.type === 'folder') {
+      await getFolderContents(child.cid, path, contents)
+    } else {
+      contents.files.set(toZipPath(`${path}${child.name}`), child)
+    }
+  }
 
-  await Promise.all([
-    ...metadata.children
-      .filter((e) => e.type === 'file')
-      .map(async (e) => {
-        const data = Buffer.concat(
-          await asyncIterableToPromiseOfArray(
-            await downloadService.download(e.cid),
-          ),
-        )
+  return contents
+}
 
-        if (!data) {
-          throw new Error(`Data with CID ${e.cid} not found`)
-        }
+/**
+ * Streams a folder as an uncompressed zip, reading one file at a time. Resolves
+ * once the first file can be read, so that a folder that cannot be served fails
+ * while the caller can still answer with a status.
+ */
+export const retrieveAndReassembleFolderAsZip = async (
+  cid: string,
+): Promise<Readable> => {
+  logger.debug('retrieveAndReassembleFolderAsZip called (cid=%s)', cid)
+  const { folders, files } = await getFolderContents(cid)
+  const isEmpty = (file: FolderChild) => BigInt(file.totalSize) === 0n
+  // Empty files go last, because reading one proves nothing about the others.
+  const orderedFiles = [...files].sort(
+    ([, a], [, b]) => Number(isEmpty(a)) - Number(isEmpty(b)),
+  )
 
-        return folder.file(e.name!, data)
-      }),
-    ...metadata.children
-      .filter((e) => e.type === 'folder')
-      .map(async (e) => {
-        return retrieveAndReassembleFolderAsZip(folder, e.cid)
-      }),
-  ])
+  const zip = new ZipFile()
+  const output = zip.outputStream as PassThrough
+  handleReadableError(output, 'Zip stream error for folder cid %s', cid)
+  const outputClosed = new AbortController()
+  output.once('close', () => outputClosed.abort())
+  zip.on('error', (error) => output.destroy(error))
 
-  return Readable.from(folder.generate({ type: 'nodebuffer' }))
+  const writeZip = async (onFirstFile: () => void) => {
+    folders.forEach((path) => zip.addEmptyDirectory(path))
+    for (const [path, { cid: fileCid, totalSize }] of orderedFiles) {
+      const file = addAbortSignal(
+        outputClosed.signal,
+        await downloadService.download(fileCid),
+      )
+      onFirstFile()
+      zip.addReadStream(file, path, {
+        compress: false,
+        size: Number(totalSize),
+      })
+      await finished(file)
+    }
+    onFirstFile()
+    zip.end()
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    writeZip(resolve).catch((error) => {
+      output.destroy(error)
+      reject(error)
+    })
+  })
+
+  return output
 }

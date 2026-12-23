@@ -56,8 +56,9 @@ export type IntentPollDecision =
   | { state: 'over_cap'; shouldContinue: false }
   /**
    * Payment received, but it converts to zero credits (a dust payment) or has
-   * no recorded amount. Terminal: the backend never moves an intent out of
-   * FAILED, and files the payment as a mispayment for an admin.
+   * no recorded amount, or it did not settle the intent at all (below the
+   * quote, for example). Terminal for this payment: the backend files it as a
+   * mispayment for an admin.
    */
   | { state: 'failed'; shouldContinue: false }
   /** The lock lapsed and stayed lapsed past the grace. Terminal. */
@@ -76,12 +77,18 @@ export type IntentPollDecision =
  * would have thrown 410 before returning a status string — which is what makes
  * `live` the state that clears a caution raised earlier.
  */
-export const evaluateIntentStatus = (status: string): IntentPollDecision => {
+export const evaluateIntentStatus = (
+  status: string,
+  // Whether the intent lists a refused payment from this purchase's own
+  // transaction (`refusedPayments`, served only while it is pending).
+  paymentRefused = false,
+): IntentPollDecision => {
   if (status === 'completed')
     return { state: 'completed', shouldContinue: false };
   if (status === 'over_cap')
     return { state: 'over_cap', shouldContinue: false };
-  if (status === 'failed') return { state: 'failed', shouldContinue: false };
+  if (status === 'failed' || paymentRefused)
+    return { state: 'failed', shouldContinue: false };
   return { state: 'live', shouldContinue: true };
 };
 
