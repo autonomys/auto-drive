@@ -223,7 +223,7 @@ const addMember = async (
   const partnerAccount = await getPartnerAccount(organizationId)
   if (partnerAccount.isErr()) return err(partnerAccount.error)
 
-  const user = await AuthManager.getUserFromPublicId(publicId).catch(() => null)
+  const user = await AuthManager.getUserFromPublicId(publicId)
   if (!user?.organizationId) {
     return err(new NotFoundError(`User ${publicId} not found`))
   }
@@ -444,7 +444,7 @@ const inviteMember = async (
       new ConflictError('User is already a member of this organization'),
     )
   }
-  const user = await AuthManager.getUserFromPublicId(publicId).catch(() => null)
+  const user = await AuthManager.getUserFromPublicId(publicId)
   if (!user?.organizationId || user.oauthProvider === SERVICE_USER_PROVIDER) {
     return err(new NotFoundError(`User ${publicId} not found`))
   }
