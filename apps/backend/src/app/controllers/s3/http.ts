@@ -93,7 +93,60 @@ const S3HandlerConfig: S3HandlerConfig = {
   PutObjectLegalHold: notImplementedHandler,
   // Versioning is always on and cannot be toggled off — 501.
   PutBucketVersioning: notImplementedHandler,
+  // Every other subresource (ACLs, tags, policies, ...), whatever the method.
+  UnsupportedSubresource: notImplementedHandler,
 }
+
+// The query keys that name a subresource in AWS's S3 API reference. A request
+// with one is never a plain object request: handled as one, PUT ?tagging would
+// replace the object with the tag XML and DELETE ?tagging would delete it.
+const SUBRESOURCES = [
+  'abac',
+  'accelerate',
+  'acl',
+  'analytics',
+  'annotation',
+  'attributes',
+  'cors',
+  'default-storage-class',
+  'delete',
+  'encryption',
+  'intelligent-tiering',
+  'inventory',
+  'legal-hold',
+  'lifecycle',
+  'location',
+  'logging',
+  'metadataAnnotationTable',
+  'metadataConfiguration',
+  'metadataInventoryTable',
+  'metadataJournalTable',
+  'metadataTable',
+  'metrics',
+  'notification',
+  'object-lock',
+  'ownershipControls',
+  'part',
+  'policy',
+  'policyStatus',
+  'publicAccessBlock',
+  'renameObject',
+  'replication',
+  'requestPayment',
+  'restore',
+  'retention',
+  'select',
+  'session',
+  'tagging',
+  'torrent',
+  'uploads',
+  'versioning',
+  'versions',
+  'website',
+]
+
+const namesSubresource = (req: Request): boolean =>
+  SUBRESOURCES.some((key) => key in req.query)
 
 // Match on method first: the same query param (?uploadId, ?uploads) selects a
 // different operation per verb.
@@ -111,8 +164,10 @@ export const getS3Method = (req: Request): string => {
       if ('retention' in q) return 'GetObjectRetention'
       if ('legal-hold' in q) return 'GetObjectLegalHold'
       if (q['list-type'] === '2') return 'ListObjectsV2'
+      if (namesSubresource(req)) return 'UnsupportedSubresource'
       return 'GetObject'
     case 'HEAD':
+      if (namesSubresource(req)) return 'UnsupportedSubresource'
       return 'HeadObject'
     case 'PUT':
       if ('uploadId' in q && 'partNumber' in q) {
@@ -130,6 +185,7 @@ export const getS3Method = (req: Request): string => {
       if ('object-lock' in q) return 'PutObjectLockConfiguration'
       if ('retention' in q) return 'PutObjectRetention'
       if ('legal-hold' in q) return 'PutObjectLegalHold'
+      if (namesSubresource(req)) return 'UnsupportedSubresource'
       if (isCopy) return 'CopyObject'
       return 'PutObject'
     case 'POST':
@@ -138,6 +194,7 @@ export const getS3Method = (req: Request): string => {
       return 'PostObject'
     case 'DELETE':
       if ('uploadId' in q) return 'AbortMultipartUpload'
+      if (namesSubresource(req)) return 'UnsupportedSubresource'
       // A versioned delete targets a specific version — refused (WORM).
       if ('versionId' in q) return 'DeleteObjectVersion'
       return 'DeleteObject'
@@ -195,8 +252,8 @@ const neutralizeContentEncoding = (
 s3Controller.get(
   '/',
   asyncSafeHandler(async (req: Request, res: Response) => {
-    // ?uploads at the bucket root is ListMultipartUploads, not ListBuckets.
-    if ('uploads' in req.query) {
+    // A subresource at the bucket root is a bucket operation, not ListBuckets.
+    if (namesSubresource(req)) {
       return notImplementedHandler(req, res)
     }
     return listBucketsHandler(req, res)

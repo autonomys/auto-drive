@@ -8,17 +8,23 @@ import {
   CopyObjectCommand,
   CreateMultipartUploadCommand,
   DeleteObjectCommand,
+  DeleteObjectTaggingCommand,
   GetBucketVersioningCommand,
+  GetObjectAclCommand,
+  GetObjectAttributesCommand,
   GetObjectCommand,
   GetObjectLockConfigurationCommand,
   GetObjectRetentionCommand,
+  GetObjectTaggingCommand,
   HeadObjectCommand,
   ListBucketsCommand,
   ListMultipartUploadsCommand,
   ListObjectsV2Command,
   ListObjectVersionsCommand,
   ListPartsCommand,
+  PutObjectAclCommand,
   PutObjectCommand,
+  PutObjectTaggingCommand,
   S3Client,
   UploadPartCommand,
   UploadPartCopyCommand,
@@ -3339,6 +3345,105 @@ describe('AWS S3 - SDK', () => {
           }),
         ),
       ).rejects.toMatchObject({ $metadata: { httpStatusCode: 501 } })
+    })
+
+    describe('subresources', () => {
+      const target = { Bucket, Key: 'subresources/target.txt' }
+      const TagSet = [{ Key: 'team', Value: 'storage' }]
+      const refused = {
+        name: 'NotImplemented',
+        $metadata: { httpStatusCode: 501 },
+      }
+
+      const currentObject = async (Key: string) => {
+        const object = await s3Client.send(new GetObjectCommand({ Bucket, Key }))
+        return {
+          versionId: object.VersionId,
+          body: await object.Body!.transformToString(),
+        }
+      }
+
+      const rawS3 = (method: string, path: string) =>
+        fetch(`${BASE_PATH}/s3${path}`, {
+          method,
+          headers: { Authorization: PROBE_AUTH },
+          ...(method === 'PUT' && { body: '<Tagging/>' }),
+        })
+
+      beforeAll(async () => {
+        await s3Client.send(
+          new PutObjectCommand({ ...target, Body: 'original content' }),
+        )
+      })
+
+      it.each([
+        [
+          'PutObjectTagging',
+          () =>
+            s3Client.send(
+              new PutObjectTaggingCommand({ ...target, Tagging: { TagSet } }),
+            ),
+        ],
+        [
+          'PutObjectAcl',
+          () =>
+            s3Client.send(
+              new PutObjectAclCommand({ ...target, ACL: 'private' }),
+            ),
+        ],
+        [
+          'DeleteObjectTagging',
+          () => s3Client.send(new DeleteObjectTaggingCommand(target)),
+        ],
+        [
+          'GetObjectTagging',
+          () => s3Client.send(new GetObjectTaggingCommand(target)),
+        ],
+        ['GetObjectAcl', () => s3Client.send(new GetObjectAclCommand(target))],
+        [
+          'GetObjectAttributes',
+          () =>
+            s3Client.send(
+              new GetObjectAttributesCommand({
+                ...target,
+                ObjectAttributes: ['ETag'],
+              }),
+            ),
+        ],
+      ])(
+        '%s is rejected and leaves the object unchanged',
+        async (_operation, send) => {
+          const before = await currentObject(target.Key)
+          expect(before.body).toBe('original content')
+          await expect(send()).rejects.toMatchObject(refused)
+          expect(await currentObject(target.Key)).toEqual(before)
+        },
+      )
+
+      it.each([
+        ['PUT', 'tagging'],
+        ['PUT', 'policy'],
+        ['DELETE', 'tagging'],
+        ['DELETE', 'policy'],
+      ])(
+        '%s /bucket?%s leaves an object of that name unchanged',
+        async (method, subresource) => {
+          const Key = `named-like-a-bucket-${method}-${subresource}`
+          await s3Client.send(
+            new PutObjectCommand({ Bucket, Key, Body: 'original content' }),
+          )
+          const before = await currentObject(Key)
+          const response = await rawS3(method, `/${Key}?${subresource}`)
+          expect(response.status).toBe(501)
+          expect(await currentObject(Key)).toEqual(before)
+        },
+      )
+
+      it('PUT /bucket?tagging stores no object named after the bucket', async () => {
+        const response = await rawS3('PUT', '/untouched-bucket?tagging')
+        expect(response.status).toBe(501)
+        expect((await rawS3('GET', '/untouched-bucket')).status).toBe(404)
+      })
     })
   })
 
