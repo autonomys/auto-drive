@@ -52,7 +52,6 @@ export const TrashFiles = () => {
         <div className=''>
           <FileTable
             actionButtons={[
-              FileActionButtons.DOWNLOAD,
               FileActionButtons.RESTORE,
               FileActionButtons.REPORT,
             ]}

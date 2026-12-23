@@ -1,4 +1,11 @@
-import { jest, describe, it, expect, beforeEach, afterEach } from '@jest/globals'
+import {
+  jest,
+  describe,
+  it,
+  expect,
+  beforeEach,
+  afterEach,
+} from '@jest/globals'
 import { UploadsUseCases } from '../../../src/core/uploads/uploads.js'
 import { NodesUseCases } from '../../../src/core/objects/nodes.js'
 import { ObjectUseCases } from '../../../src/core/objects/object.js'
@@ -7,9 +14,10 @@ import {
   uploadsRepository,
   type UploadEntry,
 } from '../../../src/infrastructure/repositories/uploads/uploads.js'
+import { BlockstoreUseCases } from '../../../src/core/uploads/blockstore.js'
 import { config } from '../../../src/config.js'
-import { UploadStatus } from '@auto-drive/models'
 import { ok } from 'neverthrow'
+import { stringToCid } from '@autonomys/auto-dag-data'
 
 describe('UploadsUseCases.scheduleNodesPublish', () => {
   beforeEach(() => {
@@ -23,14 +31,17 @@ describe('UploadsUseCases.scheduleNodesPublish', () => {
   it('publishes a single message when nodes < BATCH_SIZE', async () => {
     const cids = Array.from({ length: 10 }, (_, i) => `cid-${i}`)
     jest
-      .spyOn(NodesUseCases, 'getCidsByRootCid')
+      .spyOn(NodesUseCases, 'getUnpublishedCidsByRootCid')
       .mockResolvedValue(cids)
     const publishSpy = jest.spyOn(EventRouter, 'publish').mockReturnValue()
 
     await UploadsUseCases.scheduleNodesPublish('root-cid')
 
     expect(publishSpy).toHaveBeenCalledTimes(1)
-    const task = publishSpy.mock.calls[0][0] as { id: string; params: { nodes: string[] } }
+    const task = publishSpy.mock.calls[0][0] as {
+      id: string
+      params: { nodes: string[] }
+    }
     expect(task.id).toBe('publish-nodes')
     expect(task.params.nodes).toEqual(cids)
   })
@@ -38,7 +49,7 @@ describe('UploadsUseCases.scheduleNodesPublish', () => {
   it('publishes a single message when nodes == BATCH_SIZE (50)', async () => {
     const cids = Array.from({ length: 50 }, (_, i) => `cid-${i}`)
     jest
-      .spyOn(NodesUseCases, 'getCidsByRootCid')
+      .spyOn(NodesUseCases, 'getUnpublishedCidsByRootCid')
       .mockResolvedValue(cids)
     const publishSpy = jest.spyOn(EventRouter, 'publish').mockReturnValue()
 
@@ -52,7 +63,7 @@ describe('UploadsUseCases.scheduleNodesPublish', () => {
   it('splits into ceil(N/50) messages when nodes > BATCH_SIZE', async () => {
     const cids = Array.from({ length: 120 }, (_, i) => `cid-${i}`)
     jest
-      .spyOn(NodesUseCases, 'getCidsByRootCid')
+      .spyOn(NodesUseCases, 'getUnpublishedCidsByRootCid')
       .mockResolvedValue(cids)
     const publishSpy = jest.spyOn(EventRouter, 'publish').mockReturnValue()
 
@@ -68,7 +79,7 @@ describe('UploadsUseCases.scheduleNodesPublish', () => {
 
   it('publishes no messages when there are no nodes', async () => {
     jest
-      .spyOn(NodesUseCases, 'getCidsByRootCid')
+      .spyOn(NodesUseCases, 'getUnpublishedCidsByRootCid')
       .mockResolvedValue([])
     const publishSpy = jest.spyOn(EventRouter, 'publish').mockReturnValue()
 
@@ -80,7 +91,7 @@ describe('UploadsUseCases.scheduleNodesPublish', () => {
   it('preserves CID ordering across batches', async () => {
     const cids = Array.from({ length: 75 }, (_, i) => `cid-${i}`)
     jest
-      .spyOn(NodesUseCases, 'getCidsByRootCid')
+      .spyOn(NodesUseCases, 'getUnpublishedCidsByRootCid')
       .mockResolvedValue(cids)
     const publishSpy = jest.spyOn(EventRouter, 'publish').mockReturnValue()
 
@@ -97,7 +108,7 @@ describe('UploadsUseCases.scheduleNodesPublish', () => {
 
   it('uses root cid to look up nodes', async () => {
     const getCidsSpy = jest
-      .spyOn(NodesUseCases, 'getCidsByRootCid')
+      .spyOn(NodesUseCases, 'getUnpublishedCidsByRootCid')
       .mockResolvedValue(['cid-0'])
     jest.spyOn(EventRouter, 'publish').mockReturnValue()
 
@@ -115,7 +126,9 @@ describe('UploadsUseCases.tagUpload', () => {
   beforeEach(() => {
     jest.replaceProperty(config.params, 'forbiddenExtensions', ['exe', 'bin'])
     addTagSpy = jest.spyOn(ObjectUseCases, 'addTag').mockResolvedValue()
-    jest.spyOn(NodesUseCases, 'getCidsByRootCid').mockResolvedValue([cid])
+    jest
+      .spyOn(NodesUseCases, 'getUnpublishedCidsByRootCid')
+      .mockResolvedValue([cid])
     publishSpy = jest.spyOn(EventRouter, 'publish').mockReturnValue()
   })
 
@@ -182,39 +195,62 @@ describe('UploadsUseCases.processMigration', () => {
     jest.restoreAllMocks()
   })
 
-  it('skips a concurrent migration for an upload already being migrated', async () => {
-    // Block the first run at the upload lookup so it stays in flight, holding
-    // the per-upload guard, while we fire a second run for the same upload.
-    // getUploadEntryById is called synchronously before the first await, so by
-    // the time the second call runs, the upload is already marked in flight.
-    let resolveLookup: (value: UploadEntry | null) => void = () => {}
-    const lookupGate = new Promise<UploadEntry | null>((resolve) => {
-      resolveLookup = resolve
-    })
-    const getSpy = jest
+  it('migrates uploads of the same root one at a time', async () => {
+    jest
       .spyOn(uploadsRepository, 'getUploadEntryById')
-      .mockReturnValue(lookupGate)
-    // A missing upload is unrecoverable, so processMigration parks it as failed
-    // and resolves rather than throwing (see UnrecoverableUploadError) — stub the
-    // status write so the guard assertions below don't reach the database.
-    const setStatusSpy = jest
-      .spyOn(uploadsRepository, 'updateUploadStatusByRootUploadId')
-      .mockResolvedValue(undefined)
+      .mockImplementation(
+        async (id) => ({ id, root_upload_id: id }) as UploadEntry,
+      )
+    // Both uploads hold the same content, so they share a root.
+    jest
+      .spyOn(BlockstoreUseCases, 'getUploadCID')
+      .mockResolvedValue(
+        stringToCid(
+          'bafkr6icio4rqi75syx2xkxwmnnnwx3gzmnbjmtnqoydtfcxrjuqvvxxs4u',
+        ),
+      )
+    jest
+      .spyOn(uploadsRepository, 'deleteEntriesByRootUploadId')
+      .mockResolvedValue([])
+    jest.spyOn(EventRouter, 'publish').mockReturnValue()
+
+    // Hold the first run inside its migration, so the root stays busy.
+    let started: () => void = () => {}
+    const firstStarted = new Promise<void>((resolve) => (started = resolve))
+    let release: () => void = () => {}
+    const released = new Promise<void>((resolve) => (release = resolve))
+    const migrate = jest
+      .spyOn(NodesUseCases, 'migrateFromBlockstoreToNodesTable')
+      .mockImplementationOnce(async () => {
+        started()
+        await released
+      })
+      .mockResolvedValue()
 
     const first = UploadsUseCases.processMigration('upload-1')
-    // Second run for the same upload must short-circuit before touching the repo.
+    await firstStarted
+    // Another upload of the same content waits for the first to finish.
+    let secondDone = false
+    const second = UploadsUseCases.processMigration('upload-2').then(() => {
+      secondDone = true
+    })
+    // A redelivery of the running upload and of the waiting one are skipped.
     await UploadsUseCases.processMigration('upload-1')
-    expect(getSpy).toHaveBeenCalledTimes(1)
+    await UploadsUseCases.processMigration('upload-2')
+    expect(migrate).toHaveBeenCalledTimes(1)
+    expect(secondDone).toBe(false)
 
-    // Let the first run finish; an unknown upload is parked, releasing the guard.
-    resolveLookup(null)
+    release()
     await expect(first).resolves.toBeUndefined()
-    expect(setStatusSpy).toHaveBeenCalledWith('upload-1', UploadStatus.FAILED)
+    await second
+    expect(migrate).toHaveBeenCalledTimes(2)
+    expect(migrate).toHaveBeenLastCalledWith('upload-2')
 
-    // Guard released — a later run for the same upload proceeds again.
+    // With both done, a later run for the same root proceeds at once.
     await expect(
-      UploadsUseCases.processMigration('upload-1'),
+      UploadsUseCases.processMigration('upload-2'),
     ).resolves.toBeUndefined()
-    expect(getSpy).toHaveBeenCalledTimes(2)
+    expect(migrate).toHaveBeenCalledTimes(3)
+    expect(migrate).toHaveBeenLastCalledWith('upload-2')
   })
 })

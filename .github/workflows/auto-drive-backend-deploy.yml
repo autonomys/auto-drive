@@ -7,11 +7,11 @@ on:
         description: "Target machines to deploy to"
         required: true
         type: choice
-        default: auto_drive_mainnet_staging
+        default: choose_a_target
         options:
+          - choose_a_target
           - auto_drive_mainnet_private
           - auto_drive_mainnet_public
-          - auto_drive_mainnet_staging
       image_tag:
         description: "Docker image tag visit in the releases page at (https://github.com/autonomys/auto-drive/pkgs/container/auto-drive-backend)"
         required: false
@@ -25,7 +25,11 @@ env:
 
 jobs:
   deploy:
+    if: contains(fromJSON('["auto_drive_mainnet_private", "auto_drive_mainnet_public"]'), inputs.target_machines)
     runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -33,17 +37,8 @@ jobs:
       - name: Determine deployment parameters
         id: params
         run: |
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            # Manual trigger - use inputs
-            TARGET_MACHINES="${{ github.event.inputs.target_machines }}"
-            IMAGE_TAG="${{ github.event.inputs.image_tag }}"
-            echo "Using manual inputs"
-          else
-            # Push trigger - use defaults
-            TARGET_MACHINES="auto_drive_mainnet_staging"
-            IMAGE_TAG=""  # or set a default like "latest"
-            echo "Using push defaults"
-          fi
+          TARGET_MACHINES="${{ github.event.inputs.target_machines }}"
+          IMAGE_TAG="${{ github.event.inputs.image_tag }}"
 
           echo "target_machines=$TARGET_MACHINES" >> $GITHUB_OUTPUT
           echo "image_tag=$IMAGE_TAG" >> $GITHUB_OUTPUT

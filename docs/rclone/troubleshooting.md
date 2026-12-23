@@ -284,17 +284,25 @@ ERROR : file.txt: Failed to copy: connection timed out
 
 ---
 
-### Corrupted Download of a Gzip-Encoded File
+### Endpoint Has Moved (410 EndpointMoved)
 
-**What you see:** A file uploaded with `Content-Encoding: gzip` downloads decompressed, with a size or checksum mismatch.
+**What you see:**
 
-**Why it happens:** Your remote uses the older endpoint `https://public.auto-drive.autonomys.xyz/s3`, which runs through a CDN that decompresses these files. The same CDN can also alter HTML files and limits uploads to about 100 MB.
+```
+ListObjectsV2, ... StatusCode: 410, ... EndpointMoved: This host no longer serves the S3 API. Use https://s3.auto-drive.autonomys.xyz as the endpoint.
+```
+
+A request without a response body, such as `HeadObject`, shows only `StatusCode: 410 ... Gone`. `rclone sync` or `rclone copy` into a folder can instead stop with `is a file not a directory`.
+
+**Why it happens:** Your remote uses the older endpoint `https://public.auto-drive.autonomys.xyz/s3`, which is retired.
 
 **Solution:** Switch to the dedicated S3 endpoint:
 
 ```bash
-rclone config update autodrive endpoint https://s3.auto-drive.autonomys.xyz
+rclone config update autodrive endpoint https://s3.auto-drive.autonomys.xyz --no-output
 ```
+
+`--no-output` stops rclone printing the remote's settings, which include your API key. rclone v1.69 and earlier don't have the flag, so leave it out there.
 
 ---
 

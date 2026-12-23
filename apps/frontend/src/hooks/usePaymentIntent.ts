@@ -29,17 +29,18 @@ export const usePaymentIntent = () => {
   const MINIMUM_CONFIRMATIONS = 6;
 
   const paymentIntent = useCallback(
-    async (amount: bigint, requestedBytes?: bigint) => {
+    async (requestedBytes: bigint) => {
       // No paymentMethod: the AI3 path leaves it off the request body entirely,
-      // so the backend's own default applies and this call is byte-for-byte the
-      // one that has always been made.
+      // so the backend's own default applies.
       const intent = await api.createIntent({ requestedBytes });
 
       return {
         abi: paymentReceiverAbi,
         functionName: 'payIntent',
         args: [intent.id as Hash],
-        value: amount,
+        // The quote: the size times the rate this intent locked, not a price
+        // read earlier, which can differ from it.
+        value: intent.shannonsPerByte * requestedBytes,
         address: targetContract,
         intentId: intent.id,
         // wagmi enforces the wallet network through chainId, not viem's chain.
@@ -54,11 +55,11 @@ export const usePaymentIntent = () => {
    *
    * Separate from `paymentIntent` above rather than a branch inside it, because
    * the two return different things and neither is a special case of the other.
-   * The AI3 call returns a ready-to-sign transaction whose `value` the CLIENT
-   * computed; this one returns an amount the SERVER computed and locked, which
-   * the client cannot derive — the oracle rate and the quote margin both live
-   * behind the API. Collapsing them would mean a single return type where half
-   * the fields are meaningless per branch.
+   * The AI3 call returns a ready-to-sign transaction for the locked rate times
+   * the size; this one returns a token amount the SERVER computed and locked,
+   * which the client cannot derive — the oracle rate and the quote margin both
+   * live behind the API. Collapsing them would mean a single return type where
+   * half the fields are meaningless per branch.
    *
    * The transaction itself is not built here: paying in USDC is two calls to two
    * contracts with a wallet chain-switch in front of them, which is a small state

@@ -119,7 +119,11 @@ export const DeleteAccountModal = ({
                       ) : (
                         <li>Expire any unused purchased credits</li>
                       )}
-                      <li>Remove your personal information from our systems</li>
+                      <li>
+                        Replace your username and profile picture and revoke
+                        your API keys. The ID of the account you sign in with,
+                        such as a wallet address, is kept.
+                      </li>
                       <li>
                         Data stored on the DSN cannot be removed and will
                         persist

@@ -16,6 +16,14 @@ import { PaymentMethod } from '@auto-drive/models';
 
 export type PurchaseStep = 1 | 2 | 3 | 4;
 
+const PURCHASE_PARAMS = [
+  'step',
+  'packageId',
+  'sizeMB',
+  'paymentMethod',
+  'intentId',
+];
+
 export const PurchaseCredits = () => {
   const [currentStep, setCurrentStep] = useState<PurchaseStep>(1);
   const [context, setContext] = useState<Record<string, unknown>>({});
@@ -76,8 +84,10 @@ export const PurchaseCredits = () => {
     const params = new URLSearchParams(searchQuery);
 
     const newContext: Record<string, unknown> = {};
-    // Copy all query params into context, number-coercing simple numerics
-    params.forEach((value, key) => {
+    // Copy the purchase params into context, number-coercing simple numerics
+    PURCHASE_PARAMS.forEach((key) => {
+      const value = params.get(key);
+      if (value === null) return;
       const numericValue = Number(value);
       newContext[key] =
         Number.isFinite(numericValue) &&

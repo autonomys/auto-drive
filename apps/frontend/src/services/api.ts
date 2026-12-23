@@ -8,6 +8,7 @@ import {
   AdminAccountDetails,
   ApiKey,
   CreateApiKeyInput,
+  ListedPartnerEndUser,
   ObjectSummary,
   OrganizationApiKeys,
   OrganizationInvitation,
@@ -15,7 +16,6 @@ import {
   OrganizationOverview,
   OrganizationRole,
   PaginatedResult,
-  PartnerEndUser,
   PartnerOrganization,
   ReceivedOrganizationInvitation,
   Banner,
@@ -179,11 +179,10 @@ export interface UploadResponse {
 /**
  * An intent as it comes back from `POST /intents`, with its bigints parsed.
  *
- * Only the fields the purchase flow uses. `quotedTokenAmount` is the whole
- * reason this is an object rather than the id it used to be: a USDC purchase is
- * a specific number of USDC base units that the backend computed and locked, and
- * the client has no way to recompute it — the oracle rate and the margin both
- * live server-side.
+ * Only the fields the purchase flow uses: the locked AI3 rate, and on a USDC
+ * purchase the token amount the backend computed and locked, which the client
+ * has no way to recompute — the oracle rate and the margin both live
+ * server-side.
  */
 export type CreatedIntent = {
   id: string;
@@ -195,16 +194,20 @@ export type CreatedIntent = {
   /** The price lock. Null on intents created before expiry existed. */
   expiresAt: Date | null;
   /**
+   * The AI3 rate locked for this purchase. An AI3 purchase pays exactly this
+   * times the requested size.
+   */
+  shannonsPerByte: bigint;
+  /**
    * USDC base units the buyer must transfer — the exact amount, margin included
-   * and rounded up. Null on the AI3 path, which locks a per-byte rate instead
-   * and settles against whatever arrives.
+   * and rounded up. Null on the AI3 path.
    */
   quotedTokenAmount: bigint | null;
 };
 
 /** Options for `createIntent`. */
 export type CreateIntentOptions = {
-  requestedBytes?: bigint;
+  requestedBytes: bigint;
   /**
    * Omitted means AI3, which is what the backend defaults to — so an
    * option-less call behaves exactly as it always has.
@@ -322,7 +325,7 @@ export const createApiService = ({
   createIntent: async ({
     requestedBytes,
     paymentMethod,
-  }: CreateIntentOptions = {}): Promise<CreatedIntent> => {
+  }: CreateIntentOptions): Promise<CreatedIntent> => {
     const session = await getAuthSession();
     if (!session?.authProvider || !session.accessToken) {
       throw new Error('No session');
@@ -342,9 +345,7 @@ export const createApiService = ({
       // backend takes the string form as canonical anyway.
       body: JSON.stringify({
         expiresAt,
-        ...(requestedBytes !== undefined && {
-          requestedBytes: requestedBytes.toString(),
-        }),
+        requestedBytes: requestedBytes.toString(),
         // Omitted rather than defaulted to AI3, so a body from this client is
         // byte-for-byte what it has always been on the AI3 path.
         ...(paymentMethod !== undefined && { paymentMethod }),
@@ -366,16 +367,17 @@ export const createApiService = ({
       id: string;
       paymentMethod?: PaymentMethod;
       expiresAt?: string;
+      shannonsPerByte: string;
       quotedTokenAmount?: string;
     };
     return {
       id: intent.id,
       paymentMethod: intent.paymentMethod,
-      // Parsed leniently on purpose. Every field but `id` is absent on some
-      // legitimate response — an AI3 intent has no quote, a pre-expiry row has
-      // no lock — and a strict parse would turn "this intent has no quote"
-      // into a thrown error on the path that was working before USDC existed.
+      // Parsed leniently on purpose: an AI3 intent has no token quote and a
+      // pre-expiry row has no lock. The rate is on every intent, so a response
+      // without one throws here rather than becoming a payment of nothing.
       expiresAt: intent.expiresAt ? new Date(intent.expiresAt) : null,
+      shannonsPerByte: BigInt(intent.shannonsPerByte),
       quotedTokenAmount:
         intent.quotedTokenAmount !== undefined
           ? BigInt(intent.quotedTokenAmount)
@@ -452,13 +454,16 @@ export const createApiService = ({
       throw new Error('No session');
     }
 
-    const response = await fetch(`${apiBaseUrl}/intents/${intentId}`, {
-      cache: 'no-store',
-      headers: {
-        Authorization: `Bearer ${session.accessToken}`,
-        'X-Auth-Provider': session.authProvider,
+    const response = await fetch(
+      `${apiBaseUrl}/intents/${encodeURIComponent(intentId)}`,
+      {
+        cache: 'no-store',
+        headers: {
+          Authorization: `Bearer ${session.accessToken}`,
+          'X-Auth-Provider': session.authProvider,
+        },
       },
-    });
+    );
 
     if (!response.ok) {
       // Through toApiError like the rest: 410 is what the polling loop reads,
@@ -649,15 +654,17 @@ export const createApiService = ({
     ),
   /**
    * Organization admins: end users in the order they were first enrolled,
-   * removed ones included.
+   * removed ones included. With `search`, those whose customer reference or
+   * address contains it.
    */
   getOrganizationEndUsers: (
     organizationId: string,
     limit: number,
     offset: number,
-  ): Promise<{ endUsers: PartnerEndUser[]; totalCount: number }> =>
+    search: string,
+  ): Promise<{ endUsers: ListedPartnerEndUser[]; totalCount: number }> =>
     adminRequest(
-      `${apiBaseUrl}/organizations/${encodeURIComponent(organizationId)}/end-users?${new URLSearchParams({ limit: String(limit), offset: String(offset) })}`,
+      `${apiBaseUrl}/organizations/${encodeURIComponent(organizationId)}/end-users?${new URLSearchParams({ limit: String(limit), offset: String(offset), search })}`,
     ),
   /** Files uploaded with the organization's API keys, newest first. */
   getOrganizationFiles: (
@@ -1003,8 +1010,18 @@ export const createApiService = ({
   },
 
   reportFile: async (headCid: string): Promise<void> => {
+    const session = await getAuthSession().catch(() => null);
+
     const response = await fetch(`${apiBaseUrl}/objects/${headCid}/report`, {
       method: 'POST',
+      headers: {
+        ...(session?.accessToken
+          ? {
+              Authorization: `Bearer ${session.accessToken}`,
+              'X-Auth-Provider': session.authProvider,
+            }
+          : {}),
+      },
     });
 
     if (!response.ok) {

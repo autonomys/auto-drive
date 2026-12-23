@@ -13,6 +13,9 @@ export const config = {
   jwtSecret: env('JWT_SECRET'),
   jwtSecretAlgorithm: env('JWT_SECRET_ALGORITHM', 'RS256'),
   apiSecret: env('API_SECRET'),
+  // Shared with the web app's server. Unset, Google, Discord and GitHub
+  // sign-ins are refused.
+  sessionExchangeSecret: process.env.SESSION_EXCHANGE_SECRET,
   revokeTokenEmittedBeforeInSeconds: Number(
     env('REVOKE_TOKEN_EMITTED_BEFORE_IN_SECONDS', '0'),
   ),

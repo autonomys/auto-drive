@@ -11,9 +11,12 @@ import { OffchainMetadata } from '@autonomys/auto-dag-data'
 import { ObjectTag, UserRole, UserWithOrganization } from '@auto-drive/models'
 import { v4 } from 'uuid'
 import { ObjectUseCases } from '../../../src/core/index.js'
+import { reviewQueueAlerts } from '../../../src/core/objects/reviewQueueAlerts.js'
+import { config } from '../../../src/config.js'
 import { metadataRepository } from '../../../src/infrastructure/repositories/objects/metadata.js'
 import { getDatabase } from '../../../src/infrastructure/drivers/pg.js'
 import { FileGateway } from '../../../src/infrastructure/services/dsn/fileGateway/index.js'
+import { slackNotifier } from '../../../src/infrastructure/services/slack/index.js'
 import { ForbiddenError } from '../../../src/errors/index.js'
 import { dbMigration } from '../../utils/dbMigrate.js'
 import { createMockUser, mockRabbitPublish } from '../../utils/mocks.js'
@@ -64,51 +67,77 @@ describe('Object moderation (report / dismiss / ban / unban)', () => {
 
   let banFileMock: jest.SpiedFunction<typeof FileGateway.banFile>
   let unbanFileMock: jest.SpiedFunction<typeof FileGateway.unbanFile>
+  let slackSendMock: jest.SpiedFunction<typeof slackNotifier.send>
+
+  const originalWebhook = config.slack.webhookUrl
 
   beforeAll(async () => {
     mockRabbitPublish()
+    config.slack.webhookUrl = 'https://hooks.slack.example/T/B/XYZ'
     await dbMigration.up()
   })
 
   afterAll(async () => {
+    reviewQueueAlerts.reset()
+    config.slack.webhookUrl = originalWebhook
     await dbMigration.down()
   })
 
   beforeEach(() => {
     banFileMock = jest.spyOn(FileGateway, 'banFile').mockResolvedValue()
     unbanFileMock = jest.spyOn(FileGateway, 'unbanFile').mockResolvedValue()
+    slackSendMock = jest.spyOn(slackNotifier, 'send').mockResolvedValue(true)
   })
 
   describe('reportObject', () => {
-    it('tags the object as reported and surfaces it in the review queue', async () => {
+    it.each([
+      ['signed out', null],
+      ['signed in', regularUser],
+    ])(
+      'tags the object as reported and surfaces it in the review queue (%s)',
+      async (_, reporter) => {
+        const cid = await createObject()
+
+        await ObjectUseCases.reportObject(cid, reporter)
+
+        const metadata = await metadataRepository.getMetadata(cid)
+        expect(metadata?.tags).toContain(ObjectTag.ToBeReviewed)
+        expect(await listToBeReviewed(admin)).toContain(cid)
+      },
+    )
+
+    it('a signed-in report of a dismissed file clears the dismissal and resurfaces it', async () => {
       const cid = await createObject()
-
-      await ObjectUseCases.reportObject(cid)
-
-      const metadata = await metadataRepository.getMetadata(cid)
-      expect(metadata?.tags).toContain(ObjectTag.ToBeReviewed)
-      expect(await listToBeReviewed(admin)).toContain(cid)
-    })
-
-    it('re-reporting a dismissed file clears the dismissal and resurfaces it', async () => {
-      const cid = await createObject()
-      await ObjectUseCases.reportObject(cid)
+      await ObjectUseCases.reportObject(cid, null)
       const dismissed = await ObjectUseCases.dismissReport(admin, cid)
       expect(dismissed.isOk()).toBe(true)
       expect(await listToBeReviewed(admin)).not.toContain(cid)
 
-      await ObjectUseCases.reportObject(cid)
+      await ObjectUseCases.reportObject(cid, regularUser)
 
       const metadata = await metadataRepository.getMetadata(cid)
       expect(metadata?.tags).not.toContain(ObjectTag.ReportDismissed)
       expect(await listToBeReviewed(admin)).toContain(cid)
     })
 
+    it('a signed-out report of a dismissed file changes nothing', async () => {
+      const cid = await createObject()
+      await ObjectUseCases.reportObject(cid, null)
+      await ObjectUseCases.dismissReport(admin, cid)
+      const tagsBefore = await getTagsByRoot(cid)
+
+      await ObjectUseCases.reportObject(cid, null)
+
+      expect(await getTagsByRoot(cid)).toEqual(tagsBefore)
+      expect(tagsBefore[0].tags).toContain(ObjectTag.ReportDismissed)
+      expect(await listToBeReviewed(admin)).not.toContain(cid)
+    })
+
     it('reporting twice does not duplicate the reported tag', async () => {
       const cid = await createObject()
 
-      await ObjectUseCases.reportObject(cid)
-      await ObjectUseCases.reportObject(cid)
+      await ObjectUseCases.reportObject(cid, null)
+      await ObjectUseCases.reportObject(cid, null)
 
       const metadata = await metadataRepository.getMetadata(cid)
       expect(
@@ -116,17 +145,142 @@ describe('Object moderation (report / dismiss / ban / unban)', () => {
       ).toHaveLength(1)
     })
 
-    it('throws for an unknown cid', async () => {
-      await expect(ObjectUseCases.reportObject(v4())).rejects.toThrow(
+    it.each([
+      ['signed out', null],
+      ['signed in', regularUser],
+    ])('throws for an unknown cid (%s)', async (_, reporter) => {
+      await expect(ObjectUseCases.reportObject(v4(), reporter)).rejects.toThrow(
         'Object not found',
       )
+    })
+  })
+
+  describe('review queue alerts', () => {
+    beforeEach(() => {
+      reviewQueueAlerts.reset()
+      slackSendMock.mockClear()
+    })
+
+    // Alerts are batched, so a test sends its batch before reading it.
+    const sentAlerts = async () => {
+      await reviewQueueAlerts.flush()
+      return slackSendMock.mock.calls.map(([message]) => message)
+    }
+
+    const reportAndDismiss = async (cid: string) => {
+      await ObjectUseCases.reportObject(cid, null)
+      await ObjectUseCases.dismissReport(admin, cid)
+      await sentAlerts()
+      slackSendMock.mockClear()
+    }
+
+    it.each([
+      ['signed out', null, 'a signed-out visitor'],
+      ['signed in', regularUser, 'a signed-in user'],
+    ])(
+      'announces a file that a report puts in the queue (%s)',
+      async (_, reporter, by) => {
+        const cid = await createObject()
+
+        await ObjectUseCases.reportObject(cid, reporter)
+
+        expect(await sentAlerts()).toEqual([
+          {
+            title: `:triangular_flag_on_post: File reported for review by ${by}: \`${cid}\``,
+          },
+        ])
+      },
+    )
+
+    it('announces a file already in the queue only once', async () => {
+      const cid = await createObject()
+
+      await ObjectUseCases.reportObject(cid, null)
+      await ObjectUseCases.reportObject(cid, regularUser)
+
+      expect(await sentAlerts()).toHaveLength(1)
+    })
+
+    it('announces nothing for a signed-out report of a dismissed file', async () => {
+      const cid = await createObject()
+      await reportAndDismiss(cid)
+
+      await ObjectUseCases.reportObject(cid, null)
+
+      expect(await sentAlerts()).toEqual([])
+    })
+
+    it('announces a dismissed file that a signed-in report puts back in the queue', async () => {
+      const cid = await createObject()
+      await reportAndDismiss(cid)
+
+      await ObjectUseCases.reportObject(cid, regularUser)
+
+      expect(await sentAlerts()).toHaveLength(1)
+    })
+
+    it('announces nothing for a report of a banned file', async () => {
+      const cid = await createObject()
+      await metadataRepository.addTag(cid, ObjectTag.Banned)
+
+      await ObjectUseCases.reportObject(cid, regularUser)
+
+      expect(await sentAlerts()).toEqual([])
+    })
+
+    it('announces nothing for an unknown cid', async () => {
+      await expect(ObjectUseCases.reportObject(v4(), null)).rejects.toThrow()
+
+      expect(await sentAlerts()).toEqual([])
+    })
+
+    it('sends the files reported within one window as one message', async () => {
+      const first = await createObject()
+      const second = await createObject()
+
+      await ObjectUseCases.reportObject(first, null)
+      await ObjectUseCases.reportObject(second, regularUser)
+
+      expect(await sentAlerts()).toEqual([
+        {
+          title: ':triangular_flag_on_post: 2 files reported for review',
+          details: `${first} (reporter signed out)\n${second} (reporter signed in)`,
+        },
+      ])
+    })
+
+    it('lists ten files and counts the rest, including those over the cap', async () => {
+      for (let i = 0; i < 1_005; i++) {
+        reviewQueueAlerts.add({ cid: `cid-${i}`, reporterSignedIn: false })
+      }
+
+      const [message] = await sentAlerts()
+
+      expect(message.title).toBe(
+        ':triangular_flag_on_post: 1005 files reported for review',
+      )
+      expect(message.details?.split('\n')).toHaveLength(11)
+      expect(message.details).toContain('… and 995 more')
+    })
+
+    it('announces nothing when Slack is not configured', async () => {
+      config.slack.webhookUrl = undefined
+      try {
+        const cid = await createObject()
+
+        await ObjectUseCases.reportObject(cid, null)
+
+        expect(await sentAlerts()).toEqual([])
+      } finally {
+        config.slack.webhookUrl = 'https://hooks.slack.example/T/B/XYZ'
+      }
     })
   })
 
   describe('dismissReport', () => {
     it('rejects non-admin users', async () => {
       const cid = await createObject()
-      await ObjectUseCases.reportObject(cid)
+      await ObjectUseCases.reportObject(cid, null)
 
       const result = await ObjectUseCases.dismissReport(regularUser, cid)
 
@@ -136,7 +290,7 @@ describe('Object moderation (report / dismiss / ban / unban)', () => {
 
     it('tags the object as dismissed and removes it from the review queue', async () => {
       const cid = await createObject()
-      await ObjectUseCases.reportObject(cid)
+      await ObjectUseCases.reportObject(cid, null)
 
       const result = await ObjectUseCases.dismissReport(admin, cid)
 
@@ -162,7 +316,7 @@ describe('Object moderation (report / dismiss / ban / unban)', () => {
 
     it('tags the object as banned, calls the gateway, and removes it from the review queue', async () => {
       const cid = await createObject()
-      await ObjectUseCases.reportObject(cid)
+      await ObjectUseCases.reportObject(cid, null)
 
       const result = await ObjectUseCases.banObject(admin, cid)
 
@@ -276,7 +430,7 @@ describe('Object moderation (report / dismiss / ban / unban)', () => {
       // rows). With tag inheritance on insert, every row carries 'banned',
       // so the report changes nothing about queue membership.
       const cid = await createObject()
-      await ObjectUseCases.reportObject(cid)
+      await ObjectUseCases.reportObject(cid, null)
       await ObjectUseCases.banObject(admin, cid)
 
       await metadataRepository.setMetadata(
@@ -284,7 +438,7 @@ describe('Object moderation (report / dismiss / ban / unban)', () => {
         cid,
         createFileMetadata('moderation-test-reupload'),
       )
-      await ObjectUseCases.reportObject(cid)
+      await ObjectUseCases.reportObject(cid, null)
 
       const rows = await getTagsByRoot(cid)
       expect(rows).toHaveLength(2)
@@ -303,7 +457,7 @@ describe('Object moderation (report / dismiss / ban / unban)', () => {
         createFileMetadata('moderation-test-second-root'),
       )
 
-      await ObjectUseCases.reportObject(cid)
+      await ObjectUseCases.reportObject(cid, null)
 
       const cids = await listToBeReviewed(admin)
       expect(cids.filter((c) => c === cid)).toHaveLength(1)
@@ -328,9 +482,9 @@ describe('Object moderation (report / dismiss / ban / unban)', () => {
       const dismissedCid = await createObject()
       const untouchedCid = await createObject()
 
-      await ObjectUseCases.reportObject(pendingCid)
-      await ObjectUseCases.reportObject(bannedCid)
-      await ObjectUseCases.reportObject(dismissedCid)
+      await ObjectUseCases.reportObject(pendingCid, null)
+      await ObjectUseCases.reportObject(bannedCid, null)
+      await ObjectUseCases.reportObject(dismissedCid, null)
       await ObjectUseCases.banObject(admin, bannedCid)
       await ObjectUseCases.dismissReport(admin, dismissedCid)
 

@@ -2,7 +2,10 @@ import { NetworkId, evmChains } from '@auto-drive/ui';
 import { mainnet, sepolia } from 'viem/chains';
 import securityHeaders from '../../securityHeaders';
 
-const policies = (env: NodeJS.ProcessEnv) => {
+const policies = (
+  env: NodeJS.ProcessEnv,
+  options?: Parameters<typeof securityHeaders>[1],
+) => {
   const parse = (value: string) =>
     Object.fromEntries(
       value.split('; ').map((directive) => {
@@ -11,7 +14,7 @@ const policies = (env: NodeJS.ProcessEnv) => {
       }),
     );
   const headers = Object.fromEntries(
-    securityHeaders(env).map(({ key, value }) => [key, value]),
+    securityHeaders(env, options).map(({ key, value }) => [key, value]),
   );
   return {
     enforced: parse(headers['Content-Security-Policy']),
@@ -58,6 +61,21 @@ describe('securityHeaders', () => {
         'https://github.com',
       ],
     });
+  });
+
+  it('lets only the app itself frame a page it shows in a frame', () => {
+    const framed = policies({}, { framedByApp: true });
+    expect(framed.enforced).toEqual({
+      ...policies({}).enforced,
+      'frame-ancestors': [keyword('self')],
+    });
+    expect(framed.reportOnly).toEqual(policies({}).reportOnly);
+  });
+
+  it('frames StreamSaver from the app itself, not a third party', () => {
+    const { reportOnly, raw } = policies({});
+    expect(reportOnly['frame-src']).toContain(keyword('self'));
+    expect(raw).not.toContain('jimmywarting');
   });
 
   it('reports on the hosts the bundle uses by default', () => {

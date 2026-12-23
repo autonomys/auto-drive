@@ -1,4 +1,5 @@
 import { Log } from 'debug-level'
+import { redactConfiguredUrls } from '../../shared/utils/redactUrls.js'
 
 // Map previous winston-based logger interface to debug-level.
 // Using a default namespace of "backend" for the global logger, but callers can
@@ -23,7 +24,15 @@ export interface Logger {
   trace: (...message: Any[]) => void
 }
 
+// debug-level writes every line, in every output format, through render.
+class RedactingLog extends Log {
+  render(str: string, level?: string): string {
+    return super.render(redactConfiguredUrls(str), level)
+  }
+}
+
 /**
  * Returns a Logger for the given namespace.
  */
-export const createLogger = (namespace: string): Logger => new Log(namespace)
+export const createLogger = (namespace: string): Logger =>
+  new RedactingLog(namespace)

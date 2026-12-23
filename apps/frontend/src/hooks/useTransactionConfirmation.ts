@@ -12,7 +12,9 @@ interface UseTransactionConfirmationProps {
   txHash: Hash | undefined;
   requiredConfirmations?: number;
   api?: {
-    getIntent: (intentId: string) => Promise<{ status: string }>;
+    getIntent: (
+      intentId: string,
+    ) => Promise<{ status: string; refusedPayments?: unknown[] }>;
   };
   intentId?: string;
   /**
@@ -202,7 +204,10 @@ export const useTransactionConfirmation = ({
         .getIntent(intentId)
         .then((intent) => {
           setHasReadIntent(true);
-          return evaluateIntentStatus(intent.status);
+          return evaluateIntentStatus(
+            intent.status,
+            Boolean(intent.refusedPayments?.length),
+          );
         })
         .catch((error: unknown) =>
           evaluatePollError(
@@ -232,8 +237,8 @@ export const useTransactionConfirmation = ({
           setIsPollingBackend(false);
           return;
         case 'failed':
-          // Payment received but worth no credits. Terminal: nothing moves an
-          // intent out of FAILED, so polling would spin on "Finalizing…".
+          // Payment received but worth no credits, or refused. Terminal for
+          // this payment, so polling would spin on "Finalizing…".
           setIsFailed(true);
           setIsPollingBackend(false);
           return;

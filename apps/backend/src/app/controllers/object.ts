@@ -495,10 +495,12 @@ objectController.get(
 
     // Resolve the stream before staging headers, so an unresolvable object
     // yields a real status instead of a mid-stream reset (see issue #815 and
-    // the S3 GetObject handler, which does the same).
+    // the S3 GetObject handler, which does the same). Express sends HEAD here
+    // too, which gets the headers alone: the file is neither fetched nor
+    // charged to the publisher.
     let stream
     try {
-      stream = await startDownload()
+      stream = req.method === 'HEAD' ? null : await startDownload()
     } catch (error) {
       if (error instanceof ChunkNotFoundError) {
         logger.warn(
@@ -523,6 +525,11 @@ objectController.get(
       },
     )
     applyUserContentHeaders(req, res)
+
+    if (!stream) {
+      res.end()
+      return
+    }
 
     try {
       await streamDownloadResponse(req, res, stream, {
@@ -633,8 +640,9 @@ objectController.post(
       },
     })
 
+    const reporter = await tryAuthenticate(req)
     const reportResult = await handleInternalError(
-      ObjectUseCases.reportObject(cid),
+      ObjectUseCases.reportObject(cid, reporter),
       'Failed to report object',
     )
     if (reportResult.isErr()) {

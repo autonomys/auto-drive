@@ -205,6 +205,30 @@ describe('Partner organization members, managed by its admins', () => {
       ).toBe(true)
     })
 
+    it.each<[string, UserWithOrganization | null]>([
+      ['no longer exists', null],
+      ['deleted their account', { ...autoDriveAdmin, organizationId: null }],
+    ])('lapses once its sender %s', async (_, sender) => {
+      const addMember = jest.spyOn(AuthManager, 'addOrganizationMember')
+      const invitation = (await invite(autoDriveAdmin))._unsafeUnwrap()
+      jest
+        .spyOn(AuthManager, 'getUserFromPublicId')
+        .mockResolvedValueOnce(sender)
+
+      const result = await OrganizationsUseCases.acceptInvitation(
+        outsider,
+        invitation.id,
+      )
+
+      expect(result._unsafeUnwrapErr()).toBeInstanceOf(ConflictError)
+      expect(addMember).not.toHaveBeenCalled()
+      expect(
+        (
+          await OrganizationsUseCases.getReceivedInvitations(outsider)
+        )._unsafeUnwrap(),
+      ).toEqual([])
+    })
+
     it.each<[string, [UserWithOrganization, OrganizationRole][]]>([
       ['demoted', [[organizationAdmin, OrganizationRole.Member]]],
       ['removed', []],
@@ -283,6 +307,48 @@ describe('Partner organization members, managed by its admins', () => {
         (await invite(organizationAdmin, endUser))._unsafeUnwrapErr(),
       ).toBeInstanceOf(NotFoundError)
     })
+
+    it.each<[string, UserWithOrganization | null]>([
+      ['missing', null],
+      ['deleted', { ...autoDriveAdmin, organizationId: null }],
+      ['demoted', { ...autoDriveAdmin, role: UserRole.User }],
+    ])(
+      'keeps an invitation renewed by another admin while looking up the %s sender',
+      async (_, oldSender) => {
+        const invitation = (await invite(autoDriveAdmin))._unsafeUnwrap()
+        let signalLookup!: () => void
+        const started = new Promise<void>((resolve) => {
+          signalLookup = resolve
+        })
+        let finishLookup!: (user: UserWithOrganization | null) => void
+        const answer = new Promise<UserWithOrganization | null>((resolve) => {
+          finishLookup = resolve
+        })
+        jest
+          .spyOn(AuthManager, 'getUserFromPublicId')
+          .mockImplementationOnce(async (publicId) => {
+            expect(publicId).toBe(autoDriveAdmin.publicId)
+            signalLookup()
+            return answer
+          })
+        const accepting = OrganizationsUseCases.acceptInvitation(
+          outsider,
+          invitation.id,
+        )
+        await started
+        const renewed = (await invite(organizationAdmin))._unsafeUnwrap()
+        expect(renewed.id).toBe(invitation.id)
+        expect(renewed.invitedBy).toBe(organizationAdmin.publicId)
+        finishLookup(oldSender)
+        expect((await accepting)._unsafeUnwrapErr()).toBeInstanceOf(
+          ConflictError,
+        )
+        const pending = (
+          await OrganizationsUseCases.getReceivedInvitations(outsider)
+        )._unsafeUnwrap()
+        expect(pending.map((i) => i.id)).toEqual([renewed.id])
+      },
+    )
 
     it('renews an open invitation rather than sending another', async () => {
       const first = (await invite(organizationAdmin))._unsafeUnwrap()

@@ -15,7 +15,7 @@ import { usePaymentIntent } from '../../../../hooks/usePaymentIntent';
 import { useNetwork } from '../../../../contexts/network';
 import { usePrices } from '../../../../hooks/usePrices';
 import { useTransactionConfirmation } from '../../../../hooks/useTransactionConfirmation';
-import { mibToBytes, normaliseMib } from '../../../../utils/credits';
+import { formatAi3, mibToBytes, normaliseMib } from '../../../../utils/credits';
 import { readPaymentMethod } from '../../../../utils/purchaseCredits';
 import { PaymentMethod } from '@auto-drive/models';
 import { UsdcTransferPanel } from './UsdcTransferPanel';
@@ -58,8 +58,11 @@ const Ai3TransferPanel = ({ onNext, onBack, context }: TransferStepProps) => {
   const paymentChain = evmChains[network.id];
   const publicClient = usePublicClient({ chainId: paymentChain.id });
   const { switchChainAsync, isPending: isSwitching } = useSwitchChain();
-  const { formatCreditsInMbAsValue, formatCreditsInMbAsAi3 } = usePrices();
+  const { formatCreditsInMbAsAi3 } = usePrices();
   const [intentId, setIntentId] = useState<string | undefined>(undefined);
+  // What the wallet is asked to pay once the intent has locked a rate. Until
+  // then the page shows an estimate from the last price it read.
+  const [lockedAmount, setLockedAmount] = useState<bigint | undefined>();
   const [intentError, setIntentError] = useState<string | undefined>(undefined);
   const [isSending, setIsSending] = useState(false);
 
@@ -116,6 +119,7 @@ const Ai3TransferPanel = ({ onNext, onBack, context }: TransferStepProps) => {
   const handleSend = useCallback(async () => {
     setIsSending(true);
     setIntentError(undefined);
+    setLockedAmount(undefined);
     try {
       // Defence in depth: `canSend` already gates the button on this, but
       // handleSend must not depend on a caller having checked.
@@ -126,13 +130,10 @@ const Ai3TransferPanel = ({ onNext, onBack, context }: TransferStepProps) => {
       if (connectedChainId !== paymentChain.id) {
         await switchChainAsync({ chainId: paymentChain.id, connector });
       }
-      const depositTransaction = await paymentIntent(
-        formatCreditsInMbAsValue(sizeMib),
-        // The same byte count the payment is priced from — formatCreditsInMbAsValue
-        // multiplies by exactly this before applying shannonsPerByte — so the
-        // size the cap is checked against is the size the payment will grant.
-        mibToBytes(sizeMib),
-      );
+      // Priced by the intent from the same byte count the cap is checked
+      // against, so the size checked is the size the payment grants.
+      const depositTransaction = await paymentIntent(mibToBytes(sizeMib));
+      setLockedAmount(depositTransaction.value);
       // Auto EVM is a Substrate-based network that does not support EIP-1559
       // fee history. Fetch the current gas price via eth_gasPrice and add a
       // 1 GWEI buffer so MetaMask can display the fee correctly and the tx
@@ -155,6 +156,7 @@ const Ai3TransferPanel = ({ onNext, onBack, context }: TransferStepProps) => {
       setTxHash(hash);
     } catch (error) {
       console.error('Error sending payment intent', error);
+      setLockedAmount(undefined);
       // wagmi's writeError only covers the wallet call. A failure before that —
       // now including a 403 when the purchase has no cap headroom left — has no
       // other channel, and without this the button would appear to do nothing.
@@ -166,7 +168,6 @@ const Ai3TransferPanel = ({ onNext, onBack, context }: TransferStepProps) => {
     }
   }, [
     paymentIntent,
-    formatCreditsInMbAsValue,
     sizeMib,
     publicClient,
     writeContractAsync,
@@ -222,9 +223,11 @@ const Ai3TransferPanel = ({ onNext, onBack, context }: TransferStepProps) => {
               label='Amount'
               value={
                 <span>
-                  {sizeMib === null
-                    ? '—'
-                    : `${formatCreditsInMbAsAi3(sizeMib).toFixed(2)} AI3`}
+                  {lockedAmount !== undefined
+                    ? formatAi3(lockedAmount)
+                    : sizeMib === null
+                      ? '—'
+                      : `${formatCreditsInMbAsAi3(sizeMib).toFixed(2)} AI3`}
                 </span>
               }
             />

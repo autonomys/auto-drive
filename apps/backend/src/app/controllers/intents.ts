@@ -65,8 +65,7 @@ intentsController.post(
       return
     }
 
-    // Optional: a request with no body at all is valid and behaves as it always
-    // has (no size recorded, no cap pre-check). `req.body` is `{}` under
+    // Required, which createIntent enforces. `req.body` is `{}` under
     // express.json() for a body-less request, but stays optional-chained so a
     // route mounted without the parser cannot throw here.
     const requestedBytes = IntentsUseCases.parseRequestedBytes(
@@ -197,7 +196,21 @@ intentsController.get(
       return
     }
 
-    res.status(200).json(serializeIntent(result.value))
+    const refusedPayments = await IntentsUseCases.getRefusedPayments(
+      result.value,
+    )
+
+    res.status(200).json({
+      ...serializeIntent(result.value),
+      // Listed field by field: the row id would say how many have been filed.
+      refusedPayments: refusedPayments.map((payment) => ({
+        reason: payment.reason,
+        txHash: payment.txHash,
+        logIndex: payment.logIndex,
+        paymentAmount: payment.paymentAmount?.toString(),
+        tokenAmount: payment.tokenAmount?.toString(),
+      })),
+    })
   }),
 )
 

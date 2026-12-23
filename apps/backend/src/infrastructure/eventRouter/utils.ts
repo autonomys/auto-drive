@@ -2,6 +2,7 @@ import { createLogger } from '../drivers/logger.js'
 import { Queue, Rabbit } from '../drivers/rabbit.js'
 import { EventRouter } from './index.js'
 import { Task, TaskSchema } from './tasks.js'
+import { redactConfiguredUrls } from '../../shared/utils/redactUrls.js'
 import { withTimeout, TimeoutError } from '../../shared/utils/timeout.js'
 
 const logger = createLogger('eventRouter:utils')
@@ -68,7 +69,12 @@ export const createHandlerWithRetries =
             // The reason is carried on the message, not just logged: the error
             // queues are the only record that a task died, and a consumer that
             // can name the task but not why it failed cannot be acted on.
-            error: error instanceof Error ? error.message : String(error),
+            //
+            // Redacted here because the worker that reads it may run on a host
+            // where the endpoint URL it quotes is not configured.
+            error: redactConfiguredUrls(
+              error instanceof Error ? error.message : String(error),
+            ),
             failedAt: new Date().toISOString(),
           })
         }

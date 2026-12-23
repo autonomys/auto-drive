@@ -193,6 +193,38 @@ describe('TaskManager', () => {
         expect.any(Object),
       )
     })
+
+    it('should not put an endpoint key on the error queue', async () => {
+      const originalEndpoint = process.env.ETH_CHAIN_ENDPOINT
+      const url = 'https://rpc.example.org/v2/fake-provider-key'
+      process.env.ETH_CHAIN_ENDPOINT = url
+      try {
+        jest
+          .mocked(UploadsUseCases.processMigration)
+          .mockRejectedValueOnce(new Error(`HTTP request failed. URL: ${url}`))
+        EventRouter.listenFrontendEvents()
+
+        await subscribeCallback({
+          id: 'migrate-upload-nodes',
+          params: { uploadId: 'test-upload' },
+          retriesLeft: 0,
+        })
+
+        expect(Rabbit.publish).toHaveBeenCalledWith(
+          'frontend-errors',
+          expect.objectContaining({
+            error:
+              'HTTP request failed. URL: https://rpc.example.org/[redacted]',
+          }),
+        )
+      } finally {
+        if (originalEndpoint === undefined) {
+          delete process.env.ETH_CHAIN_ENDPOINT
+        } else {
+          process.env.ETH_CHAIN_ENDPOINT = originalEndpoint
+        }
+      }
+    })
   })
 
   describe('publish', () => {

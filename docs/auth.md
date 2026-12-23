@@ -33,7 +33,9 @@ Lambda configuration (runtime, memory, env vars, IAM, API Gateway) is managed in
 
 ### Authentication Providers
 
-The service supports multiple authentication providers:
+The service supports multiple authentication providers.
+
+Google, Discord and GitHub tokens are accepted only at `POST /users/@me/accessToken`, and only from the web app's server, which sends the secret it shares with this service (`SESSION_EXCHANGE_SECRET`) in the `X-Session-Exchange-Secret` header. Anywhere else, or without the secret, they get 401. After signing in, clients use the session token (`custom-jwt`); programs use an API key.
 
 ### 1. **Google OAuth**
 
@@ -69,6 +71,7 @@ The service supports multiple authentication providers:
 - Allows users to create API keys for programmatic access
 - Keys are validated against the database
 - Used for server-to-server authentication
+- 401 means the key was refused. If the database can't be reached to check it, the answer is 503 and the request can be sent again; session tokens (Custom JWT) work the same way
 - Organization keys can be limited to scopes (`files`, `end_user_enrollment`, `end_user_removal`, `usage`), stored in `users.api_keys.scopes` as a sorted, comma-separated list. NULL means full access, which every personal key and every key from before scopes has. The backend enforces them: see [API key scopes](#api-key-scopes)
 
 ### 6. **Custom JWT**
@@ -89,6 +92,7 @@ Environment variables:
 - `JWT_SECRET`: Base64-encoded JWT secret
 - `JWT_SECRET_ALGORITHM`: JWT algorithm (default: RS256)
 - `API_SECRET`: Secret for admin API authentication
+- `SESSION_EXCHANGE_SECRET`: Secret shared with the web app's server, for exchanging Google, Discord and GitHub tokens for a session. Set the same value in the web app, where it is a server-side variable and must never get a `NEXT_PUBLIC_` name. Use a value of its own, not `API_SECRET`'s. When it is not set, the service logs a warning at startup and refuses those sign-ins; wallet sign-in, API keys and existing sessions don't need it
 - `REVOKE_TOKEN_EMITTED_BEFORE_IN_SECONDS`: Tokens issued before this time are revoked (0 = disabled)
 - `WEB3_AUTH_ALLOWED_ORIGINS`: Comma-separated frontend origins that wallet sign-in messages may be issued for (default: `https://explorer.ai3.storage`)
 
@@ -108,6 +112,8 @@ The custom JWT tokens include Hasura-compatible claims in the `https://hasura.io
 ```
 
 These claims are used by Hasura for row-level security and role-based access control. Partner end users get only `partner_end_user`, which has no permissions (see [End users](#end-users)).
+
+Hasura checks only an access token's signature and expiry, so revoking a session or changing a user's access applies to GraphQL reads once their current access token expires, at most an hour after it was issued. The auth service applies such changes at once, and the backend within 60 seconds.
 
 ## Public ID Generation
 
@@ -177,7 +183,7 @@ yarn workspace auth lambda:build
 
 #### `POST /users/@me/onboard`: Onboards a new user (marks as onboarded and creates organization)
 
-#### `POST /users/@me/accessToken`: Creates JWT session tokens for a signed-in user. Answers 403 for any API key, personal or organization, and for a session token
+#### `POST /users/@me/accessToken`: Creates JWT session tokens for a signed-in user. A Google, Discord or GitHub token needs the `X-Session-Exchange-Secret` header, which only the web app's server can send: 401 without it. Answers 403 for any API key, personal or organization, and for a session token
 
 #### `POST /users/@me/refreshToken`: Refreshes access token using refresh token. Answers 401 for a refresh token that is missing, expired, invalidated or not issued by this service. Partner end users get none: 403 for one issued to them earlier
 
@@ -197,7 +203,7 @@ yarn workspace auth lambda:build
 
 #### `GET /users/list`: Lists all users (paginated)
 
-#### `GET /users/:publicId`: Gets user information by public ID
+#### `GET /users/:publicId`: Gets user information by public ID. `organizationId` is null for a user in no organization. Answers 404 for an unknown public ID
 
 #### `POST /users/batch`: Gets multiple users by publicIds (admin only)
 
@@ -267,7 +273,7 @@ The membership history (`users.organization_membership_changes`) records each en
 - More than `maxEndUsers` end users that are not removed, counted in the transaction: 409.
 - 400 for an invalid or repeated address (mixed case must be a valid checksum) or a repeated customer reference, 404 for an unknown organization, 409 for an archived one.
 
-#### `GET /organizations/:organizationId/end-users`: Lists the organization's end users a page at a time (`?limit=1..500&offset=0..`, 100 and 0 by default), removed ones included, ordered by first enrollment. Returns `{ endUsers: [{ address, publicId, customerReference, uploadQuotaBytes, createdAt, removedAt, closedAt }], totalCount }`, where `createdAt` is when the membership row was created and `totalCount` counts removed end users too. 404 for an unknown organization
+#### `GET /organizations/:organizationId/end-users`: Lists the organization's end users a page at a time (`?limit=1..500&offset=0..&search=`, 100 and 0 by default), removed ones included, ordered by first enrollment. `search`, at most 128 characters, keeps only those whose customer reference or address contains it, ignoring case. Returns `{ endUsers: [{ address, publicId, customerReference, uploadQuotaBytes, createdAt, removedAt, closedAt }], totalCount }`, where `createdAt` is when the membership row was created and `totalCount` counts every end user that matches, removed ones too. 404 for an unknown organization
 
 #### `GET /organizations/:organizationId/end-users/count`: Returns `{ activeCount }`, the number of the organization's end users that are not removed, which is what `maxEndUsers` caps. Closed accounts are removed too, so they don't count. 404 for an unknown organization
 
@@ -322,6 +328,8 @@ An organization key with scopes can be used only on the backend routes that decl
 | `end_user_enrollment` | `POST` and `GET /organizations/:organizationId/end-users` and `PATCH /organizations/:organizationId/end-users/:address` |
 | `end_user_removal` | `GET /organizations/:organizationId/end-users` and `DELETE /organizations/:organizationId/end-users/:address` |
 
+Listing end users with either end-user scope includes what each one has uploaded in total (`uploadedBytes`), the figure their quota counts. It needs no `usage` scope: it is one lifetime figure per person, in the key's own organization.
+
 The key a partner's backend uses day to day should hold `end_user_enrollment` but not `end_user_removal`, so a leak of it can't remove anyone.
 
 The backend's organization API key routes refuse every API key, scoped or not.
@@ -339,5 +347,5 @@ Deploy auth before the backend: an auth service from before scopes ignores `scop
 1. **Token Revocation**: Refresh tokens can be revoked via the token registry
 2. **API Key Security**: API keys are stored securely and support soft deletion
 3. **Role-Based Access**: Admin endpoints require admin role verification
-4. **OAuth Validation**: All OAuth tokens are validated against provider APIs
+4. **OAuth Validation**: All OAuth tokens are validated against provider APIs, and accepted only from the web app's server at sign-in
 5. **JWT Expiry**: Access tokens expire after 1 hour, refresh tokens after 7 days

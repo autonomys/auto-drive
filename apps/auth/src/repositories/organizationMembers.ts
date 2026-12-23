@@ -352,26 +352,32 @@ const closeEndUserMembership = async (
 }
 
 // A page of the organisation's end users, removed ones included, in the
-// order they were first enrolled.
+// order they were first enrolled. With `search`, only those whose customer
+// reference or address contains it, in any case.
 const getEndUsers = async (
   organizationId: string,
   limit: number,
   offset: number,
+  search: string | null,
 ): Promise<{ endUsers: DBOrganizationMember[]; totalCount: number }> => {
   const db = await getDatabase()
+  const matching = `FROM users.users_organizations
+       WHERE organization_id = $1 AND role = $2
+         AND ($3::text IS NULL OR customer_reference ILIKE $3
+           OR oauth_user_id ILIKE $3)`
+  const filter = [
+    organizationId,
+    OrganizationRole.PartnerEndUser,
+    search && `%${search.replace(/[\\%_]/g, '\\$&')}%`,
+  ]
   const [page, count] = await Promise.all([
     db.query<DBOrganizationMember>(
-      `SELECT * FROM users.users_organizations
-       WHERE organization_id = $1 AND role = $2
+      `SELECT * ${matching}
        ORDER BY created_at, oauth_user_id
-       LIMIT $3 OFFSET $4`,
-      [organizationId, OrganizationRole.PartnerEndUser, limit, offset],
+       LIMIT $4 OFFSET $5`,
+      [...filter, limit, offset],
     ),
-    db.query<{ count: string }>(
-      `SELECT COUNT(*) AS count FROM users.users_organizations
-       WHERE organization_id = $1 AND role = $2`,
-      [organizationId, OrganizationRole.PartnerEndUser],
-    ),
+    db.query<{ count: string }>(`SELECT COUNT(*) AS count ${matching}`, filter),
   ])
   return { endUsers: page.rows, totalCount: Number(count.rows[0].count) }
 }

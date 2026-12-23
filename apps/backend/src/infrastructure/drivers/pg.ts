@@ -2,6 +2,7 @@ import path from 'node:path'
 import { monitorEventLoopDelay } from 'node:perf_hooks'
 import pg from 'pg'
 import { config } from '../../config.js'
+import { redactDatabaseUrl } from '../../shared/utils/redactUrls.js'
 import { createLogger } from './logger.js'
 import { sendMetricToVictoria } from './vmetrics.js'
 
@@ -13,16 +14,6 @@ let stopRuntimeMetrics: (() => void) | undefined
 const logger = createLogger('drivers:pg')
 
 const RUNTIME_METRICS_INTERVAL_MS = 10_000
-
-// Short host/database label for the connection log line
-const describeTarget = (url: string) => {
-  try {
-    const { hostname, port, pathname } = new URL(url)
-    return `${hostname}:${port}${pathname}`
-  } catch {
-    return '<unparseable DATABASE_URL>'
-  }
-}
 
 // Which backend process this is (frontend, frontendWorker, publishWorker, …),
 // taken from the entry script so the API and workers on one host stay apart.
@@ -84,7 +75,7 @@ const createDB = async (): Promise<pg.Pool> => {
 
   logger.info(
     'Connected to PostgreSQL at %s (pool max %d)',
-    describeTarget(config.postgres.url),
+    redactDatabaseUrl(config.postgres.url),
     config.postgres.poolMax,
   )
 

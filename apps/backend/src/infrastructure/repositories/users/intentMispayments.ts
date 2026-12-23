@@ -99,7 +99,27 @@ const list = async (limit = 200): Promise<IntentMispayment[]> => {
   return mapRows(result.rows)
 }
 
+// The payments refused for one intent from one transaction. amount_off_quote
+// rows are left out: that payment settled the intent and was credited. Hashes
+// are stored lowercase by every writer, and the conditions match the partial
+// unique index on (tx_hash, log_index).
+const listRefusedByIntentAndTransaction = async (
+  intentId: string,
+  txHash: string,
+): Promise<IntentMispayment[]> => {
+  const db = await getDatabase()
+  const result = await db.query<DBIntentMispayment>(
+    `SELECT * FROM intent_mispayments
+     WHERE tx_hash = $1 AND log_index IS NOT NULL AND intent_id = $2
+       AND reason <> $3
+     ORDER BY log_index`,
+    [txHash.toLowerCase(), intentId, IntentMispaymentReason.AMOUNT_OFF_QUOTE],
+  )
+  return mapRows(result.rows)
+}
+
 export const intentMispaymentsRepository = {
   record,
   list,
+  listRefusedByIntentAndTransaction,
 }
