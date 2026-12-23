@@ -2515,13 +2515,6 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@faker-js/faker@npm:^9.2.0":
-  version: 9.9.0
-  resolution: "@faker-js/faker@npm:9.9.0"
-  checksum: 10c0/02107cb6915217b4831fa4b261603165972eb7f09d2ab2e1d4b75807df2d425a2bac8621cddbfdcc158c2c447c2bce2e14939d51c4a63fbd832df55452e7f73c
-  languageName: node
-  linkType: hard
-
 "@fastify/busboy@npm:^3.1.1":
   version: 3.2.0
   resolution: "@fastify/busboy@npm:3.2.0"
@@ -10916,7 +10909,6 @@ __metadata:
     "@autonomys/file-server": "npm:1.7.0"
     "@autonomys/rpc": "npm:1.7.0"
     "@aws-sdk/client-s3": "npm:^3.859.0"
-    "@faker-js/faker": "npm:^9.2.0"
     "@ipld/dag-pb": "npm:^4.1.7"
     "@keyvhq/sqlite": "npm:^2.1.6"
     "@ninoseki/eslint-plugin-neverthrow": "npm:^0.0.1"
@@ -10977,7 +10969,6 @@ __metadata:
     pg-format: "npm:^1.0.4"
     pizzip: "npm:^3.1.7"
     prettier: "npm:^3.3.3"
-    tar: "npm:^7.5.11"
     ts-jest: "npm:^29.2.5"
     ts-node: "npm:^10.9.2"
     typescript: "npm:^5.6.3"
@@ -12872,18 +12863,6 @@ __metadata:
   languageName: node
   linkType: hard
 
-"dompurify@npm:^3.4.0":
-  version: 3.4.3
-  resolution: "dompurify@npm:3.4.3"
-  dependencies:
-    "@types/trusted-types": "npm:^2.0.7"
-  dependenciesMeta:
-    "@types/trusted-types":
-      optional: true
-  checksum: 10c0/88b9e1a6d0a990e15fab46f4eb96163ef79f20634705b21c82651ffce1ccc5236e4007397d920234afab86123d49be863f2367bd6aacdf28a401aef4d177e0f9
-  languageName: node
-  linkType: hard
-
 "dompurify@npm:^3.4.11":
   version: 3.4.17
   resolution: "dompurify@npm:3.4.17"
@@ -12893,6 +12872,18 @@ __metadata:
     "@types/trusted-types":
       optional: true
   checksum: 10c0/6a12251ef5e700fc91b6d96d33e9f8b5fd590c55276f632cf42d182c5808e9f48d5bef435ab26eac235dfcc05ed8fe95e1c8308dcc502bf1050e561f14d0361a
+  languageName: node
+  linkType: hard
+
+"dompurify@npm:^3.5.0":
+  version: 3.5.1
+  resolution: "dompurify@npm:3.5.1"
+  dependencies:
+    "@types/trusted-types": "npm:^2.0.7"
+  dependenciesMeta:
+    "@types/trusted-types":
+      optional: true
+  checksum: 10c0/5c61504ed2f7ecb45b5f095926dcc0df1fd1115874269707b7c1adf72a12d30a94b6a8a3d5696822b7e0aa8e85e1da1322b0d86d1f7f7050ad486403cd5a1d81
   languageName: node
   linkType: hard
 
@@ -14736,7 +14727,7 @@ __metadata:
     bytes: "npm:^3.1.2"
     clsx: "npm:^2.1.1"
     dayjs: "npm:^1.11.13"
-    dompurify: "npm:^3.4.0"
+    dompurify: "npm:^3.5.0"
     eslint: "npm:8.57.1"
     eslint-config-next: "npm:14.2.25"
     eslint-config-prettier: "npm:^9.1.0"
@@ -22591,7 +22582,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"tar@npm:^7.4.3, tar@npm:^7.5.1, tar@npm:^7.5.11, tar@npm:^7.5.4":
+"tar@npm:^7.4.3, tar@npm:^7.5.1, tar@npm:^7.5.4":
   version: 7.5.24
   resolution: "tar@npm:7.5.24"
   dependencies:

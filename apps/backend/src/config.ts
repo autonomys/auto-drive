@@ -391,6 +391,12 @@ export const config = {
     alertWindowMs: Number(env('TASK_ERROR_ALERT_WINDOW_MS', '1800000')),
     // Failures listed individually in a batch before collapsing to a count.
     alertMaxItems: Number(env('TASK_ERROR_ALERT_MAX_ITEMS', '10')),
+    // Alerts for files entering the moderation review queue are batched the
+    // same way, over a much shorter window: a reported file waits on an admin,
+    // but anyone can report one, so a burst still has to arrive as one message.
+    reviewQueueAlertWindowMs: Number(
+      env('REVIEW_QUEUE_ALERT_WINDOW_MS', '60000'),
+    ),
   },
   monitoring: {
     active: env('VICTORIA_ACTIVE', 'false') === 'true',

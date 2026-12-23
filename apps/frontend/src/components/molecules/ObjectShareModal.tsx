@@ -5,7 +5,7 @@ import {
   Transition,
   TransitionChild,
 } from '@headlessui/react';
-import { Fragment, useCallback, useState } from 'react';
+import { Fragment, useCallback, useMemo, useState } from 'react';
 import toast from 'react-hot-toast';
 import { ObjectInformation } from '@auto-drive/models';
 import { useNetwork } from 'contexts/network';
@@ -25,18 +25,23 @@ export const ObjectShareModal = ({
   const isOpen = cid !== null;
   const [metadata, setMetadata] = useState<ObjectInformation | null>(null);
 
-  useGetMetadataByHeadCidQuery({
+  const { data } = useGetMetadataByHeadCidQuery({
     variables: {
       headCid: cid ?? '',
     },
     skip: !cid,
-    onCompleted: (data) => {
-      setMetadata(mapObjectInformationFromQueryResult(data));
-    },
     onError: (error) => {
       console.error('error', error);
     },
   });
+  const found = useMemo(
+    () => (data ? mapObjectInformationFromQueryResult(data) : null),
+    [data],
+  );
+  // A closing window keeps showing the object it had open.
+  if (cid && found !== metadata) {
+    setMetadata(found);
+  }
 
   const copyDownloadLink = useCallback(async () => {
     if (!cid) {

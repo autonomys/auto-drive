@@ -633,8 +633,9 @@ objectController.post(
       },
     })
 
+    const reporter = await tryAuthenticate(req)
     const reportResult = await handleInternalError(
-      ObjectUseCases.reportObject(cid),
+      ObjectUseCases.reportObject(cid, reporter),
       'Failed to report object',
     )
     if (reportResult.isErr()) {

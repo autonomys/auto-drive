@@ -779,8 +779,8 @@ const getRootCidOrNotFound = async (uploadId: string): Promise<string> => {
 // (migrationRecovery) is the backstop there.
 //
 // Where it is on it is rate-limited by the same staleness window the recovery
-// sweep uses, because a re-drive is NOT cheap: each migrate run does a
-// removeNodeByRootCid followed by a full re-insert of every node in the object.
+// sweep uses, because a re-drive is NOT cheap: each migrate run reads every
+// node of the object back out of the blockstore.
 // Unthrottled, a client retrying complete in a loop would multiply that against
 // a large object. Reusing the sweep's window means a repeat complete can only
 // ever pull a re-drive forward that the sweep was about to do anyway.
@@ -928,7 +928,7 @@ const removeUploadArtifacts = async (uploadId: string): Promise<void> => {
 const PUBLISH_BATCH_SIZE = 50
 
 const scheduleNodesPublish = async (cid: string): Promise<void> => {
-  const nodes = await NodesUseCases.getCidsByRootCid(cid)
+  const nodes = await NodesUseCases.getUnpublishedCidsByRootCid(cid)
 
   for (let i = 0; i < nodes.length; i += PUBLISH_BATCH_SIZE) {
     const batch = nodes.slice(i, i + PUBLISH_BATCH_SIZE)
@@ -1096,30 +1096,54 @@ const abortUpload = async (
   return ok()
 }
 
-// Serialises processMigration per upload_id within this process, skipping (not
-// queueing) a run whose upload is already migrating. A migrate-upload-nodes task
-// can be delivered more than once for the same upload — the recovery sweep
-// re-drives a still-MIGRATING row — and the task-manager consumer runs up to
-// RABBITMQ_PREFETCH handlers concurrently without serialising them. migrate
-// clears the root's nodes before re-inserting (see
-// migrateFromBlockstoreToNodesTable), which makes a sequential re-drive
-// idempotent; this guard covers the concurrent case, where two runs racing that
-// delete-then-insert could interleave and drop or duplicate rows (nodes.cid has
-// no unique constraint). In-process only, like withDrainLock: the migrate
-// consumer (start:fe:worker) runs as a single process, the same single-worker
-// invariant on-chain publishing relies on.
-const migrationsInFlight = new Set<string>()
+// Runs processMigration one at a time per root CID within this process. The
+// same root can arrive twice at once: a migrate-upload-nodes task can be
+// delivered more than once for the same upload (the recovery sweep re-drives a
+// still-MIGRATING row), two uploads of the same content share a root, and the
+// task-manager consumer runs up to RABBITMQ_PREFETCH handlers concurrently
+// without serialising them. migrate inserts only the nodes the root does not
+// have yet (see migrateFromBlockstoreToNodesTable), which makes a sequential
+// run idempotent; running them in turn covers the concurrent case, where two
+// runs could both find a node missing and both insert it (nodes.cid has no
+// unique constraint). A later upload of the same root waits for the earlier
+// one; a second delivery of an upload that is already running or waiting is
+// skipped.
+// In-process only, like withDrainLock: the migrate consumer (start:fe:worker)
+// runs as a single process, the same single-worker invariant on-chain
+// publishing relies on.
+const migrationTurns = new Map<string, Promise<void>>()
+const queuedMigrations = new Set<string>()
+
+const waitForMigrationTurn = async (uploadId: string, rootCid: string) => {
+  const previous = migrationTurns.get(rootCid)
+  let release!: () => void
+  const turn = new Promise<void>((resolve) => (release = resolve))
+  migrationTurns.set(rootCid, turn)
+  if (previous) {
+    logger.info(
+      'Upload %s waits for the migration already running for root %s',
+      uploadId,
+      rootCid,
+    )
+    await previous
+  }
+  return () => {
+    release()
+    if (migrationTurns.get(rootCid) === turn) migrationTurns.delete(rootCid)
+  }
+}
 
 const processMigration = async (uploadId: string): Promise<void> => {
   logger.debug('processMigration invoked (uploadId=%s)', uploadId)
-  if (migrationsInFlight.has(uploadId)) {
+  if (queuedMigrations.has(uploadId)) {
     logger.warn(
-      'Migration already in progress for upload %s; skipping concurrent run',
+      'Migration of upload %s is already running or waiting; skipping this delivery',
       uploadId,
     )
     return
   }
-  migrationsInFlight.add(uploadId)
+  queuedMigrations.add(uploadId)
+  let endTurn: (() => void) | undefined
   try {
     const upload = await uploadsRepository.getUploadEntryById(uploadId)
     if (!upload) {
@@ -1128,6 +1152,8 @@ const processMigration = async (uploadId: string): Promise<void> => {
     }
 
     const cid = await BlockstoreUseCases.getUploadCID(uploadId)
+    endTurn = await waitForMigrationTurn(uploadId, cidToString(cid))
+
     await NodesUseCases.migrateFromBlockstoreToNodesTable(uploadId)
 
     // The record is written by completion only: written here, it would come
@@ -1183,7 +1209,8 @@ const processMigration = async (uploadId: string): Promise<void> => {
     }
     throw error
   } finally {
-    migrationsInFlight.delete(uploadId)
+    endTurn?.()
+    queuedMigrations.delete(uploadId)
   }
 }
 
