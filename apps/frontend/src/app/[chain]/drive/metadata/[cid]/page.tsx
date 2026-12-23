@@ -12,6 +12,7 @@ import {
 import { NetworkId } from '@auto-drive/ui';
 import { createGQLClientByNetwork } from 'services/gql';
 import { getServerSession } from 'next-auth';
+import { notFound } from 'next/navigation';
 
 export const dynamic = 'force-dynamic';
 
@@ -43,6 +44,9 @@ export default async function Page({
   params: { cid: string; chain: NetworkId };
 }) {
   const metadata = await getMetadata(cid, chain);
+  if (!metadata) {
+    notFound();
+  }
 
   return <ObjectDetails object={metadata} />;
 }
