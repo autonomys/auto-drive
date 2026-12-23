@@ -192,8 +192,9 @@ downloadController.get(
       // Resolve the stream before staging any response header. The chunk
       // resolution behind it can fail, and once headers are staged and the body
       // has started the only way to signal that is a stream reset the client
-      // cannot interpret (issue #815).
-      const sourceStream = await startDownload()
+      // cannot interpret (issue #815). Express sends HEAD here too, which gets
+      // the headers alone: the file is neither fetched nor charged.
+      const sourceStream = req.method === 'HEAD' ? null : await startDownload()
 
       const { shouldDecompressBody } = handleDownloadResponseHeaders(
         req,
@@ -204,6 +205,11 @@ downloadController.get(
         },
       )
       applyUserContentHeaders(req, res)
+
+      if (!sourceStream) {
+        res.end()
+        return
+      }
 
       await streamDownloadResponse(req, res, sourceStream, {
         shouldDecompressBody,
