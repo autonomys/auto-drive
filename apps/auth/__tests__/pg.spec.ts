@@ -46,6 +46,32 @@ describe('getDatabase', () => {
     expect(result.rows).toEqual([{ one: 1 }])
   })
 
+  it('replaces a connection before the server would end it', async () => {
+    const first = await getDatabase()
+    const { rows } = await first.query('SELECT 1 AS one')
+    expect(rows).toEqual([{ one: 1 }])
+    const start = Date.now()
+    const now = jest.spyOn(Date, 'now')
+
+    now.mockReturnValue(start + 54 * 60_000)
+    expect(await getDatabase()).toBe(first)
+
+    now.mockReturnValue(start + 56 * 60_000)
+    const setTimeoutSpy = jest.spyOn(global, 'setTimeout')
+    const replaced = await getDatabase()
+    expect(replaced).not.toBe(first)
+    expect(await getDatabase()).toBe(replaced)
+
+    // A query already on its way to the old connection still completes, and
+    // the connection is closed afterwards.
+    await expect(first.query('SELECT 1 AS one')).resolves.toBeDefined()
+    const ended = new Promise((resolve) => first.once('end', resolve))
+    const close = setTimeoutSpy.mock.calls.find(([, ms]) => ms === 60_000)
+    ;(close![0] as () => void)()
+    await ended
+    expect(await getDatabase()).toBe(replaced)
+  })
+
   it('tries again after a connection that failed', async () => {
     jest
       .spyOn(pg.Client.prototype, 'connect')
