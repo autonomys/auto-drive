@@ -314,9 +314,7 @@ describe('OrganizationsUseCases', () => {
     })
 
     it('reports an unknown user as not found', async () => {
-      jest
-        .spyOn(AuthManager, 'getUserFromPublicId')
-        .mockRejectedValue(new Error('Failed to get user'))
+      jest.spyOn(AuthManager, 'getUserFromPublicId').mockResolvedValue(null)
 
       const result = await OrganizationsUseCases.addMember(
         admin,
@@ -326,6 +324,22 @@ describe('OrganizationsUseCases', () => {
       )
 
       expect(result._unsafeUnwrapErr()).toBeInstanceOf(NotFoundError)
+    })
+
+    it('rejects when the user lookup fails', async () => {
+      jest
+        .spyOn(AuthManager, 'getUserFromPublicId')
+        .mockRejectedValue(new Error('Failed to fetch user'))
+
+      await expect(
+        OrganizationsUseCases.addMember(
+          admin,
+          'partner-org',
+          'pub1',
+          OrganizationRole.Member,
+        ),
+      ).rejects.toThrow('Failed to fetch user')
+      expect(addMemberSpy).not.toHaveBeenCalled()
     })
 
     it('passes on a refusal from the auth service', async () => {

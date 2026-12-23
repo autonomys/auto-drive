@@ -273,12 +273,25 @@ describe('Partner organization members, managed by its admins', () => {
     it('refuses to invite a member or an unknown user', async () => {
       expect((await invite(organizationAdmin, member))._unsafeUnwrapErr())
         .toBeInstanceOf(ConflictError)
-      jest
-        .spyOn(AuthManager, 'getUserFromPublicId')
-        .mockRejectedValue(new Error('Failed to fetch user'))
+      jest.spyOn(AuthManager, 'getUserFromPublicId').mockResolvedValue(null)
       expect(
         (await invite(organizationAdmin, createMockUser()))._unsafeUnwrapErr(),
       ).toBeInstanceOf(NotFoundError)
+    })
+
+    it('sends no invitation when the user lookup fails', async () => {
+      jest
+        .spyOn(AuthManager, 'getUserFromPublicId')
+        .mockRejectedValue(new Error('Failed to fetch user'))
+
+      await expect(invite(organizationAdmin)).rejects.toThrow(
+        'Failed to fetch user',
+      )
+      expect(
+        (
+          await OrganizationsUseCases.getReceivedInvitations(outsider)
+        )._unsafeUnwrap(),
+      ).toEqual([])
     })
 
     it('refuses to invite one of its partner end users', async () => {
