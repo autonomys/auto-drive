@@ -66,6 +66,7 @@ jest.mock('../../../src/utils/auth', () => ({ clearSessionCache: jest.fn() }));
 import { useLogIn, useLogOut } from '../../../src/hooks/useAuth';
 import { useAutomaticLogin } from '../../../src/hooks/useAutomaticLogin';
 import { useEncryptionStore } from '../../../src/globalStates/encryption';
+import { useFileTableState } from '../../../src/components/organisms/FileTable/state';
 import {
   CACHE_OWNER_STORAGE_KEY,
   QUERY_CACHE_STORAGE_KEY,
@@ -81,6 +82,7 @@ beforeEach(() => {
   steps.length = 0;
   address = undefined;
   localStorage.clear();
+  useFileTableState.getState().resetState();
 });
 
 describe('useLogIn with a wallet', () => {
@@ -159,6 +161,27 @@ describe('useAutomaticLogin with a wallet', () => {
 });
 
 describe('useLogOut', () => {
+  it('loads the file list again when signing out fails', async () => {
+    let files = [{ id: 'file-A' } as never];
+    await act(async () =>
+      useFileTableState
+        .getState()
+        .setFetcher(async () => ({ objects: files, total: files.length })),
+    );
+    expect(useFileTableState.getState().objects).toEqual([{ id: 'file-A' }]);
+    files = [{ id: 'public-file' } as never];
+    nextAuthSignOut.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+
+    const { result } = renderHook(() => useLogOut(), { wrapper });
+    await act(async () => {
+      await expect(result.current.logOut()).rejects.toThrow('Failed to fetch');
+    });
+
+    expect(useFileTableState.getState().objects).toEqual([
+      { id: 'public-file' },
+    ]);
+  });
+
   it('signs out, then clears the account and wallet before leaving the page', async () => {
     localStorage.setItem(QUERY_CACHE_STORAGE_KEY, '{"account":"A"}');
     localStorage.setItem(CACHE_OWNER_STORAGE_KEY, 'google:A');
