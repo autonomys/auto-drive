@@ -452,13 +452,16 @@ export const createApiService = ({
       throw new Error('No session');
     }
 
-    const response = await fetch(`${apiBaseUrl}/intents/${intentId}`, {
-      cache: 'no-store',
-      headers: {
-        Authorization: `Bearer ${session.accessToken}`,
-        'X-Auth-Provider': session.authProvider,
+    const response = await fetch(
+      `${apiBaseUrl}/intents/${encodeURIComponent(intentId)}`,
+      {
+        cache: 'no-store',
+        headers: {
+          Authorization: `Bearer ${session.accessToken}`,
+          'X-Auth-Provider': session.authProvider,
+        },
       },
-    });
+    );
 
     if (!response.ok) {
       // Through toApiError like the rest: 410 is what the polling loop reads,

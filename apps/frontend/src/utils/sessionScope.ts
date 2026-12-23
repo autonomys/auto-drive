@@ -17,6 +17,9 @@ export const QUERY_CACHE_STORAGE_KEY = 'REACT_QUERY_OFFLINE_CACHE';
 // were written signed out. Absent until this browser first ran this code.
 export const CACHE_OWNER_STORAGE_KEY = 'auto-drive-cache-owner';
 
+// Where earlier versions cached downloaded files, decrypted ones included.
+export const FILE_CACHE_DATABASE = 'file-cache';
+
 /** Who a session belongs to, stable across token refreshes; '' signed out. */
 export const sessionIdentity = (session: Session | null): string =>
   session ? `${session.underlyingProvider}:${session.underlyingUserId}` : '';
@@ -67,6 +70,7 @@ export const resetUserScopedState = (
   // The persister writes the cleared cache out on a 1 s throttle; a page load
   // inside that window would restore the old one.
   localStorage.removeItem(QUERY_CACHE_STORAGE_KEY);
+  globalThis.indexedDB?.deleteDatabase(FILE_CACHE_DATABASE);
   useUserStore.getState().clearUser();
   useBannerStore.getState().setBanners([]);
   useTouStore.getState().setTouStatus(null);

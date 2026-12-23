@@ -3,7 +3,14 @@ import securityHeaders from './securityHeaders.js';
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   async headers() {
-    return [{ source: '/:path*', headers: securityHeaders() }];
+    return [
+      { source: '/:path*', headers: securityHeaders() },
+      // StreamSaver's helper page runs in a hidden frame of the app.
+      {
+        source: '/streamsaver/:path*',
+        headers: securityHeaders(process.env, { framedByApp: true }),
+      },
+    ];
   },
   webpack: (config) => {
     config.resolve.fallback = {
