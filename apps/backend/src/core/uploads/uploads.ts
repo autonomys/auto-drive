@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { v4 } from 'uuid'
 import {
   UploadEntry,
+  UploadEntryWithoutTree,
   uploadsRepository,
 } from '../../infrastructure/repositories/uploads/uploads.js'
 import {
@@ -74,7 +75,7 @@ export const mapTableToModel = (upload: UploadEntry): Upload => {
 }
 
 const checkPermissions = async (
-  upload: UploadEntry,
+  upload: UploadEntryWithoutTree,
   user: UserWithOrganization,
 ) => {
   if (
@@ -292,7 +293,7 @@ const createFileInFolder = async (
   uploadOptions: FileUploadOptions | null = null,
   customerReference: string | null = null,
 ): Promise<FileUpload> => {
-  const upload = await uploadsRepository.getUploadEntryById(uploadId)
+  const upload = await uploadsRepository.getUploadEntryWithoutTree(uploadId)
   if (!upload) {
     throw await missingUploadError(user, uploadId, 'files')
   }
@@ -1252,7 +1253,7 @@ const getUploadProgress = async (
   user: UserWithOrganization,
   uploadId: string,
 ): Promise<UploadProgress> => {
-  const upload = await uploadsRepository.getUploadEntryById(uploadId)
+  const upload = await uploadsRepository.getUploadEntryWithoutTree(uploadId)
   if (!upload) {
     const completed = await getOwnCompletedUpload(user, uploadId)
     if (!completed) {
@@ -1303,9 +1304,9 @@ const getUploadProgress = async (
     }
   }
 
-  const files = (await uploadsRepository.getUploadsByRoot(uploadId)).filter(
-    (e) => e.type === UploadType.FILE,
-  )
+  const files = (
+    await uploadsRepository.getUploadsByRootWithoutTree(uploadId)
+  ).filter((e) => e.type === UploadType.FILE)
   return {
     ...progress,
     children: files.map((e) => ({

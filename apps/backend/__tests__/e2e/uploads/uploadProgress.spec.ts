@@ -20,6 +20,7 @@ import {
   EncryptionAlgorithm,
   processFileToIPLDFormat,
 } from '@autonomys/auto-dag-data'
+import { ObjectUseCases } from '../../../src/core/objects/object.js'
 import { uploadsRepository } from '../../../src/infrastructure/repositories/uploads/uploads.js'
 import {
   BadRequestError,
@@ -515,18 +516,76 @@ describe('Upload progress', () => {
       { name: 'folder', type: 'folder', id: 'folder', children: [] },
       null,
     )
-    const pending = await uploadsRepository.getUploadEntryById(folder.id)
+    const pending = await uploadsRepository.getUploadEntryWithoutTree(folder.id)
     expect((await UploadsUseCases.abortUpload(user, folder.id)).isOk()).toBe(
       true,
     )
 
     jest
-      .spyOn(uploadsRepository, 'getUploadEntryById')
+      .spyOn(uploadsRepository, 'getUploadEntryWithoutTree')
       .mockResolvedValueOnce(pending)
     await expect(
       UploadsUseCases.createFileInFolder(user, folder.id, 'a', 'a.txt', null),
     ).rejects.toThrow(ObjectNotFoundError)
     expect(await uploadsRepository.getUploadsByRoot(folder.id)).toEqual([])
+  })
+
+  it('completes a folder upload with its stored tree unchanged', async () => {
+    const tree: FolderTreeFolder = {
+      name: 'folder',
+      type: 'folder',
+      id: 'folder',
+      children: [
+        { type: 'file', name: 'a.txt', id: 'folder/a.txt' },
+        {
+          type: 'folder',
+          name: 'sub',
+          id: 'folder/sub',
+          children: [{ type: 'file', name: 'b.txt', id: 'folder/sub/b.txt' }],
+        },
+      ],
+    }
+    const folderId = (
+      await UploadsUseCases.createFolderUpload(user, 'folder', tree, null)
+    ).id
+    const storedTree = async () =>
+      (await uploadsRepository.getUploadEntryById(folderId))?.file_tree
+    const created = await storedTree()
+
+    const files = {
+      'folder/a.txt': { name: 'a.txt', data: 'a' },
+      'folder/sub/b.txt': { name: 'b.txt', data: 'bb' },
+    }
+    for (const [relativeId, { name, data }] of Object.entries(files)) {
+      const { id } = await UploadsUseCases.createFileInFolder(
+        user,
+        folderId,
+        relativeId,
+        name,
+        null,
+      )
+      await UploadsUseCases.uploadChunk(user, id, 0, Buffer.from(data))
+      await UploadsUseCases.completeUpload(user, id)
+    }
+    const { children } = await UploadsUseCases.getUploadProgress(user, folderId)
+    expect(children?.map((e) => e.relativeId).sort()).toEqual(
+      Object.keys(files),
+    )
+    expect(await storedTree()).toEqual(created)
+
+    const cid = await UploadsUseCases.completeUpload(user, folderId)
+
+    expect(await storedTree()).toEqual(created)
+    const metadata = (await ObjectUseCases.getMetadata(cid))._unsafeUnwrap()
+    expect(metadata).toMatchObject({
+      type: 'folder',
+      name: 'folder',
+      totalSize: '3',
+      children: [
+        { type: 'file', name: 'a.txt', totalSize: '1' },
+        { type: 'folder', name: 'sub', totalSize: '2' },
+      ],
+    })
   })
 
   // A btree entry holds at most 2,704 bytes, and a path can be longer. Random,
