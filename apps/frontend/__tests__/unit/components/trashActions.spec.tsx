@@ -24,14 +24,16 @@ let refused: string[] = [];
 
 const mockQuery = jest.fn(
   async ({
-    variables: { limit, offset },
+    variables: { limit, offset, aggregateLimit },
   }: {
-    variables: { limit: number; offset: number };
+    variables: { limit: number; offset: number; aggregateLimit: number };
   }) => ({
     data: {
       rows: trash.slice(offset, offset + limit),
       // eslint-disable-next-line camelcase
-      metadata_roots_aggregate: { aggregate: { count: trash.length } },
+      metadata_roots_aggregate: {
+        aggregate: { count: Math.min(trash.length, aggregateLimit) },
+      },
     },
   }),
 );
@@ -363,6 +365,39 @@ describe('Trash', () => {
 
     screen.getByText('10.txt');
     screen.getByText('1-10 of 10 items');
+  });
+
+  describe('with more files than are counted', () => {
+    beforeEach(async () => {
+      useFileTableState.setState({ aggregateLimit: 30 });
+      trash = Array.from({ length: 41 }, (_, n) => trashedFile(`${n + 1}.txt`));
+      render(<TrashFiles />);
+      await rowOf('1.txt');
+      for (const name of ['11.txt', '21.txt', '31.txt', '41.txt']) {
+        fireEvent.click(screen.getByTitle('Next page'));
+        await rowOf(name);
+      }
+    });
+
+    it('shows the page before when the whole last page was restored', async () => {
+      await tick('41.txt');
+      fireEvent.click(screen.getByText('Restore'));
+      await confirmRestore();
+      await settle();
+
+      screen.getByText('31.txt');
+    });
+
+    it('goes straight back when there are no files that far on', async () => {
+      mockQuery.mockClear();
+      fireEvent.click(screen.getByTitle('Last page'));
+      await settle();
+
+      screen.getByText('41.txt');
+      expect(
+        mockQuery.mock.calls.map(([{ variables }]) => variables.offset),
+      ).toEqual([60, 40]);
+    });
   });
 
   it('says the Trash is empty once everything was restored', async () => {
