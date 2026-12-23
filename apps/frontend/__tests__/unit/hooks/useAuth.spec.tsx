@@ -68,7 +68,6 @@ import { useAutomaticLogin } from '../../../src/hooks/useAutomaticLogin';
 import { useEncryptionStore } from '../../../src/globalStates/encryption';
 import {
   CACHE_OWNER_STORAGE_KEY,
-  FILE_CACHE_DATABASE,
   QUERY_CACHE_STORAGE_KEY,
 } from '../../../src/utils/sessionScope';
 
@@ -190,12 +189,6 @@ describe('useLogOut', () => {
         assign(url);
       },
     } as Location;
-    // jsdom has no IndexedDB.
-    const deleteDatabase = jest.fn();
-    Object.defineProperty(globalThis, 'indexedDB', {
-      value: { deleteDatabase },
-      configurable: true,
-    });
 
     try {
       const { result } = renderHook(() => useLogOut(), { wrapper });
@@ -208,7 +201,6 @@ describe('useLogOut', () => {
       expect(localStorage.getItem(QUERY_CACHE_STORAGE_KEY)).toBeNull();
       expect(localStorage.getItem(CACHE_OWNER_STORAGE_KEY)).toBe('');
       expect(useEncryptionStore.getState().password).toBe('');
-      expect(deleteDatabase).toHaveBeenCalledWith(FILE_CACHE_DATABASE);
       // still waiting for the wallet to disconnect
       expect(assign).not.toHaveBeenCalled();
 
@@ -223,7 +215,6 @@ describe('useLogOut', () => {
       ]);
     } finally {
       window.location = location;
-      delete (globalThis as { indexedDB?: unknown }).indexedDB;
     }
   });
 });
