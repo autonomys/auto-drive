@@ -14,6 +14,9 @@ const ETH_SEPOLIA_RPC = 'https://sepolia.drpc.org';
 // Stands in for the app's own origin when an endpoint is a relative path.
 const SAME_ORIGIN = 'http://same-origin.invalid';
 
+const REPORT_PATH = '/api/csp-report';
+const REPORT_ENDPOINT = 'csp';
+
 /** @param {string} url */
 const origin = (url) => new URL(url, SAME_ORIGIN).origin;
 
@@ -100,6 +103,8 @@ const securityHeaders = (env = process.env, { framedByApp = false } = {}) => {
       keyword('self'),
       keyword('unsafe-inline'),
       keyword('wasm-unsafe-eval'),
+      // Lets the report endpoint recognise one known, harmless eval.
+      keyword('report-sample'),
       ...(env.NODE_ENV === 'development' ? [keyword('unsafe-eval')] : []),
     ],
     'style-src': [keyword('self'), keyword('unsafe-inline')],
@@ -140,6 +145,9 @@ const securityHeaders = (env = process.env, { framedByApp = false } = {}) => {
     ],
     'worker-src': [keyword('self')],
     'manifest-src': [keyword('self')],
+    // Browsers that know report-to ignore report-uri.
+    'report-uri': [REPORT_PATH],
+    'report-to': [REPORT_ENDPOINT],
   };
 
   return [
@@ -147,6 +155,10 @@ const securityHeaders = (env = process.env, { framedByApp = false } = {}) => {
     {
       key: 'Content-Security-Policy-Report-Only',
       value: serialize(reportOnly),
+    },
+    {
+      key: 'Reporting-Endpoints',
+      value: `${REPORT_ENDPOINT}="${REPORT_PATH}"`,
     },
   ];
 };
