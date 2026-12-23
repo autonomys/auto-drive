@@ -15,6 +15,7 @@ import { closeDatabase, getDatabase } from '../src/drivers/pg.js'
 import { OrganizationsUseCases, UsersUseCases } from '../src/useCases/index.js'
 import { DeletionUseCases } from '../src/useCases/deletion.js'
 import { jwtTokenRegistry, usersRepository } from '../src/repositories/index.js'
+import { config } from '../src/config.js'
 import { AuthManager } from '../src/services/authManager/index.js'
 import { CustomJWTAuth } from '../src/services/authManager/providers/custom.js'
 import { userController } from '../src/controllers/user.js'
@@ -148,6 +149,7 @@ describe('Partner end user access', () => {
       headers: {
         authorization: 'Bearer token',
         'x-auth-provider': provider,
+        'x-session-exchange-secret': config.sessionExchangeSecret!,
         'content-type': 'application/json',
       },
       body: method === 'GET' ? undefined : '{}',

@@ -52,7 +52,7 @@ describe('A request whose handler fails', () => {
       method,
       headers: {
         authorization: `Bearer ${token}`,
-        'x-auth-provider': 'google',
+        'x-auth-provider': 'custom-jwt',
         'content-type': 'application/json',
       },
       body: method === 'GET' ? undefined : JSON.stringify(body),

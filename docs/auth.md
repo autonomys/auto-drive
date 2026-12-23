@@ -33,7 +33,9 @@ Lambda configuration (runtime, memory, env vars, IAM, API Gateway) is managed in
 
 ### Authentication Providers
 
-The service supports multiple authentication providers:
+The service supports multiple authentication providers.
+
+Google, Discord and GitHub tokens are accepted only at `POST /users/@me/accessToken`, and only from the web app's server, which sends the secret it shares with this service (`SESSION_EXCHANGE_SECRET`) in the `X-Session-Exchange-Secret` header. Anywhere else, or without the secret, they get 401. After signing in, clients use the session token (`custom-jwt`); programs use an API key.
 
 ### 1. **Google OAuth**
 
@@ -90,6 +92,7 @@ Environment variables:
 - `JWT_SECRET`: Base64-encoded JWT secret
 - `JWT_SECRET_ALGORITHM`: JWT algorithm (default: RS256)
 - `API_SECRET`: Secret for admin API authentication
+- `SESSION_EXCHANGE_SECRET`: Secret shared with the web app's server, for exchanging Google, Discord and GitHub tokens for a session. Set the same value in the web app, where it is a server-side variable and must never get a `NEXT_PUBLIC_` name. Use a value of its own, not `API_SECRET`'s. When it is not set, the service logs a warning at startup and refuses those sign-ins; wallet sign-in, API keys and existing sessions don't need it
 - `REVOKE_TOKEN_EMITTED_BEFORE_IN_SECONDS`: Tokens issued before this time are revoked (0 = disabled)
 - `WEB3_AUTH_ALLOWED_ORIGINS`: Comma-separated frontend origins that wallet sign-in messages may be issued for (default: `https://explorer.ai3.storage`)
 
@@ -178,7 +181,7 @@ yarn workspace auth lambda:build
 
 #### `POST /users/@me/onboard`: Onboards a new user (marks as onboarded and creates organization)
 
-#### `POST /users/@me/accessToken`: Creates JWT session tokens for a signed-in user. Answers 403 for any API key, personal or organization, and for a session token
+#### `POST /users/@me/accessToken`: Creates JWT session tokens for a signed-in user. A Google, Discord or GitHub token needs the `X-Session-Exchange-Secret` header, which only the web app's server can send: 401 without it. Answers 403 for any API key, personal or organization, and for a session token
 
 #### `POST /users/@me/refreshToken`: Refreshes access token using refresh token. Answers 401 for a refresh token that is missing, expired, invalidated or not issued by this service. Partner end users get none: 403 for one issued to them earlier
 
@@ -342,5 +345,5 @@ Deploy auth before the backend: an auth service from before scopes ignores `scop
 1. **Token Revocation**: Refresh tokens can be revoked via the token registry
 2. **API Key Security**: API keys are stored securely and support soft deletion
 3. **Role-Based Access**: Admin endpoints require admin role verification
-4. **OAuth Validation**: All OAuth tokens are validated against provider APIs
+4. **OAuth Validation**: All OAuth tokens are validated against provider APIs, and accepted only from the web app's server at sign-in
 5. **JWT Expiry**: Access tokens expire after 1 hour, refresh tokens after 7 days

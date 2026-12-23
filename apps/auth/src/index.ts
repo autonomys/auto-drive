@@ -41,6 +41,12 @@ app.get('/health', (_req: Request, res: Response) => {
 app.use('/users', userController)
 app.use('/organizations', organizationController)
 
+if (!config.sessionExchangeSecret) {
+  logger.warn(
+    'SESSION_EXCHANGE_SECRET is not set: Google, Discord and GitHub sign-ins are refused',
+  )
+}
+
 app.listen(config.port, () => {
   logger.info('Server is running on port %d', config.port)
 })

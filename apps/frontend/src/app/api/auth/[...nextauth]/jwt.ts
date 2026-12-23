@@ -49,11 +49,15 @@ export const generateAccessToken = async ({
   userId: string;
   oauthAccessToken: string;
 }): Promise<JWT> => {
+  const sessionExchangeSecret = process.env.SESSION_EXCHANGE_SECRET;
   const response = await fetch(`${API_BASE_URL}/users/@me/accessToken`, {
     method: 'POST',
     headers: {
       'x-auth-provider': provider,
       Authorization: `Bearer ${oauthAccessToken}`,
+      ...(sessionExchangeSecret && {
+        'x-session-exchange-secret': sessionExchangeSecret,
+      }),
     },
   });
 
