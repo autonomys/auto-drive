@@ -1003,8 +1003,18 @@ export const createApiService = ({
   },
 
   reportFile: async (headCid: string): Promise<void> => {
+    const session = await getAuthSession().catch(() => null);
+
     const response = await fetch(`${apiBaseUrl}/objects/${headCid}/report`, {
       method: 'POST',
+      headers: {
+        ...(session?.accessToken
+          ? {
+              Authorization: `Bearer ${session.accessToken}`,
+              'X-Auth-Provider': session.authProvider,
+            }
+          : {}),
+      },
     });
 
     if (!response.ok) {
