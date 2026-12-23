@@ -43,7 +43,7 @@ export const createDSQLConnection = async (): Promise<pg.Client> => {
     user: env('DSQL_CLUSTER_USER', 'admin'),
     password: token,
     database: env('DB_NAME', 'postgres'),
-    ssl: { rejectUnauthorized: false },
+    ssl: { rejectUnauthorized: true },
   })
 
   await client.connect()
