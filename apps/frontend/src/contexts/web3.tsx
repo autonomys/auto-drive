@@ -8,7 +8,6 @@ import {
 import '@rainbow-me/rainbowkit/styles.css';
 import { QueryClient } from '@tanstack/react-query';
 import { PersistQueryClientProvider } from '@tanstack/react-query-persist-client';
-import { createAsyncStoragePersister } from '@tanstack/query-async-storage-persister';
 import { FC, ReactNode, useMemo, useState } from 'react';
 import { WagmiProvider } from 'wagmi';
 import {
@@ -18,7 +17,7 @@ import {
 } from '@auto-drive/ui';
 import { http } from 'viem';
 import { useNetwork } from './network';
-import { QUERY_CACHE_STORAGE_KEY } from '@/utils/sessionScope';
+import { queryPersistOptions } from '@/utils/queryPersistence';
 
 export const Web3Provider: FC<{ children: ReactNode }> = ({ children }) => {
   const [queryClient] = useState(() => new QueryClient({}));
@@ -56,12 +55,7 @@ export const Web3Provider: FC<{ children: ReactNode }> = ({ children }) => {
     <WagmiProvider config={config}>
       <PersistQueryClientProvider
         client={queryClient}
-        persistOptions={{
-          persister: createAsyncStoragePersister({
-            storage: localStorage,
-            key: QUERY_CACHE_STORAGE_KEY,
-          }),
-        }}
+        persistOptions={queryPersistOptions()}
       >
         <RainbowKitProvider
           theme={darkTheme({

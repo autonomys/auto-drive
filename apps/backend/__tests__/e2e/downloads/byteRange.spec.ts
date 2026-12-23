@@ -123,6 +123,18 @@ describe('download byte ranges', () => {
     )
   })
 
+  it('serves a range of a file that was only claimed to be compressed', async () => {
+    const plain = Buffer.from('not compressed')
+    const plainCid = await upload(plain, {
+      compression: { algorithm: CompressionAlgorithm.ZLIB },
+    })
+
+    const response = await download(plainCid, { range: 'bytes=0-2' })
+
+    expect(response.status).toBe(206)
+    expect(await response.text()).toBe('not')
+  })
+
   it('answers 416 for a range starting at the end of the file', async () => {
     const response = await download(cid, { range: `bytes=${data.length}-` })
 

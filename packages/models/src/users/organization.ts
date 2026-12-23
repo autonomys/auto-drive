@@ -81,6 +81,12 @@ export type PartnerEndUser = {
 };
 
 /**
+ * A partner end user as the list returns them. `uploadedBytes` is everything
+ * they ever uploaded, deleted files included: what their quota counts.
+ */
+export type ListedPartnerEndUser = PartnerEndUser & { uploadedBytes: number };
+
+/**
  * What a membership change did to a partner end user, besides moving them:
  * their quota changed, or they closed their account. Null for every other
  * change.

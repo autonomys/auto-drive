@@ -68,6 +68,61 @@ const saveNodes = async (nodes: Node[]) => {
   })
 }
 
+/**
+ * Inserts only the nodes whose (root_cid, head_cid, cid) the table does not
+ * hold yet, and gives back their data to existing rows that have none. Rows
+ * already there keep whatever publish and archive state they carry: only a
+ * NULL encoded_node is written, so a concurrent publish confirmation on the
+ * same row is not lost. The nodes of one call must be distinct: the check does
+ * not see rows inserted by the same statement.
+ */
+const saveMissingNodes = async (
+  nodes: Pick<
+    Node,
+    'cid' | 'root_cid' | 'head_cid' | 'type' | 'encoded_node'
+  >[],
+) => {
+  if (nodes.length === 0) return
+
+  const db = await getDatabase()
+
+  // Parameters, not pg-format: it escapes the node data one character at a time,
+  // which blocks the event loop for longer than the query takes.
+  return db.query({
+    text: `
+      WITH v AS (
+        SELECT *
+        FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[])
+          AS u(cid, root_cid, head_cid, type, encoded_node)
+      ),
+      restored AS (
+        UPDATE nodes n
+        SET encoded_node = v.encoded_node
+        FROM v
+        WHERE n.root_cid = v.root_cid
+          AND n.cid = v.cid
+          AND n.head_cid = v.head_cid
+          AND n.encoded_node IS NULL
+      )
+      INSERT INTO nodes (cid, root_cid, head_cid, type, encoded_node)
+      SELECT v.cid, v.root_cid, v.head_cid, v.type, v.encoded_node
+      FROM v
+      WHERE NOT EXISTS (
+        SELECT 1 FROM nodes n
+        WHERE n.root_cid = v.root_cid
+          AND n.cid = v.cid
+          AND n.head_cid = v.head_cid
+      )`,
+    values: [
+      nodes.map((node) => node.cid),
+      nodes.map((node) => node.root_cid),
+      nodes.map((node) => node.head_cid),
+      nodes.map((node) => node.type),
+      nodes.map((node) => node.encoded_node),
+    ],
+  })
+}
+
 const getNode = async (cid: string) => {
   const db = await getDatabase()
 
@@ -483,8 +538,7 @@ const getFullyArchivedHeadCids = async (
  *
  * Roots that still have a blockstore row are excluded: their migration has
  * not completed (removeUploadArtifacts runs after the nodes are written), so
- * the node set may be partial, and a migration re-drive deletes and
- * re-inserts it.
+ * the node set may be partial until a migration re-drive adds the rest.
  *
  * Objects where every unpublished node has `encoded_node IS NULL`
  * (i.e. archived before publishing completed) are excluded — they
@@ -657,6 +711,7 @@ export const nodesRepository = {
   getNodeCount,
   saveNode,
   saveNodes,
+  saveMissingNodes,
   getArchivingNodesCID,
   setNodeArchivingData,
   getNodesByHeadCid,
@@ -682,4 +737,3 @@ export const nodesRepository = {
   getUnrecoverablePublishingRootCids,
   touchUnpublishedNodesByRootCid,
 }
-

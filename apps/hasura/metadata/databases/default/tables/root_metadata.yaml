@@ -41,6 +41,7 @@ select_permissions:
                 _eq: X-Hasura-Oauth-User-Id
               is_admin:
                 _eq: true
+      limit: 100
       computed_fields:
         - is_removed
       allow_aggregations: true
@@ -76,6 +77,7 @@ select_permissions:
                 _eq: true
               marked_as_deleted:
                 _is_null: true
+      limit: 100
       computed_fields:
         - is_removed
       allow_aggregations: true

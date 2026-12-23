@@ -119,6 +119,14 @@ describe('TaskManager', () => {
       )
     })
 
+    it('should subscribe to the payment manager queue', () => {
+      EventRouter.listenPaymentEvents()
+      expect(Rabbit.subscribe).toHaveBeenCalledWith(
+        'payment-manager',
+        expect.any(Function),
+      )
+    })
+
     it('should log an error when receiving an invalid task', async () => {
       EventRouter.listenFrontendEvents()
       await subscribeCallback({})
@@ -185,6 +193,38 @@ describe('TaskManager', () => {
         expect.any(Object),
       )
     })
+
+    it('should not put an endpoint key on the error queue', async () => {
+      const originalEndpoint = process.env.ETH_CHAIN_ENDPOINT
+      const url = 'https://rpc.example.org/v2/fake-provider-key'
+      process.env.ETH_CHAIN_ENDPOINT = url
+      try {
+        jest
+          .mocked(UploadsUseCases.processMigration)
+          .mockRejectedValueOnce(new Error(`HTTP request failed. URL: ${url}`))
+        EventRouter.listenFrontendEvents()
+
+        await subscribeCallback({
+          id: 'migrate-upload-nodes',
+          params: { uploadId: 'test-upload' },
+          retriesLeft: 0,
+        })
+
+        expect(Rabbit.publish).toHaveBeenCalledWith(
+          'frontend-errors',
+          expect.objectContaining({
+            error:
+              'HTTP request failed. URL: https://rpc.example.org/[redacted]',
+          }),
+        )
+      } finally {
+        if (originalEndpoint === undefined) {
+          delete process.env.ETH_CHAIN_ENDPOINT
+        } else {
+          process.env.ETH_CHAIN_ENDPOINT = originalEndpoint
+        }
+      }
+    })
   })
 
   describe('publish', () => {
@@ -231,6 +271,32 @@ describe('TaskManager', () => {
       expect(Rabbit.publish).toHaveBeenCalledTimes(2)
       expect(Rabbit.publish).toHaveBeenCalledWith('task-manager', tasks[0])
       expect(Rabbit.publish).toHaveBeenCalledWith('publish-manager', tasks[1])
+    })
+
+    it.each([
+      ['migrate-upload-nodes', 'task-manager', 'frontend-errors'],
+      ['archive-objects', 'task-manager', 'frontend-errors'],
+      ['tag-upload', 'task-manager', 'frontend-errors'],
+      ['reconcile-archival', 'task-manager', 'frontend-errors'],
+      ['recover-publishing', 'task-manager', 'frontend-errors'],
+      ['recover-migrations', 'task-manager', 'frontend-errors'],
+      ['reclaim-archived-data', 'task-manager', 'frontend-errors'],
+      ['async-download-created', 'download-manager', 'download-errors'],
+      ['object-archived', 'download-manager', 'download-errors'],
+      ['populate-cache', 'download-manager', 'download-errors'],
+      ['publish-nodes', 'publish-manager', 'publish-errors'],
+      ['ensure-object-published', 'publish-manager', 'publish-errors'],
+      ['watch-intent-tx', 'payment-manager', 'payment-errors'],
+    ])('should route %s to %s and its failures to %s', (id, queue, errors) => {
+      const task = { id, params: {}, retriesLeft: 3 } as unknown as Task
+
+      EventRouter.publish(task)
+      EventRouter.publishFailedTask(task)
+
+      expect(jest.mocked(Rabbit.publish).mock.calls).toEqual([
+        [queue, task],
+        [errors, task],
+      ])
     })
   })
 })

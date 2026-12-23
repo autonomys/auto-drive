@@ -117,6 +117,24 @@ const getUploadedBytesByCustomerReference = async (
   return BigInt(result.rows[0].bytes)
 }
 
+// getUploadedBytesByCustomerReference for several references. Leaves out those
+// with no uploads.
+const getUploadedBytesByCustomerReferences = async (
+  accountId: string,
+  customerReferences: string[],
+): Promise<Map<string, bigint>> => {
+  const db = await getDatabase()
+  const result = await db.query<{ customer_reference: string; bytes: string }>(
+    `SELECT customer_reference, SUM(size)::text AS bytes FROM interactions
+     WHERE account_id = $1 AND customer_reference = ANY($2) AND type = $3
+     GROUP BY customer_reference`,
+    [accountId, customerReferences, InteractionType.Upload],
+  )
+  return new Map(
+    result.rows.map((row) => [row.customer_reference, BigInt(row.bytes)]),
+  )
+}
+
 // Every byte uploaded under the account in the last 24 hours, from every
 // source. created_at is a timestamp without time zone set from the database's
 // clock, so it is compared with LOCALTIMESTAMP.
@@ -213,6 +231,7 @@ export const interactionsRepository = {
   createCreditConsumption,
   getInteractionsByAccountIdAndTypeInTimeRange,
   getUploadedBytesByCustomerReference,
+  getUploadedBytesByCustomerReferences,
   getUploadedBytesInLast24Hours,
   getFreeDownloadedBytesInLast24Hours,
   getSecondsUntilFreeDownloadsFit,

@@ -619,17 +619,16 @@ const parseCopySource = (
  * `Location` response field — per the S3 spec, the URL of the newly created
  * object as seen from the endpoint the client used.
  *
- * The backend mounts the S3 API at `/s3`, but the public-facing endpoint
- * differs per vhost (the dedicated `s3.` subdomain serves it at the root; the
- * legacy host serves it under `/s3`) and nginx rewrites both onto `/s3` before
- * the request reaches here. So the URL is reconstructed from the forwarding
+ * The backend mounts the S3 API at `/s3`, but the dedicated `s3.` subdomain
+ * serves it at the root, and nginx rewrites its requests onto `/s3` before
+ * they reach here. So the URL is reconstructed from the forwarding
  * headers nginx sets rather than from the request's own (rewritten) path:
  *   - X-Forwarded-Proto — scheme at the edge (nginx terminates TLS and proxies
  *     over http, so req.protocol alone would always read 'http').
  *   - Host — the public hostname (forwarded via `proxy_set_header Host`).
- *   - X-Forwarded-Prefix — the public path prefix the S3 API is exposed under:
- *     '/s3' on the legacy host, root on the subdomain. nginx drops
- *     empty-valued headers, so the subdomain sends '/', normalized here to ''.
+ *   - X-Forwarded-Prefix — the public path prefix the S3 API is exposed under,
+ *     the root on the subdomain. nginx drops empty-valued headers, so the
+ *     subdomain sends '/', normalized here to ''.
  * With no forwarding headers (requests straight to Express, e.g. tests), this
  * falls back to req.protocol, the Host header, and the '/s3' mount.
  */
@@ -655,13 +654,21 @@ export class MalformedMultipartError extends Error {}
 
 // processEntities (on by default) decodes the &#34; that aws-sdk-go-v2 (rclone)
 // uses for the ETag quotes — the crux of the fix; boto3 emits literal quotes
-// and both land on `"<hex>"`. removeNSPrefix handles <s3:Part>; parseTagValue
-// off keeps ETags as strings.
+// and both land on `"<hex>"`. The default maxTotalExpansions stops at 500 parts,
+// so it is raised to two quotes for every part a list can hold; maxEntityCount
+// is the minimum, as a list declares no entities. removeNSPrefix handles
+// <s3:Part>; parseTagValue off keeps ETags as strings; jPath off skips building
+// a path per element, which nothing here reads.
 const multipartXmlParser = new XMLParser({
   ignoreAttributes: true,
   removeNSPrefix: true,
   parseTagValue: false,
   trimValues: true,
+  jPath: false,
+  processEntities: {
+    maxTotalExpansions: 2 * MAX_PART_NUMBER,
+    maxEntityCount: 1,
+  },
 })
 
 // Extract the part list from a CompleteMultipartUpload body. A real parser
@@ -1664,7 +1671,7 @@ export const abortMultipartUploadHandler = async (
  *
  * The per-handler mapping above only covers failures a handler returns. Plenty
  * never reach one: body-parser rejects an over-limit body (413) or a
- * Content-Encoding it cannot inflate (415) before the handler runs, and a throw
+ * Content-Encoding (415) before the handler runs, and a throw
  * from a use case goes to asyncSafeHandler, which calls next(err) — Express's
  * default handler then answers an HTML 500, retryable to every S3 client and
  * rclone. Registering this last on the router covers all of them in one place

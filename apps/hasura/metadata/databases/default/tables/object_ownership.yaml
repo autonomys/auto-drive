@@ -20,6 +20,7 @@ select_permissions:
           _eq: X-Hasura-Oauth-Provider
         oauth_user_id:
           _eq: X-Hasura-Oauth-User-Id
+      limit: 100
       allow_aggregations: true
     comment: ""
   - role: app-admin
@@ -52,14 +53,17 @@ select_permissions:
         - is_admin
         - marked_as_deleted
       # Anonymous clients may reference is_admin / marked_as_deleted to filter
-      # public listings, but must never be able to read or enumerate ownership
-      # rows that an owner has trashed. Restricting visible rows to the active
-      # (non-deleted) ones makes any direct query for deleted rows return empty
-      # and forces the marked_as_deleted column to always read as null.
+      # public listings, so the table is reachable only through metadata and
+      # metadata_roots, not as a query of its own. Restricting visible rows to
+      # the active (non-deleted) ones forces marked_as_deleted to always read as
+      # null.
       filter:
         marked_as_deleted:
           _is_null: true
+      limit: 100
       allow_aggregations: true
+      query_root_fields: []
+      subscription_root_fields: []
     comment: ""
 object_relationships:
   - name: metadata

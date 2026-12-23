@@ -1,5 +1,6 @@
 import { createServer } from 'net'
 import { jest } from '@jest/globals'
+import { Log } from 'debug-level'
 import { config } from '../../src/config.js'
 import {
   AuthLookupError,
@@ -137,23 +138,190 @@ describe('JSON and URL-encoded request bodies', () => {
     expect(response.status).toBe(401)
   })
 
-  // The SDK sends one entry per file, with the file's path as its id
-  // (constructFromFileSystemEntries in @autonomys/auto-drive), so the tree
-  // grows by 34 bytes plus the name and path of each file.
-  it('accepts a folder tree of 20,000 files (about 2 MB)', async () => {
-    const children = Array.from({ length: 20_000 }, (_, i) => ({
-      name: `file-${i}.js`,
-      type: 'file',
-      id: `project/node_modules/package-${i % 500}/dist/esm/file-${i}.js`,
-    }))
-    const body = JSON.stringify({
-      fileTree: { name: 'project', type: 'folder', id: 'project', children },
-      uploadOptions: null,
-    })
-    expect(body.length).toBeGreaterThan(2_000_000)
+  describe('POST /uploads/folder', () => {
+    const MAX_ENTRIES = 20_000
+    const MAX_SUB_FOLDERS = 2_000
 
-    const response = await post(`${frontend}/uploads/folder`, body)
-    expect(response.status).toBe(200)
-    expect((await response.json()).fileTree.children).toHaveLength(20_000)
+    const postTree = (
+      children: unknown[],
+      fields: Record<string, unknown> = {},
+    ) =>
+      post(
+        `${frontend}/uploads/folder`,
+        JSON.stringify({
+          fileTree: {
+            name: 'project',
+            type: 'folder',
+            id: 'project',
+            children,
+          },
+          uploadOptions: null,
+          ...fields,
+        }),
+      )
+
+    const errorOf = async (response: Response) => ({
+      status: response.status,
+      error: (await response.json()).error,
+    })
+
+    // The SDK sends one entry per file, with the file's path as its id
+    // (constructFromFileSystemEntries in @autonomys/auto-drive), so the tree
+    // grows by 34 bytes plus the name and path of each file.
+    const files = (count: number, directory: string) =>
+      Array.from({ length: count }, (_, i) => ({
+        name: `file-${i}.js`,
+        type: 'file',
+        id: `${directory}/package-${i % 500}/dist/esm/file-${i}.js`,
+      }))
+
+    it.each([
+      ['short', 'project/node_modules', 2_000_000],
+      ['long', `project/${'a-long-directory-name/'.repeat(8)}`, 5_000_000],
+    ])(
+      'accepts a folder at the entry limit with %s paths, and refuses one entry more',
+      async (_, directory, minBytes) => {
+        const children = files(MAX_ENTRIES, directory)
+        expect(JSON.stringify(children).length).toBeGreaterThan(minBytes)
+        const accepted = await postTree(children)
+        expect(accepted.status).toBe(200)
+        expect((await accepted.json()).fileTree.children).toHaveLength(
+          MAX_ENTRIES,
+        )
+
+        expect(
+          await errorOf(await postTree(files(MAX_ENTRIES + 1, directory))),
+        ).toEqual({
+          status: 400,
+          error: 'Folder has too many files and sub-folders: the limit is 20000',
+        })
+      },
+    )
+
+    it('counts the entries of sub-folders', async () => {
+      const subFolders = (count: number) => [
+        {
+          name: 'a',
+          type: 'folder',
+          id: 'a',
+          children: files(count - 2, 'a'),
+        },
+        { name: 'b', type: 'folder', id: 'b', children: [] },
+      ]
+      expect((await postTree(subFolders(MAX_ENTRIES))).status).toBe(200)
+      expect((await postTree(subFolders(MAX_ENTRIES + 1))).status).toBe(400)
+    })
+
+    // Chains of 40 sub-folders, each inside the one before.
+    const chains = (count: number) =>
+      Array.from({ length: Math.ceil(count / 40) }, (_, chain) =>
+        Array.from({ length: Math.min(40, count - chain * 40) }).reduce<
+          unknown[]
+        >(
+          (children, _, i) => [
+            { name: `d-${i}`, type: 'folder', id: `${chain}/${i}`, children },
+          ],
+          [],
+        ),
+      ).flat()
+
+    const flat = (count: number) =>
+      Array.from({ length: count }, (_, i) => ({
+        name: `d-${i}`,
+        type: 'folder',
+        id: `project/d-${i}`,
+        children: [],
+      }))
+
+    it.each([
+      ['flat', flat],
+      ['nested', chains],
+    ])(
+      'accepts a folder at the limit of %s sub-folders, and refuses one more',
+      async (_, subFolders) => {
+        const others = files(MAX_ENTRIES - MAX_SUB_FOLDERS - 1, 'project')
+        expect(
+          (await postTree([...subFolders(MAX_SUB_FOLDERS), ...others])).status,
+        ).toBe(200)
+        expect(
+          await errorOf(
+            await postTree([...subFolders(MAX_SUB_FOLDERS + 1), ...others]),
+          ),
+        ).toEqual({
+          status: 400,
+          error: 'Folder has too many sub-folders: the limit is 2000',
+        })
+      },
+    )
+
+    it('answers 413 for a body over 300 bytes per allowed entry', async () => {
+      const response = await postTree(
+        files(MAX_ENTRIES, `project/${'d'.repeat(300)}`),
+      )
+      expect(response.status).toBe(413)
+    })
+
+    // Built as text: JSON.stringify overflows the stack on the deepest.
+    it.each([
+      [50, 200],
+      [51, 400],
+      [5_000, 400],
+      [100_000, 400],
+    ])('answers a folder nested %i levels deep with %i', async (levels, status) => {
+      const open = '{"name":"a","type":"folder","id":"a","children":['
+      const response = await post(
+        `${frontend}/uploads/folder`,
+        `{"uploadOptions":null,"fileTree":${open.repeat(levels + 1)}${']}'.repeat(levels + 1)}}`,
+      )
+      expect(response.status).toBe(status)
+      if (status === 400) {
+        expect((await response.json()).error).toBe(
+          'Folder is nested too deep: the limit is 50 levels',
+        )
+      }
+    })
+
+    describe('logs little of an invalid body', () => {
+      const text = 'x'.repeat(5_000)
+      const entry = { name: 'a', type: 'file', id: 'a' }
+
+      it.each<[string, unknown[], Record<string, unknown>, string]>([
+        [
+          'hundreds of invalid entries',
+          Array(300).fill(0),
+          {},
+          '"issueCount":300',
+        ],
+        [
+          'an invalid value that is long',
+          [],
+          { fileTree: { ...entry, type: text, children: [] } },
+          'expected \\"folder\\"',
+        ],
+        [
+          'a long upload option',
+          [entry],
+          { uploadOptions: { compression: { algorithm: text } } },
+          'Invalid enum value',
+        ],
+        [
+          'a name that is too long',
+          [{ ...entry, name: text }],
+          {},
+          '5000 > 255 bytes',
+        ],
+      ])('%s', async (_, children, fields, expected) => {
+        const log = jest.spyOn(
+          Log.prototype as unknown as { _log: () => string },
+          '_log',
+        )
+        const response = await postTree(children, fields)
+        const logged = log.mock.results.map(({ value }) => value).join('')
+
+        expect(response.status).toBe(400)
+        expect(logged).toContain(expected)
+        expect(logged.length).toBeLessThan(2_000)
+      })
+    })
   })
 })

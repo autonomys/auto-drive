@@ -33,10 +33,10 @@ const toUploadState = (
 
 export const mapObjectInformationFromQueryResult = (
   result: GetMetadataByHeadCidQuery,
-): ObjectInformation => {
+): ObjectInformation | null => {
   const metadata = result.metadata.at(0);
   if (!metadata) {
-    throw new Error('Metadata not found');
+    return null;
   }
 
   const uploadState = toUploadState(metadata);
@@ -55,10 +55,10 @@ export const mapObjectInformationFromQueryResult = (
 
 export const mapObjectInformationFromQueryResultWithOwnership = (
   result: GetMetadataByHeadCidWithOwnershipQuery,
-): ObjectInformation => {
+): ObjectInformation | null => {
   const metadata = result.metadata.at(0);
   if (!metadata) {
-    throw new Error('Metadata not found');
+    return null;
   }
 
   const uploadState = toUploadState(metadata);

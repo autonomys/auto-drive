@@ -1,4 +1,4 @@
-import express, { Router, Request, Response } from 'express'
+import express, { Request, Response } from 'express'
 import {
   EndUserEnrollment,
   OrganizationsUseCases,
@@ -16,10 +16,11 @@ import {
 } from '../errors/organizations.js'
 import { ApiKeyError } from '../errors/apikeys.js'
 import { parseCreateApiKeyBody } from './apiKeyBody.js'
+import { asyncSafeRouter } from '../utils/express.js'
 
 const logger = createLogger('http:controllers:organization')
 
-export const organizationController = Router()
+export const organizationController = asyncSafeRouter()
 
 const handleError = (error: unknown, res: Response, message: string) => {
   if (error instanceof EnrollmentProofError) {
@@ -347,6 +348,19 @@ organizationController.get(
       })
       return
     }
+    const { search } = req.query
+    if (
+      search !== undefined &&
+      (typeof search !== 'string' ||
+        search.length > 128 ||
+        // Postgres can't take a NUL byte, so it would end in a 500.
+        search.includes('\0'))
+    ) {
+      res.status(400).json({
+        error: 'search must be at most 128 characters, with no NUL character',
+      })
+      return
+    }
 
     try {
       res.json(
@@ -354,6 +368,7 @@ organizationController.get(
           organizationId: req.params.organizationId,
           limit,
           offset,
+          search: search || null,
         }),
       )
     } catch (error) {

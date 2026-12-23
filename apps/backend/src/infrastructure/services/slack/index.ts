@@ -1,5 +1,6 @@
 import { config } from '../../../config.js'
 import { createLogger } from '../../drivers/logger.js'
+import { redactConfiguredUrls } from '../../../shared/utils/redactUrls.js'
 
 const logger = createLogger('services:slack')
 
@@ -29,12 +30,14 @@ const send = async (message: SlackMessage): Promise<boolean> => {
     return false
   }
 
-  const text = [
-    message.title,
-    message.details ? `\`\`\`\n${message.details}\n\`\`\`` : null,
-  ]
-    .filter(Boolean)
-    .join('\n')
+  const text = redactConfiguredUrls(
+    [
+      message.title,
+      message.details ? `\`\`\`\n${message.details}\n\`\`\`` : null,
+    ]
+      .filter(Boolean)
+      .join('\n'),
+  )
 
   try {
     const response = await fetch(webhookUrl, {
