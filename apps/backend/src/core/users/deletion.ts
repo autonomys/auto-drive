@@ -81,6 +81,7 @@ const anonymiseUserData = async (request: DeletionRequest): Promise<void> => {
   // forfeits if it is run again. Auth never retries a failed request: it has
   // to be reset to pending by hand.
   const user = await AuthManager.getUserFromPublicId(publicId)
+  if (!user) throw new Error(`User ${publicId} not found`)
   const account = user.organizationId
     ? await accountsRepository.getByOrganizationId(user.organizationId)
     : null

@@ -81,6 +81,10 @@ export const DefaultPasswordModal = ({
                   <p className='text-sm text-gray-500 dark:text-gray-400'>
                     Enter your new password.
                   </p>
+                  <p className='mt-1 text-sm text-gray-500 dark:text-gray-400'>
+                    Saved in this browser until you sign out. Anyone who can use
+                    this browser can decrypt your files with it.
+                  </p>
                 </div>
                 <input
                   type='password'

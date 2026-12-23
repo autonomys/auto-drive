@@ -200,6 +200,15 @@ describe('purchase navigation', () => {
     }
   });
 
+  it('takes only the purchase parameters from the URL', () => {
+    searchParams = new URLSearchParams(
+      'step=4&sizeMB=1024&intentId=intent-1&txHash=0xabc&status=completed&amount=99',
+    );
+    render(page());
+    expect(screen.getByRole('heading', { name: 'Success' })).toBeTruthy();
+    expect(context()).toEqual({ step: 4, sizeMB: 1024, intentId: 'intent-1' });
+  });
+
   it.each(['', 'step=5', 'step=2.5', 'step=invalid'])(
     'returns to packages when no valid step is present (%s)',
     (query) => {

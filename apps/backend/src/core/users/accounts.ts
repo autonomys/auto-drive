@@ -554,12 +554,14 @@ const addCreditsToAccount = async (
 ): Promise<Result<void, ForbiddenError | ConflictError>> => {
   // Intents created before account_id was recorded go to the buyer's current
   // account.
-  const account =
-    (intent.accountId &&
-      (await accountsRepository.getById(intent.accountId))) ||
-    (await AccountsUseCases.getOrCreateAccount(
-      await AuthManager.getUserFromPublicId(intent.userPublicId),
-    ))
+  let account = intent.accountId
+    ? await accountsRepository.getById(intent.accountId)
+    : null
+  if (!account) {
+    const buyer = await AuthManager.getUserFromPublicId(intent.userPublicId)
+    if (!buyer) throw new Error(`User ${intent.userPublicId} not found`)
+    account = await AccountsUseCases.getOrCreateAccount(buyer)
+  }
   const accountId = account.id
   const terms = getCreditTerms(account)
 

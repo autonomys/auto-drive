@@ -1,7 +1,7 @@
 import { OffchainMetadata } from '@autonomys/auto-dag-data'
 import { getDatabase } from '../../drivers/pg.js'
 import { PaginatedResult } from '@auto-drive/models'
-import { stringify } from '../../../shared/utils/misc.js'
+import { escapeLikePattern, stringify } from '../../../shared/utils/misc.js'
 import { ownershipSQL } from './ownership.js'
 
 export interface MetadataEntry {
@@ -23,7 +23,9 @@ const getMetadata = async (cid: string): Promise<MetadataEntry | undefined> => {
 
   return db
     .query<MetadataEntry>({
-      text: 'SELECT * FROM metadata WHERE head_cid = $1',
+      // No LIMIT 1: with it, Postgres can walk the created_at index instead of
+      // looking up head_cid when a CID has many rows.
+      text: 'SELECT * FROM metadata WHERE head_cid = $1 ORDER BY created_at, root_cid',
       values: [cid],
     })
     .then((entry) => {
@@ -31,6 +33,11 @@ const getMetadata = async (cid: string): Promise<MetadataEntry | undefined> => {
     })
 }
 
+// Stores an object's metadata the first time it is uploaded. The MIME type is
+// what the uploader sent rather than content the CID covers, so uploading the
+// object again keeps it, and a new row for it under another root takes it too.
+// The upload options are content: rows stored when they were still the ones the
+// client sent are corrected.
 const setMetadata = async (
   rootCid: string,
   headCid: string,
@@ -41,18 +48,32 @@ const setMetadata = async (
   // Tags (moderation state: reported/banned/dismissed) belong to the content
   // (head_cid), not to one (root_cid, head_cid) row — a new row for already
   // known content must inherit the union of its siblings' tags, or a banned
-  // file re-uploaded under a new root would surface as a clean row. The
-  // conflict branch leaves tags untouched.
-  return db.query({
+  // file re-uploaded under a new root would surface as a clean row.
+  const stored = stringify(metadata)
+  const result = await db.query({
     text: `INSERT INTO metadata (root_cid, head_cid, metadata, name, tags)
-      VALUES ($1, $2, $3, $4, (
+      VALUES ($1, $2, COALESCE((
+        SELECT m.metadata
+        FROM metadata m
+        WHERE m.head_cid = $2
+        ORDER BY m.created_at, m.root_cid
+        LIMIT 1
+      ), $3), $4, (
         SELECT array_agg(DISTINCT tag)
         FROM metadata m, unnest(m.tags) AS tag
         WHERE m.head_cid = $2
       ))
-      ON CONFLICT (root_cid, head_cid) DO UPDATE SET metadata = EXCLUDED.metadata, name = EXCLUDED.name`,
-    values: [rootCid, headCid, stringify(metadata), metadata.name],
+      ON CONFLICT (root_cid, head_cid) DO NOTHING`,
+    values: [rootCid, headCid, stored, metadata.name],
   })
+  await db.query({
+    text: `UPDATE metadata
+      SET metadata = jsonb_set(metadata, '{uploadOptions}', $2::jsonb->'uploadOptions')
+      WHERE head_cid = $1
+        AND COALESCE(metadata->'uploadOptions', '{}') <> $2::jsonb->'uploadOptions'`,
+    values: [headCid, stored],
+  })
+  return result
 }
 
 const searchMetadataByCID = async (
@@ -68,11 +89,14 @@ const searchMetadataByCID = async (
       // root before checking admin ownership — otherwise children of a removed
       // folder (which keep vestigial active admin rows) would still surface.
       // Mirrors ObjectUseCases.isObjectDeleted.
-      text: `SELECT DISTINCT metadata.* FROM metadata
+      //
+      // DISTINCT ON because an object has one row per root it sits under.
+      text: `SELECT DISTINCT ON (metadata.head_cid) metadata.* FROM metadata
         WHERE metadata.head_cid LIKE $1
         AND ${ownershipSQL.notRemovedByOwnerSQL('metadata.head_cid')}
+        ORDER BY metadata.head_cid
         LIMIT $2`,
-      values: [`%${cid}%`, limit],
+      values: [`%${escapeLikePattern(cid)}%`, limit],
     })
     .then((entries) => entries.rows)
 }
@@ -88,16 +112,17 @@ const searchMetadataByCIDAndUser = async (
   return db
     .query<MetadataEntry>({
       text: `
-    SELECT m.* FROM metadata m
+    SELECT DISTINCT ON (m.head_cid) m.* FROM metadata m
     JOIN object_ownership oo ON m.head_cid = oo.cid
     WHERE oo.oauth_provider = $1
     AND oo.oauth_user_id = $2
     AND oo.marked_as_deleted IS NULL
     AND oo.is_admin IS TRUE
     AND m.head_cid LIKE $3
+    ORDER BY m.head_cid
     LIMIT $4
     `,
-      values: [provider, userId, `%${cid}%`, limit],
+      values: [provider, userId, `%${escapeLikePattern(cid)}%`, limit],
     })
     .then((entries) => entries.rows)
 }
@@ -113,15 +138,16 @@ const searchMetadataByNameAndUser = async (
   return db
     .query<MetadataEntry>({
       text: `
-      SELECT m.* FROM metadata m
+      SELECT DISTINCT ON (m.head_cid) m.* FROM metadata m
     JOIN object_ownership oo ON m.head_cid = oo.cid
     WHERE oo.oauth_provider = $1
     AND oo.oauth_user_id = $2
     AND oo.marked_as_deleted IS NULL
     AND oo.is_admin IS TRUE
     AND m.metadata->>'name' ILIKE $3
+    ORDER BY m.head_cid
     LIMIT $4`,
-      values: [provider, userId, `%${query}%`, limit],
+      values: [provider, userId, `%${escapeLikePattern(query)}%`, limit],
     })
     .then((entries) => entries.rows)
 }
@@ -133,11 +159,12 @@ const searchMetadataByName = async (query: string, limit: number) => {
     .query<MetadataEntry>({
       // See searchMetadataByCID: resolve each match to its root before applying
       // the removal filter so children of a removed folder stay hidden.
-      text: `SELECT DISTINCT m.* FROM metadata m
+      text: `SELECT DISTINCT ON (m.head_cid) m.* FROM metadata m
         WHERE m.metadata->>'name' ILIKE $1
         AND ${ownershipSQL.notRemovedByOwnerSQL('m.head_cid')}
+        ORDER BY m.head_cid
         LIMIT $2`,
-      values: [`%${query}%`, limit],
+      values: [`%${escapeLikePattern(query)}%`, limit],
     })
     .then((entries) => entries.rows)
 }
@@ -339,6 +366,35 @@ const removeTag = async (cid: string, tag: string) => {
   })
 }
 
+const hasTag = async (cid: string, tag: string): Promise<boolean> => {
+  const db = await getDatabase()
+
+  const result = await db.query<{ tagged: boolean }>({
+    text: `SELECT EXISTS (
+        SELECT 1 FROM metadata WHERE head_cid = $1 AND tags @> ARRAY[$2]
+      ) AS tagged`,
+    values: [cid, tag],
+  })
+  return result.rows[0].tagged
+}
+
+const hasTagIncludeExclude = async (
+  cid: string,
+  tagIncludes: string[],
+  tagToExclude: string[],
+): Promise<boolean> => {
+  const db = await getDatabase()
+
+  const result = await db.query<{ tagged: boolean }>({
+    text: `SELECT EXISTS (
+        SELECT 1 FROM metadata
+        WHERE head_cid = $1 AND tags @> $2 AND NOT (tags && $3)
+      ) AS tagged`,
+    values: [cid, tagIncludes, tagToExclude],
+  })
+  return result.rows[0].tagged
+}
+
 const getMetadataByTagIncludeExclude = async (
   tagIncludes: string[],
   tagToExclude: string[],
@@ -380,5 +436,7 @@ export const metadataRepository = {
   getMetadataByIsArchived,
   addTag,
   removeTag,
+  hasTag,
+  hasTagIncludeExclude,
   getMetadataByTagIncludeExclude,
 }

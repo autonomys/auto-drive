@@ -5,7 +5,7 @@ import {
   Transition,
   TransitionChild,
 } from '@headlessui/react';
-import { Fragment, useCallback, useState } from 'react';
+import { Fragment, useCallback, useMemo, useState } from 'react';
 import { ObjectInformation } from '@auto-drive/models';
 import toast from 'react-hot-toast';
 import { Button } from '@auto-drive/ui';
@@ -25,18 +25,23 @@ export const ObjectDeleteModal = ({
 
   const network = useNetwork();
 
-  useGetMetadataByHeadCidQuery({
+  const { data } = useGetMetadataByHeadCidQuery({
     variables: {
       headCid: cid ?? '',
     },
     skip: !cid,
-    onCompleted: (data) => {
-      setMetadata(mapObjectInformationFromQueryResult(data));
-    },
     onError: (error) => {
       console.error('error', error);
     },
   });
+  const found = useMemo(
+    () => (data ? mapObjectInformationFromQueryResult(data) : null),
+    [data],
+  );
+  // A closing window keeps showing the object it had open.
+  if (cid && found !== metadata) {
+    setMetadata(found);
+  }
 
   const deleteObject = useCallback(() => {
     if (!metadata) {

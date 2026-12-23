@@ -1157,6 +1157,22 @@ describe('AWS S3 - SDK', () => {
         ),
       ).rejects.toMatchObject({ $metadata: { httpStatusCode: 404 } })
 
+      // So is UploadPart, whether or not migration has removed the upload yet.
+      await expect(
+        s3Client.send(
+          new UploadPartCommand({
+            Bucket,
+            Key: Key2,
+            UploadId,
+            PartNumber: 2,
+            Body: Buffer.alloc(16 * 1024, 'z'),
+          }),
+        ),
+      ).rejects.toMatchObject({
+        name: 'NoSuchUpload',
+        $metadata: { httpStatusCode: 404 },
+      })
+
       // The completed object is still there.
       await expect(
         s3Client.send(new HeadObjectCommand({ Bucket, Key: Key2 })),
@@ -1383,6 +1399,18 @@ describe('AWS S3 - SDK', () => {
 
       const get = await s3Client.send(new GetObjectCommand({ Bucket, Key }))
       expect(get.ContentType).toBe('text/csv')
+    })
+
+    it('returns a Content-Type that is not a media type, and stores none with the object', async () => {
+      const Key = 'metadata-test/not-a-media-type.csv'
+      await s3Client.send(
+        new PutObjectCommand({ Bucket, Key, Body: 'x,y', ContentType: 'csv' }),
+      )
+
+      const head = await s3Client.send(new HeadObjectCommand({ Bucket, Key }))
+      expect(head.ContentType).toBe('csv')
+      const stored = await ObjectUseCases.getMetadata(head.Metadata!.cid)
+      expect(stored._unsafeUnwrap()).not.toHaveProperty('mimeType')
     })
 
     it('preserves an explicit charset in the Content-Type', async () => {

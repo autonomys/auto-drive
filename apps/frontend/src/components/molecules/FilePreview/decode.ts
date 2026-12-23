@@ -18,6 +18,20 @@ export class DecryptionError extends Error {
   }
 }
 
+export class PreviewTooLargeError extends Error {
+  constructor() {
+    super('File is too large to preview');
+    this.name = 'PreviewTooLargeError';
+  }
+}
+
+export const MAX_PREVIEW_BYTES = 100 * 1024 * 1024;
+
+// Compressed input fed to the inflater per step. One step can expand it about
+// a thousand times (deflate's limit), so this bounds how far past
+// MAX_PREVIEW_BYTES the output gets before the size check sees it.
+const INFLATE_CHUNK_SIZE = 4 * 1024;
+
 const IMAGE_EXTENSIONS = [
   'jpg',
   'jpeg',
@@ -109,11 +123,17 @@ export const previewBlob = (
 export const collectStream = async (
   iterable: AsyncIterable<Buffer>,
   signal: AbortSignal,
+  maxBytes = Infinity,
 ): Promise<ArrayBuffer> => {
   const chunks: Uint8Array[] = [];
+  let totalLength = 0;
   for await (const chunk of iterable) {
     if (signal.aborted) {
       throw new DOMException('Aborted', 'AbortError');
+    }
+    totalLength += chunk.length;
+    if (totalLength > maxBytes) {
+      throw new PreviewTooLargeError();
     }
     chunks.push(new Uint8Array(chunk));
   }
@@ -123,7 +143,6 @@ export const collectStream = async (
   if (signal.aborted) {
     throw new DOMException('Aborted', 'AbortError');
   }
-  const totalLength = chunks.reduce((acc, c) => acc + c.length, 0);
   const combined = new Uint8Array(totalLength);
   let offset = 0;
   for (const c of chunks) {
@@ -150,11 +169,14 @@ const runStreamTransform = async (
   bytes: Uint8Array,
   transform: (input: AsyncIterable<Buffer>) => AsyncIterable<Buffer>,
   signal: AbortSignal,
+  maxBytes?: number,
 ): Promise<Uint8Array> => {
   const source = (async function* () {
     yield Buffer.from(bytes);
   })();
-  return new Uint8Array(await collectStream(transform(source), signal));
+  return new Uint8Array(
+    await collectStream(transform(source), signal, maxBytes),
+  );
 };
 
 // Resolve a previewable file to its plaintext bytes in a transport-agnostic way.
@@ -216,8 +238,13 @@ export const loadPlaintextBytes = async (
     const { decompressFile } = await import('@autonomys/auto-dag-data');
     bytes = await runStreamTransform(
       bytes,
-      (input) => decompressFile(input, { algorithm: compression.algorithm }),
+      (input) =>
+        decompressFile(input, {
+          algorithm: compression.algorithm,
+          chunkSize: INFLATE_CHUNK_SIZE,
+        }),
       signal,
+      MAX_PREVIEW_BYTES,
     );
   }
 

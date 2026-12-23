@@ -1,4 +1,4 @@
-import { Router, Request, Response } from 'express'
+import { Request, Response } from 'express'
 import {
   allowOAuthTokens,
   allowPartnerEndUsers,
@@ -25,10 +25,11 @@ import {
   Web3Auth,
 } from '../services/authManager/providers/web3.js'
 import { createLogger } from '../drivers/logger.js'
+import { asyncSafeRouter } from '../utils/express.js'
 
 const logger = createLogger('controllers:user')
 
-const userController = Router()
+const userController = asyncSafeRouter()
 
 // Partner end users may use only their own user, signing in and closing their
 // account. Every other route refuses them. They get no refresh token,
@@ -662,7 +663,11 @@ userController.get('/:publicId', async (req: Request, res: Response) => {
     return
   }
 
-  const user = await UsersUseCases.getUserWithOrganization(publicId)
+  const user = await UsersUseCases.findUserWithOrganization(publicId)
+  if (!user) {
+    res.status(404).json({ error: 'User not found' })
+    return
+  }
 
   res.json(user)
 })

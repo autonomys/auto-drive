@@ -233,9 +233,11 @@ flowchart LR
         TM["task-manager"]
         DM["download-manager"]
         PM["publish-manager"]
+        PAM["payment-manager"]
         FE["frontend-errors"]
         DE["download-errors"]
         PE["publish-errors"]
+        PAE["payment-errors"]
     end
 
     subgraph Consumers
@@ -247,15 +249,19 @@ flowchart LR
     Backend --> TM
     Backend --> DM
     Backend --> PM
+    Backend --> PAM
     TM --> FW
     DM --> DW
     PM --> PW
+    PAM --> FW
     FW -->|"retries exhausted"| FE
     DW -->|"retries exhausted"| DE
     PW -->|"retries exhausted"| PE
+    FW -->|"payment retries exhausted"| PAE
     FW -->|"retry"| TM
     DW -->|"retry"| DM
     PW -->|"retry"| PM
+    FW -->|"payment retry"| PAM
 ```
 
 > On-chain publishing (`publish-nodes`, `ensure-object-published`) runs on its
@@ -265,6 +271,11 @@ flowchart LR
 > signing-account nonces are tracked in-memory per process — so this worker is a
 > single replica and the frontend worker forwards any publish task it receives to
 > `publish-manager` rather than signing it.
+>
+> Waiting for a payment to be confirmed (`watch-intent-tx`) takes minutes too, so
+> it has its own `payment-manager` queue. The frontend worker or the all-in-one
+> server consumes it, also while purchases are switched off, so that payments
+> already waiting are confirmed before their price lock runs out.
 
 #### Task Types
 
@@ -275,7 +286,7 @@ flowchart LR
 | `tag-upload`              | task-manager     | Add security tags to uploads    |
 | `archive-objects`         | task-manager     | Mark objects as archived        |
 | `ensure-object-published` | publish-manager  | Verify on-chain publication     |
-| `watch-intent-tx`         | task-manager     | Monitor payment transactions    |
+| `watch-intent-tx`         | payment-manager  | Monitor payment transactions    |
 | `async-download-created`  | download-manager | Prepare async download          |
 | `object-archived`         | download-manager | Handle post-archival tasks      |
 | `populate-cache`          | download-manager | Pre-populate download cache     |
@@ -286,7 +297,7 @@ Each task includes a `retriesLeft` counter (configured via `TASK_MANAGER_MAX_RET
 
 1. **On success**: Message is acknowledged and removed from queue
 2. **On failure with retries remaining**: Task is re-published with decremented `retriesLeft` (onto its own queue — a failed `publish-manager` task retries on `publish-manager`, never the fast lane)
-3. **On failure with no retries**: Task is moved to the matching error queue (`frontend-errors`, `download-errors`, or `publish-errors`)
+3. **On failure with no retries**: Task is moved to the matching error queue (`frontend-errors`, `download-errors`, `publish-errors`, or `payment-errors`)
 
 > **Error queues are terminal.** `frontend-errors`, `download-errors`, and
 > `publish-errors` have no consumer — they hold tasks that exhausted their
@@ -325,8 +336,9 @@ apps/backend/src/infrastructure/
     ├── tasks.ts            # Task schemas (Zod validation)
     ├── utils.ts            # Retry wrapper with error handling
     └── processors/
-        ├── frontend.ts     # Fast upload task handlers (forwards publish tasks)
+        ├── frontend.ts     # Fast upload task handlers (forwards publish and payment tasks)
         ├── download.ts     # Download/cache task handlers
+        ├── payment.ts      # Payment confirmation waits
         └── publish.ts      # On-chain publishing (dedicated publish worker)
 ```
 

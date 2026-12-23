@@ -37,12 +37,17 @@ sequenceDiagram
 
 ### Step 1: Create Payment Intent
 
-The frontend requests a new payment intent from the backend. This reserves the current price and generates a unique `intentId`.
+The frontend requests a new payment intent from the backend, for a purchase size in bytes. This locks the current price, generates a unique `intentId` and returns the amount to pay, `quotedAi3Shannons` (`requestedBytes × shannonsPerByte`).
 
 ```bash
 POST /intents
 Authorization: Bearer <api-key>
 X-Auth-Provider: apikey
+Content-Type: application/json
+
+{
+  "requestedBytes": "1073741824"
+}
 ```
 
 **Response:**
@@ -52,7 +57,8 @@ X-Auth-Provider: apikey
   "id": "0x1234...abcd",
   "userPublicId": "user-uuid",
   "status": "pending",
-  "shannonsPerByte": "1000000"
+  "shannonsPerByte": "1000000",
+  "quotedAi3Shannons": "1073741824000000"
 }
 ```
 
@@ -83,7 +89,7 @@ The user signs and sends a transaction to the `AutoDriveCreditsReceiver` contrac
 function payIntent(bytes32 intentId) public payable
 ```
 
-The `intentId` from step 1 is passed as a parameter, and the payment amount is sent as `msg.value`.
+The `intentId` from step 1 is passed as a parameter, and `quotedAi3Shannons` from step 1 is sent as `msg.value`. A payment more than 1% below it does not settle the intent and adds no credits.
 
 ### Step 4: Notify Backend
 
@@ -263,6 +269,16 @@ Creates a new payment intent with the current price locked in.
 - `Authorization: Bearer <token>`
 - `X-Auth-Provider: apikey`
 
+**Body:**
+
+```json
+{
+  "requestedBytes": "1073741824"
+}
+```
+
+`requestedBytes` is required (`400` without it). The amount to pay is returned as `quotedAi3Shannons`.
+
 **Response:** `200 OK`
 
 ```json
@@ -270,7 +286,8 @@ Creates a new payment intent with the current price locked in.
   "id": "0x...",
   "userPublicId": "uuid",
   "status": "pending",
-  "shannonsPerByte": "1000000"
+  "shannonsPerByte": "1000000",
+  "quotedAi3Shannons": "1073741824000000"
 }
 ```
 
@@ -312,9 +329,12 @@ Retrieves an intent by ID. User must own the intent.
   "status": "pending|confirmed|completed|failed",
   "txHash": "0x...",
   "paymentAmount": "1000000000000000000",
-  "shannonsPerByte": "1000000"
+  "shannonsPerByte": "1000000",
+  "refusedPayments": []
 }
 ```
+
+`refusedPayments` lists payments in the transaction registered with `POST /intents/:id/watch` that did not settle a `pending` intent, for example one more than 1% below the quote. No credits were added for them; contact support with the transaction hash rather than paying again.
 
 ### Watch Intent
 

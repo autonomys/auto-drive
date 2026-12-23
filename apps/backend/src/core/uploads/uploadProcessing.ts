@@ -47,7 +47,11 @@ import { CID } from 'multiformats'
 import { createLogger } from '../../infrastructure/drivers/logger.js'
 import { AccountsUseCases } from '../users/accounts.js'
 import { UploadPartsChangedError } from './errors.js'
-import { BadRequestError, PaymentRequiredError } from '../../errors/index.js'
+import {
+  BadRequestError,
+  ObjectNotFoundError,
+  PaymentRequiredError,
+} from '../../errors/index.js'
 
 const logger = createLogger('useCases:uploads:uploadProcessing')
 
@@ -78,9 +82,12 @@ const withFileProcessingLock = async <T>(
         client,
         uploadId,
       )
+    // The row is created with a file upload and removed with it (ON DELETE
+    // CASCADE), so a missing row means the upload was aborted or migrated away
+    // since the caller read it.
     if (!info) {
-      logger.error('File processing info not found (uploadId=%s)', uploadId)
-      throw new Error('File processing info not found')
+      logger.warn('File processing info not found (uploadId=%s)', uploadId)
+      throw new ObjectNotFoundError(`Upload ${uploadId} not found`)
     }
     return fn(client, info)
   })
@@ -439,31 +446,8 @@ const handleFolderUploadFinalization = async (
     user.oauthUserId,
   )
 
-  // Credit guard: verify the user has a non-negative credit balance before
-  // finalising the folder DAG structure.
-  //
-  // NOTE: Each child file upload is individually finalised via
-  // handleFileUploadFinalization, which calls registerInteraction and deducts
-  // the file's bytes from the user's credit pool. By the time this function
-  // runs, all child credit deductions have already been committed.
-  //
-  // The folder root itself is a small IPLD directory node whose
-  // metadata.totalSize equals the SUM of its children's totalSize values — it
-  // carries no independent byte cost beyond what the children already paid for.
-  // Calling registerInteraction(metadata.totalSize) here would therefore
-  // double-charge the user for all folder content, which is incorrect.
-  //
-  // Instead we perform a guard-only check: if the balance has somehow gone
-  // negative (which should never happen under normal operation) we surface the
-  // error early rather than silently producing an inconsistent folder object.
-  const pendingCredits = await AccountsUseCases.getPendingCreditsByUserAndType(
-    user,
-    InteractionType.Upload,
-  )
-  if (pendingCredits < 0) {
-    throw new Error('Insufficient upload credits')
-  }
-
+  // Not charged: a folder's size is the sum of its files', and each of them was
+  // charged when it completed.
   const { metadata, childrenArtifacts } =
     await UploadArtifactsUseCase.generateFolderArtifacts(uploadId)
 

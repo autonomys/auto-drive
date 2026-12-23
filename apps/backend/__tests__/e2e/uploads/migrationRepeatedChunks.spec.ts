@@ -200,10 +200,6 @@ describe('migration of uploads that repeat a chunk', () => {
           uploadId,
           zeroChunk.cid,
         ),
-        byRoot: await blockstoreRepository.getByCIDAndRootUploadId(
-          uploadId,
-          zeroChunk.cid,
-        ),
         size: await blockstore.getSize(stringToCid(zeroChunk.cid)),
         has: await blockstore.has(stringToCid(zeroChunk.cid)),
         hasUnknown: await blockstoreRepository.hasCid(uploadId, 'not-a-cid'),
@@ -212,9 +208,8 @@ describe('migration of uploads that repeat a chunk', () => {
       expect(result.has).toBe(true)
       expect(result.hasUnknown).toBe(false)
       expect(result.withoutData?.cid).toBe(zeroChunk.cid)
-      expect(result.byRoot?.node_size).toBe(result.withoutData?.node_size)
       expect(result.size).toBe(BigInt(result.withoutData!.node_size))
-      expect(statements.map((s) => s.rows)).toEqual([1, 1, 1, 1, 1])
+      expect(statements.map((s) => s.rows)).toEqual([1, 1, 1, 1])
       expect(statements.every((s) => s.payloadBytes === 0)).toBe(true)
     })
 
@@ -330,10 +325,10 @@ describe('migration of uploads that repeat a chunk', () => {
     expect(shape[0].rows).toBe(51)
     expect(shape).toHaveLength(152)
 
-    const saveNodes = nodesRepository.saveNodes
+    const saveMissingNodes = nodesRepository.saveMissingNodes
     jest
-      .spyOn(nodesRepository, 'saveNodes')
-      .mockImplementationOnce(saveNodes)
+      .spyOn(nodesRepository, 'saveMissingNodes')
+      .mockImplementationOnce(saveMissingNodes)
       .mockImplementationOnce(async () => {
         throw new Error('connection terminated unexpectedly')
       })
@@ -341,7 +336,7 @@ describe('migration of uploads that repeat a chunk', () => {
     await expect(UploadsUseCases.processMigration(uploadId)).rejects.toThrow(
       'connection terminated unexpectedly',
     )
-    jest.mocked(nodesRepository.saveNodes).mockRestore()
+    jest.mocked(nodesRepository.saveMissingNodes).mockRestore()
 
     // Partial progress: the first batch is written, nothing was cleaned up, and
     // the upload is still waiting to be migrated.

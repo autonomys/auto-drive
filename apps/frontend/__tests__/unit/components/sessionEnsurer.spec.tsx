@@ -12,6 +12,13 @@ import {
   persistQueryClientSave,
 } from '@tanstack/react-query-persist-client';
 import { createAsyncStoragePersister } from '@tanstack/query-async-storage-persister';
+import {
+  ApolloClient,
+  ApolloLink,
+  InMemoryCache,
+  Observable,
+  gql as graphql,
+} from '@apollo/client';
 import { SessionContext } from 'next-auth/react';
 import type { Session } from 'next-auth';
 import { useEffect, useReducer, type ReactNode } from 'react';
@@ -19,6 +26,7 @@ import { useEffect, useReducer, type ReactNode } from 'react';
 // /api/auth/session: what the server says when next-auth reports no session.
 const fetchSession = jest.fn<() => Promise<unknown>>();
 const clearStore = jest.fn(() => Promise.resolve([]));
+let gql: unknown;
 const getMe = jest.fn<() => Promise<unknown>>();
 const api = {
   getAccount: jest.fn(() => Promise.resolve({ id: 'account-B' })),
@@ -36,7 +44,7 @@ jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: jest.fn() }),
 }));
 jest.mock('../../../src/contexts/network', () => ({
-  useNetwork: () => ({ api, gql: { clearStore } }),
+  useNetwork: () => ({ api, gql }),
 }));
 jest.mock('../../../src/services/auth/auth', () => ({
   AuthService: { getMe: () => getMe() },
@@ -138,6 +146,7 @@ const signedOutOnServer = () =>
 
 beforeEach(() => {
   jest.clearAllMocks();
+  gql = { clearStore };
   global.fetch = fetchSession as unknown as typeof fetch;
   signedOutOnServer();
   localStorage.clear();
@@ -362,6 +371,87 @@ describe('SessionEnsurer', () => {
     );
     act(() => useFileTableState.getState().setPage(1));
     expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it('loads the file list again when the session ended elsewhere', async () => {
+    const queryClient = newQueryClient();
+    storeOwner(OWNER_A);
+    let files = [{ id: 'file-A' }];
+    const shownWhenSent: unknown[] = [];
+    const client = new ApolloClient({
+      cache: new InMemoryCache(),
+      link: new ApolloLink(
+        () =>
+          new Observable((observer) => {
+            shownWhenSent.push(useFileTableState.getState().objects);
+            // Apollo rejects cancelled queries on a zero timer: answer later.
+            setTimeout(() => {
+              observer.next({ data: { files } });
+              observer.complete();
+            }, 20);
+          }),
+      ),
+    });
+    gql = client;
+    useFileTableState.getState().setFetcher(async () => {
+      const { data } = await client.query({
+        query: graphql`
+          query Files {
+            files {
+              id
+            }
+          }
+        `,
+        fetchPolicy: 'no-cache',
+      });
+      return { objects: data.files, total: data.files.length };
+    });
+
+    const { rerender } = render(
+      tree(queryClient, { data: sessionA, status: 'authenticated' }),
+    );
+    await waitFor(() =>
+      expect(useFileTableState.getState().objects).toEqual([{ id: 'file-A' }]),
+    );
+    shownWhenSent.length = 0;
+
+    files = [{ id: 'public-file' }];
+    rerender(tree(queryClient, { data: null, status: 'unauthenticated' }));
+
+    await waitFor(() =>
+      expect(useFileTableState.getState().objects).toEqual([
+        { id: 'public-file' },
+      ]),
+    );
+    expect(useFileTableState.getState().isLoading).toBe(false);
+    // sent once, after the old account's rows were gone
+    expect(shownWhenSent).toEqual([null]);
+  });
+
+  it("drops a file list still loading for the previous account's view", async () => {
+    const queryClient = newQueryClient();
+    storeOwner(OWNER_A);
+    let finishLoading = () => {};
+    const fetcher = jest.fn(
+      () =>
+        new Promise<{ objects: never[]; total: number }>((resolve) => {
+          finishLoading = () =>
+            resolve({ objects: [{ id: 'file-A' } as never], total: 1 });
+        }),
+    );
+    useFileTableState.getState().setFetcher(fetcher);
+
+    const { rerender } = render(
+      tree(queryClient, { data: sessionA, status: 'authenticated' }),
+    );
+    await screen.findByText('app');
+    rerender(tree(queryClient, { data: sessionB, status: 'authenticated' }));
+    await waitFor(() => expect(storedOwner()).toBe(OWNER_B));
+    await act(async () => finishLoading());
+
+    expect(useFileTableState.getState().objects).toBeNull();
+    // the view that set this fetcher is gone, and the next one sets its own
+    expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
   it('never shows nor restores again a persisted cache from another account', async () => {

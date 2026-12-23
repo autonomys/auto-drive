@@ -34,7 +34,7 @@ See `.env.sample` for required configuration including:
 
 - `DATABASE_URL` - PostgreSQL connection string
 - `RABBITMQ_URL` - RabbitMQ connection string
-- `RPC_ENDPOINT` - Autonomys Network RPC endpoint
+- `RPC_ENDPOINT` - Autonomys Network RPC endpoint. It must not contain credentials: `@polkadot/rpc-provider` prints it to the console on every disconnect, outside the logger that redacts endpoint URLs
 - `AUTH_SERVICE_URL` - Auth service URL
 
 ## Testing

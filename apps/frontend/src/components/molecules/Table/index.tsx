@@ -9,7 +9,7 @@ export const Table = ({
   className?: string;
 }) => {
   return (
-    <div className='w-full rounded-lg border border-gray-200 overflow-hidden'>
+    <div className='w-full rounded-lg border border-gray-200 overflow-x-auto'>
       <table className={cn('w-full border-collapse', className)}>{children}</table>
     </div>
   );

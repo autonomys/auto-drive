@@ -5,6 +5,11 @@ import { env } from '../utils/misc.js'
 import { createLogger } from './logger.js'
 
 let db: Promise<pg.Client> | undefined
+let connectedAt = 0
+
+// Aurora DSQL ends every connection after 60 minutes.
+const MAX_CONNECTION_AGE_MS = 55 * 60_000
+const RETIRED_CONNECTION_GRACE_MS = 60_000
 
 const logger = createLogger('auth:pg')
 
@@ -78,12 +83,35 @@ const forget = (connection: Promise<pg.Client>) => {
 }
 
 /**
- * The connection every request shares. Callers get the same promise, so
- * requests that arrive while it connects wait for it instead of opening a
- * connection each.
+ * Stops handing out a connection, and closes it once the queries already on
+ * their way to it are done.
+ */
+const retire = (connection: Promise<pg.Client>) => {
+  forget(connection)
+  setTimeout(() => {
+    connection
+      // Queries run in order, so this one ends after any still running.
+      .then((client) =>
+        client.query('SELECT 1').finally(() => client.end()),
+      )
+      .catch((error) => {
+        logger.error('Failed to close retired connection', error)
+      })
+  }, RETIRED_CONNECTION_GRACE_MS).unref()
+}
+
+/**
+ * The connection every request shares, replaced before it is old enough for
+ * the server to end it. Callers get the same promise, so requests that arrive
+ * while it connects wait for it instead of opening a connection each.
  */
 export const getDatabase = (): Promise<pg.Client> => {
+  if (db && Date.now() - connectedAt >= MAX_CONNECTION_AGE_MS) {
+    retire(db)
+  }
+
   if (!db) {
+    connectedAt = Date.now()
     const connection: Promise<pg.Client> = createDB().then((client) => {
       // A connection the server ends leaves its client unusable, and without
       // a listener the 'error' would end the process. Forgetting the client
@@ -96,6 +124,16 @@ export const getDatabase = (): Promise<pg.Client> => {
         })
       })
       client.on('end', () => forget(connection))
+      // A server ending the connection fails the running query before the
+      // socket closes, and a retry must not get the same connection.
+      const query = client.query.bind(client)
+      client.query = ((...args: Parameters<typeof client.query>) => {
+        const result = query(...args) as unknown as Promise<unknown>
+        result.catch((error) => {
+          if (error.severity === 'FATAL') forget(connection)
+        })
+        return result
+      }) as typeof client.query
       return client
     })
     connection.catch(() => forget(connection))

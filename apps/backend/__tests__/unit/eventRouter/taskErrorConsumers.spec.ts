@@ -10,7 +10,12 @@ import { EventRouter } from '../../../src/infrastructure/eventRouter/index.js'
 import { Rabbit } from '../../../src/infrastructure/drivers/rabbit.js'
 import { config } from '../../../src/config.js'
 
-const ERROR_QUEUES = ['frontend-errors', 'download-errors', 'publish-errors']
+const ERROR_QUEUES = [
+  'frontend-errors',
+  'download-errors',
+  'publish-errors',
+  'payment-errors',
+]
 
 describe('EventRouter task-error consumers', () => {
   const originalWebhook = config.slack.webhookUrl
@@ -24,7 +29,7 @@ describe('EventRouter task-error consumers', () => {
     jest.restoreAllMocks()
   })
 
-  it('subscribes to all three error queues', async () => {
+  it('subscribes to every error queue', async () => {
     const subscribe = jest
       .spyOn(Rabbit, 'subscribe')
       .mockResolvedValue(async () => undefined)
@@ -66,8 +71,8 @@ describe('EventRouter task-error consumers', () => {
   // shutdown proceed to the flush while deliveries were still arriving.
   it('waits for each cancel to complete', async () => {
     let cancelsFinished = 0
-    // One resolver per consumer: the three cancels run concurrently, so a single
-    // shared resolver would leave two of them hanging.
+    // One resolver per consumer: the cancels run concurrently, so a single
+    // shared resolver would leave the others hanging.
     const releases: Array<() => void> = []
 
     jest.spyOn(Rabbit, 'subscribe').mockResolvedValue(

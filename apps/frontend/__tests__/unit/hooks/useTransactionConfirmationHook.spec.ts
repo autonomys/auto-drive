@@ -184,6 +184,27 @@ describe('backend polling', () => {
     expect(result.current.hasReadIntent).toBe(true);
   });
 
+  it('ends on a pending intent that lists a refused payment', async () => {
+    const getIntent = jest.fn(async () => ({
+      status: 'pending',
+      refusedPayments: [{ reason: 'underpaid', txHash: TX, logIndex: 0 }],
+    }));
+    const { result } = renderHook(
+      () =>
+        useTransactionConfirmation({
+          txHash: TX,
+          requiredConfirmations: 1,
+          api: { getIntent },
+          intentId: 'i-1',
+        }),
+      { wrapper },
+    );
+
+    await waitFor(() => expect(result.current.isFailed).toBe(true));
+    expect(result.current.isPollingBackend).toBe(false);
+    expect(result.current.isBackendCompleted).toBe(false);
+  });
+
   it('raises a caution on a 410 without calling the purchase lost', async () => {
     const { result } = await drive([new ApiError(410, 'Gone')]);
 

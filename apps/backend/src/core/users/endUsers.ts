@@ -2,6 +2,7 @@ import { err, ok, Result } from 'neverthrow'
 import { getAddress, isAddress } from 'viem'
 import {
   Account,
+  ListedPartnerEndUser,
   OrganizationRole,
   PartnerEndUser,
   SERVICE_USER_PROVIDER,
@@ -16,6 +17,7 @@ import {
 import { BadRequestError, ForbiddenError } from '../../errors/index.js'
 import { canSetEndUserLimits, getPartnerAccount } from './organizations.js'
 import { sendEndUserMetric } from './endUserQuota.js'
+import { interactionsRepository } from '../../infrastructure/repositories/objects/interactions.js'
 import { accountsRepository } from '../../infrastructure/repositories/users/accounts.js'
 import { config } from '../../config.js'
 import { createLogger } from '../../infrastructure/drivers/logger.js'
@@ -383,18 +385,40 @@ const removeEndUser = async (
   return ok()
 }
 
-// A page of the end users, removed ones included, in the order of enrollment.
+// A page of the end users, removed ones included, in the order of enrollment,
+// each with what they have used of their quota.
 const listEndUsers = async (
   executor: UserWithOrganization,
   organizationId: string,
-  page: { limit: number; offset: number },
+  page: { limit: number; offset: number; search?: string },
 ): Promise<
-  Result<{ endUsers: PartnerEndUser[]; totalCount: number }, EndUsersError>
+  Result<
+    { endUsers: ListedPartnerEndUser[]; totalCount: number },
+    EndUsersError
+  >
 > => {
   const allowed = await authorize(executor, organizationId, 'list')
   if (allowed.isErr()) return err(allowed.error)
 
-  return AuthManager.listOrganizationEndUsers(organizationId, page)
+  const listed = await AuthManager.listOrganizationEndUsers(
+    organizationId,
+    page,
+  )
+  if (listed.isErr()) return err(listed.error)
+
+  const { endUsers, totalCount } = listed.value
+  const uploaded =
+    await interactionsRepository.getUploadedBytesByCustomerReferences(
+      allowed.value.id,
+      endUsers.map((endUser) => endUser.customerReference),
+    )
+  return ok({
+    endUsers: endUsers.map((endUser) => ({
+      ...endUser,
+      uploadedBytes: Number(uploaded.get(endUser.customerReference) ?? 0),
+    })),
+    totalCount,
+  })
 }
 
 export const EndUsersUseCases = {

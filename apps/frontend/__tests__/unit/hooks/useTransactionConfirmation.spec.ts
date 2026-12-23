@@ -57,6 +57,15 @@ describe('evaluateIntentStatus', () => {
     },
   );
 
+  it('is terminal for a pending intent that lists a refused payment', () => {
+    expect(evaluateIntentStatus('pending', true)).toEqual({
+      state: 'failed',
+      shouldContinue: false,
+    });
+    // A settled intent's own status wins.
+    expect(evaluateIntentStatus('completed', true).state).toBe('completed');
+  });
+
   it('never reports both completed and over_cap', () => {
     expect(evaluateIntentStatus('over_cap').state).not.toBe('completed');
     expect(evaluateIntentStatus('completed').state).not.toBe('over_cap');

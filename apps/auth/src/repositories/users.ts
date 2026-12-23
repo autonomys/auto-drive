@@ -192,6 +192,30 @@ const updateAvatarUrl = async (
   return updatedUser.rows.at(0)
 }
 
+// Applies only while the row still has the username it was read with, so a
+// profile is never written onto a row that has changed since.
+const updateProfile = async (
+  oauth_provider: string,
+  oauth_user_id: string,
+  profile: Pick<User, 'oauth_username' | 'oauth_avatar_url'>,
+  read_username: string,
+): Promise<User | undefined> => {
+  const db = await getDatabase()
+
+  const updatedUser = await db.query(
+    'UPDATE users.users SET oauth_username = $1, oauth_avatar_url = $2 WHERE oauth_provider = $3 AND oauth_user_id = $4 AND oauth_username IS NOT DISTINCT FROM $5 RETURNING *',
+    [
+      profile.oauth_username,
+      profile.oauth_avatar_url,
+      oauth_provider,
+      oauth_user_id,
+      read_username,
+    ],
+  )
+
+  return updatedUser.rows.at(0)
+}
+
 export const usersRepository = {
   getUserByPublicId,
   getUsersByPublicIds,
@@ -203,5 +227,6 @@ export const usersRepository = {
   getAllUsers,
   updateUsername,
   updateAvatarUrl,
+  updateProfile,
   getPaginatedUsers,
 }

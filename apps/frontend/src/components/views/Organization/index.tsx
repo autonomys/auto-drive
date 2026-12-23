@@ -98,7 +98,15 @@ export const OrganizationFilesView = () => {
             API keys
           </Link>
           , newest first. Files members upload in the web app or with their own
-          keys are in their own drives.
+          keys are in their own drives. End users own the files they upload, so
+          those aren&apos;t listed here either:{' '}
+          <Link
+            href={ROUTES.organizationUsage(network.id)}
+            className='text-primary hover:underline'
+          >
+            Usage
+          </Link>{' '}
+          shows how much each of them uploaded.
         </>
       }
     >
