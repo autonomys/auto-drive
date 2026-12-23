@@ -90,7 +90,10 @@ const retire = (connection: Promise<pg.Client>) => {
   forget(connection)
   setTimeout(() => {
     connection
-      .then((client) => client.end())
+      // Queries run in order, so this one ends after any still running.
+      .then((client) =>
+        client.query('SELECT 1').finally(() => client.end()),
+      )
       .catch((error) => {
         logger.error('Failed to close retired connection', error)
       })
@@ -99,9 +102,8 @@ const retire = (connection: Promise<pg.Client>) => {
 
 /**
  * The connection every request shares, replaced before it is old enough for
- * the server to end it. Callers get the same promise, so
- * requests that arrive while it connects wait for it instead of opening a
- * connection each.
+ * the server to end it. Callers get the same promise, so requests that arrive
+ * while it connects wait for it instead of opening a connection each.
  */
 export const getDatabase = (): Promise<pg.Client> => {
   if (db && Date.now() - connectedAt >= MAX_CONNECTION_AGE_MS) {
@@ -122,6 +124,16 @@ export const getDatabase = (): Promise<pg.Client> => {
         })
       })
       client.on('end', () => forget(connection))
+      // A server ending the connection fails the running query before the
+      // socket closes, and a retry must not get the same connection.
+      const query = client.query.bind(client)
+      client.query = ((...args: Parameters<typeof client.query>) => {
+        const result = query(...args) as unknown as Promise<unknown>
+        result.catch((error) => {
+          if (error.severity === 'FATAL') forget(connection)
+        })
+        return result
+      }) as typeof client.query
       return client
     })
     connection.catch(() => forget(connection))
