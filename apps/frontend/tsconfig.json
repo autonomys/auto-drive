@@ -12,7 +12,7 @@
     "isolatedModules": true,
     "jsx": "preserve",
     "incremental": true,
-    "types": ["next", "node"],
+    "types": ["next", "next/image-types/global", "node"],
     "plugins": [
       {
         "name": "next"

@@ -1,5 +1,10 @@
-import { print } from 'graphql';
-import type { DocumentNode, FieldNode, OperationDefinitionNode } from 'graphql';
+/* eslint-disable camelcase */
+import {
+  print,
+  type DocumentNode,
+  type FieldNode,
+  type OperationDefinitionNode,
+} from 'graphql';
 import {
   GetMetadataByHeadCidDocument,
   GetMetadataByHeadCidWithOwnershipDocument,

@@ -1,3 +1,5 @@
+/* eslint-env node */
+
 import securityHeaders from './securityHeaders.js';
 
 /** @type {import('next').NextConfig} */
