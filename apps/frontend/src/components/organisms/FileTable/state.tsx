@@ -2,7 +2,7 @@
 import { create } from 'zustand';
 import { ObjectSummary } from '@auto-drive/models';
 import { Metadata_Roots_Order_By } from '../../../../gql/graphql';
-import { resetParams } from '@/utils/table';
+import { getTotalPages, resetParams } from '@/utils/table';
 import {
   TABLE_ROW_LIMITS,
   TABLE_SORT_KEYS,
@@ -23,6 +23,7 @@ interface FileTableStore {
   sortBy: Metadata_Roots_Order_By;
   setSortBy: (sortBy: Metadata_Roots_Order_By) => void;
   objects: ObjectSummary[] | null;
+  shownPage: number;
   total: number;
   page: number;
   limit: number;
@@ -55,6 +56,7 @@ export const useFileTableState = create<FileTableStore>()((set, get) => {
     isLoading: true,
     hasError: false,
     objects: null,
+    shownPage: 0,
     total: 0,
     searchQuery: '',
     currentRequestId: 0,
@@ -83,9 +85,24 @@ export const useFileTableState = create<FileTableStore>()((set, get) => {
       fetcher?.(page, limit, sortBy, searchQuery)
         ?.then((e) => {
           // Only update state if this is still the current request
-          if (requestId === get().currentRequestId) {
-            set({ objects: e.objects, total: e.total, isLoading: false });
+          if (requestId !== get().currentRequestId) return;
+
+          if (e.objects.length === 0 && page > 0) {
+            const { aggregateLimit, shownPage } = get();
+            // Counting stops at aggregateLimit, so more pages may follow.
+            const pageToShow =
+              e.total === aggregateLimit
+                ? shownPage
+                : getTotalPages(e.total, limit) - 1;
+            get().setPage(Math.min(pageToShow, page - 1));
+            return;
           }
+          set({
+            objects: e.objects,
+            shownPage: page,
+            total: e.total,
+            isLoading: false,
+          });
         })
         .catch(() => {
           if (requestId === get().currentRequestId) {
@@ -118,6 +135,7 @@ export const useFileTableState = create<FileTableStore>()((set, get) => {
       set({
         ...defaultParams,
         objects: null,
+        shownPage: 0,
         total: 0,
         fetcher: null,
         isInitialized: false,

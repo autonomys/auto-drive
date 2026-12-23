@@ -52,6 +52,7 @@ const PROTECTED_DRIVE_SECTIONS = new Set([
   'profile',
   'search',
   'shared',
+  'trash',
   'usage',
 ]);
 

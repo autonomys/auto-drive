@@ -392,13 +392,17 @@ export const FileTableRow = ({
             >
               <TableBodyCell>
                 <div className='flex items-center'>
-                  <input
-                    onChange={() => toggleSelectFile(child.cid)}
-                    readOnly={true}
-                    checked={selectedFiles.some((f) => f === child.cid)}
-                    type='checkbox'
-                    className='mr-3 rounded text-blue-600 focus:ring-blue-500'
-                  />
+                  {actionButtons.includes(FileActionButtons.DOWNLOAD) ? (
+                    <input
+                      onChange={() => toggleSelectFile(child.cid)}
+                      readOnly={true}
+                      checked={selectedFiles.some((f) => f === child.cid)}
+                      type='checkbox'
+                      className='mr-3 rounded text-blue-600 focus:ring-blue-500'
+                    />
+                  ) : (
+                    <span className='mr-3 w-4 flex-shrink-0' />
+                  )}
                   {child.type === 'folder' ? (
                     <Folder className='mx-2 h-5 w-5 flex-shrink-0 text-blue-500' />
                   ) : (
