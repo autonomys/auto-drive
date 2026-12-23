@@ -1,4 +1,4 @@
-import express, { Router, Request, Response } from 'express'
+import express, { Request, Response } from 'express'
 import {
   EndUserEnrollment,
   OrganizationsUseCases,
@@ -16,10 +16,11 @@ import {
 } from '../errors/organizations.js'
 import { ApiKeyError } from '../errors/apikeys.js'
 import { parseCreateApiKeyBody } from './apiKeyBody.js'
+import { asyncSafeRouter } from '../utils/express.js'
 
 const logger = createLogger('http:controllers:organization')
 
-export const organizationController = Router()
+export const organizationController = asyncSafeRouter()
 
 const handleError = (error: unknown, res: Response, message: string) => {
   if (error instanceof EnrollmentProofError) {
