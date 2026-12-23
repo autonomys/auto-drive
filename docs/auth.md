@@ -69,6 +69,7 @@ The service supports multiple authentication providers:
 - Allows users to create API keys for programmatic access
 - Keys are validated against the database
 - Used for server-to-server authentication
+- 401 means the key was refused. If the database can't be reached to check it, the answer is 503 and the request can be sent again; session tokens (Custom JWT) work the same way
 - Organization keys can be limited to scopes (`files`, `end_user_enrollment`, `end_user_removal`, `usage`), stored in `users.api_keys.scopes` as a sorted, comma-separated list. NULL means full access, which every personal key and every key from before scopes has. The backend enforces them: see [API key scopes](#api-key-scopes)
 
 ### 6. **Custom JWT**
@@ -197,7 +198,7 @@ yarn workspace auth lambda:build
 
 #### `GET /users/list`: Lists all users (paginated)
 
-#### `GET /users/:publicId`: Gets user information by public ID
+#### `GET /users/:publicId`: Gets user information by public ID. `organizationId` is null for a user in no organization. Answers 404 for an unknown public ID
 
 #### `POST /users/batch`: Gets multiple users by publicIds (admin only)
 
@@ -267,7 +268,7 @@ The membership history (`users.organization_membership_changes`) records each en
 - More than `maxEndUsers` end users that are not removed, counted in the transaction: 409.
 - 400 for an invalid or repeated address (mixed case must be a valid checksum) or a repeated customer reference, 404 for an unknown organization, 409 for an archived one.
 
-#### `GET /organizations/:organizationId/end-users`: Lists the organization's end users a page at a time (`?limit=1..500&offset=0..`, 100 and 0 by default), removed ones included, ordered by first enrollment. Returns `{ endUsers: [{ address, publicId, customerReference, uploadQuotaBytes, createdAt, removedAt, closedAt }], totalCount }`, where `createdAt` is when the membership row was created and `totalCount` counts removed end users too. 404 for an unknown organization
+#### `GET /organizations/:organizationId/end-users`: Lists the organization's end users a page at a time (`?limit=1..500&offset=0..&search=`, 100 and 0 by default), removed ones included, ordered by first enrollment. `search`, at most 128 characters, keeps only those whose customer reference or address contains it, ignoring case. Returns `{ endUsers: [{ address, publicId, customerReference, uploadQuotaBytes, createdAt, removedAt, closedAt }], totalCount }`, where `createdAt` is when the membership row was created and `totalCount` counts every end user that matches, removed ones too. 404 for an unknown organization
 
 #### `GET /organizations/:organizationId/end-users/count`: Returns `{ activeCount }`, the number of the organization's end users that are not removed, which is what `maxEndUsers` caps. Closed accounts are removed too, so they don't count. 404 for an unknown organization
 
@@ -321,6 +322,8 @@ An organization key with scopes can be used only on the backend routes that decl
 | `usage` | `GET /accounts/@me`, `GET /accounts/:accountId/usage-report` and `GET /accounts/:accountId/usage-report/interactions` |
 | `end_user_enrollment` | `POST` and `GET /organizations/:organizationId/end-users` and `PATCH /organizations/:organizationId/end-users/:address` |
 | `end_user_removal` | `GET /organizations/:organizationId/end-users` and `DELETE /organizations/:organizationId/end-users/:address` |
+
+Listing end users with either end-user scope includes what each one has uploaded in total (`uploadedBytes`), the figure their quota counts. It needs no `usage` scope: it is one lifetime figure per person, in the key's own organization.
 
 The key a partner's backend uses day to day should hold `end_user_enrollment` but not `end_user_removal`, so a leak of it can't remove anyone.
 

@@ -135,8 +135,28 @@ const close = async (
 
 const markAccepted = (id: string) => close(id, 'accepted_at')
 const markDeclined = (id: string) => close(id, 'declined_at')
-// `by` is null when it lapsed because its sender lost the right to send it.
-const revoke = (id: string, by: string | null) => close(id, 'revoked_at', by)
+const revoke = (id: string, by: string) => close(id, 'revoked_at', by)
+
+/**
+ * Revokes an invitation whose sender lost the right to send it, with nobody
+ * recorded as revoking it, unless it was renewed after `invitation` was read:
+ * renewing keeps the ID but sets a new inviter and creation time. Returns
+ * whether it applied.
+ */
+const lapse = async (
+  invitation: Pick<OrganizationInvitation, 'id' | 'invitedBy' | 'createdAt'>,
+): Promise<boolean> => {
+  const db = await getDatabase()
+  // createdAt was read back with millisecond precision.
+  const result = await db.query(
+    `UPDATE organization_invitations
+     SET revoked_at = NOW(), revoked_by = NULL
+     WHERE id = $1 AND invited_by = $2
+       AND date_trunc('milliseconds', created_at) = $3 AND ${OPEN}`,
+    [invitation.id, invitation.invitedBy, invitation.createdAt],
+  )
+  return (result.rowCount ?? 0) > 0
+}
 
 export const organizationInvitationsRepository = {
   upsertOpen,
@@ -147,4 +167,5 @@ export const organizationInvitationsRepository = {
   markAccepted,
   markDeclined,
   revoke,
+  lapse,
 }

@@ -89,6 +89,15 @@
 
     somethingActive = true
   }
+  if (
+    config.featureFlags.flags.taskManager.active ||
+    config.featureFlags.flags.buyCredits.active ||
+    config.featureFlags.flags.buyCredits.staffOnly
+  ) {
+    // Also with purchases switched off: payments already waiting must still be
+    // confirmed before their price lock runs out.
+    EventRouter.listenPaymentEvents()
+  }
   if (!somethingActive) {
     logger.info('No services active, exiting')
     process.exit(1)

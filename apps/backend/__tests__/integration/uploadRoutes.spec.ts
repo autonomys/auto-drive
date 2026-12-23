@@ -226,6 +226,38 @@ describe('Upload routes answer client errors with their own status', () => {
       expect(files[0].mimeType).toBeNull()
     })
 
+    it('takes a string that is not a media type as no type', async () => {
+      const folder = await createFolder()
+      const responses = [
+        await createFile(folder.id, 'license'),
+        await createFile(folder.id, 'license'),
+        await postJson('/uploads/file', {
+          filename: 'LICENSE',
+          mimeType: 'license',
+          uploadOptions: null,
+        }),
+      ]
+      expect(responses.map((r) => r.status)).toEqual([200, 200, 200])
+      const files = await Promise.all(responses.map((r) => r.json()))
+      expect(files.map((f) => f.mimeType)).toEqual([null, null, null])
+      expect(files[1].id).toBe(files[0].id)
+    })
+
+    it('answers again a file created when its type was stored as sent', async () => {
+      const folder = await createFolder()
+      const { id } = await (await createFile(folder.id, '')).json()
+      const db = await getDatabase()
+      await db.query('UPDATE uploads.uploads SET mime_type = $1 WHERE id = $2', [
+        '',
+        id,
+      ])
+
+      const again = await createFile(folder.id, '')
+
+      expect(again.status).toBe(200)
+      expect((await again.json()).id).toBe(id)
+    })
+
     it('answers 400 for any other value that is not a string, creating nothing', async () => {
       const folder = await createFolder()
       for (const mimeType of [5, true, {}, ['text/plain']]) {
@@ -248,6 +280,21 @@ describe('Upload routes answer client errors with their own status', () => {
         uploadOptions: null,
       })
       expect(file.status).toBe(400)
+    })
+  })
+
+  it('POST /uploads/folder answers 402 when no upload credits are left', async () => {
+    const response = await postJson(
+      '/uploads/folder',
+      {
+        fileTree: { name: 'f', type: 'folder', id: 'f', children: [] },
+        uploadOptions: null,
+      },
+      authHeaders('no-credits'),
+    )
+    expect({ status: response.status, body: await response.json() }).toEqual({
+      status: 402,
+      body: { error: 'Not enough upload credits' },
     })
   })
 
@@ -680,6 +727,56 @@ describe('Upload routes answer client errors with their own status', () => {
       expect(response.status).toBe(400)
       expect(await response.json()).toEqual({
         error: `Upload ${upload.id} is not a folder upload`,
+      })
+    })
+
+    it('answers 400 for a chunk sent to a folder uploadId', async () => {
+      const folder = await UploadsUseCases.createFolderUpload(
+        user,
+        'folder',
+        { name: 'folder', type: 'folder', id: 'folder', children: [] },
+        null,
+      )
+      const response = await postChunk(folder.id, 0, Buffer.from('data'))
+      expect(response.status).toBe(400)
+      expect(await response.json()).toEqual({
+        error: `Upload ${folder.id} is not a file upload`,
+      })
+    })
+
+    it('answers 400 for a chunk sent to a completed upload', async () => {
+      const upload = await createUpload()
+      await uploadsRepository.updateUploadStatusByRootUploadId(
+        upload.id,
+        UploadStatus.MIGRATING,
+      )
+      const response = await postChunk(upload.id, 0, Buffer.from('data'))
+      expect(response.status).toBe(400)
+      expect(await response.json()).toEqual({
+        error: `Upload ${upload.id} is migrating and no longer accepts parts`,
+      })
+    })
+
+    it('answers 400 for creating a file under a completed folder', async () => {
+      const folder = await UploadsUseCases.createFolderUpload(
+        user,
+        'folder',
+        { name: 'folder', type: 'folder', id: 'folder', children: [] },
+        null,
+      )
+      await uploadsRepository.updateUploadStatusByRootUploadId(
+        folder.id,
+        UploadStatus.MIGRATING,
+      )
+      const response = await postJson(`/uploads/folder/${folder.id}/file`, {
+        name: 'file.txt',
+        mimeType: 'text/plain',
+        relativeId: 'file',
+        uploadOptions: null,
+      })
+      expect(response.status).toBe(400)
+      expect(await response.json()).toEqual({
+        error: `Upload ${folder.id} is migrating and no longer accepts files`,
       })
     })
   })

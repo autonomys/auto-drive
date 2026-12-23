@@ -46,13 +46,16 @@ import { createLogger } from '../drivers/logger.js'
 const logger = createLogger('useCases:organizations')
 
 // The user's organisation, when it was archived, and their membership of it.
-const getMembershipByUser = async (
-  user: User,
-): Promise<{
+export type UserMembership = {
   organization: Organization
   archivedAt: Date | null
   membership: DBOrganizationMember
-}> => {
+}
+
+// Null for a user in no organisation.
+const findMembershipByUser = async (
+  user: User,
+): Promise<UserMembership | null> => {
   const membership =
     await organizationMembersRepository.getOrganizationMembershipByUser(
       user.oauthProvider,
@@ -60,9 +63,7 @@ const getMembershipByUser = async (
     )
 
   if (!membership) {
-    throw new Error(
-      `User is not a member of any organization: (${user.oauthProvider}, ${user.oauthUserId})`,
-    )
+    return null
   }
 
   const organization = await organizationsRepository.getOrganizationById(
@@ -78,6 +79,17 @@ const getMembershipByUser = async (
     archivedAt: organization.archived_at,
     membership,
   }
+}
+
+const getMembershipByUser = async (user: User): Promise<UserMembership> => {
+  const membership = await findMembershipByUser(user)
+  if (!membership) {
+    throw new Error(
+      `User is not a member of any organization: (${user.oauthProvider}, ${user.oauthUserId})`,
+    )
+  }
+
+  return membership
 }
 
 const getOrganizationByUser = async (user: User): Promise<Organization> =>
@@ -983,15 +995,18 @@ const setEndUserQuota = async ({
 }
 
 // A page of the organisation's end users, removed ones included, in the order
-// they were first enrolled.
+// they were first enrolled. With `search`, only those whose customer reference
+// or address contains it.
 const listEndUsers = async ({
   organizationId,
   limit,
   offset,
+  search = null,
 }: {
   organizationId: string
   limit: number
   offset: number
+  search?: string | null
 }): Promise<{ endUsers: PartnerEndUser[]; totalCount: number }> => {
   const organization =
     await organizationsRepository.getOrganizationById(organizationId)
@@ -1004,6 +1019,7 @@ const listEndUsers = async ({
       organizationId,
       limit,
       offset,
+      search,
     )
   return { endUsers: endUsers.map(toPartnerEndUser), totalCount }
 }
@@ -1046,6 +1062,7 @@ const getMembershipChanges = async (
 }
 
 export const OrganizationsUseCases = {
+  findMembershipByUser,
   getMembershipByUser,
   getOrganizationByUser,
   isPartnerEndUser,

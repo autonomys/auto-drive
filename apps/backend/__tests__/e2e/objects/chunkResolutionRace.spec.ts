@@ -234,11 +234,12 @@ describe('chunk resolution (issue #815)', () => {
       await blockstoreRepository.getBlockstoreEntriesWithoutData(uploadId)
     expect(before.length).toBeGreaterThan(1)
 
-    const realSaveNodes = nodesRepository.saveNodes.bind(nodesRepository)
+    const realSaveMissingNodes =
+      nodesRepository.saveMissingNodes.bind(nodesRepository)
     const perBatch: number[] = []
-    const spy = jest.spyOn(nodesRepository, 'saveNodes')
+    const spy = jest.spyOn(nodesRepository, 'saveMissingNodes')
     spy.mockImplementation(async (nodes) => {
-      const result = await realSaveNodes(nodes)
+      const result = await realSaveMissingNodes(nodes)
       perBatch.push(
         (await blockstoreRepository.getBlockstoreEntriesWithoutData(uploadId))
           .length,
@@ -264,9 +265,8 @@ describe('chunk resolution (issue #815)', () => {
     const target = chunks[chunks.length - 1]
     expect(await NodesUseCases.getChunkData(target)).toBeDefined()
 
-    // Same name and bytes -> same root CID. Its migration opens with
-    // `DELETE FROM nodes WHERE root_cid = R`, removing the first upload's rows
-    // while it re-inserts them.
+    // Same name and bytes -> same root CID. Its migration keeps the first
+    // upload's rows and only inserts what is missing, which here is nothing.
     const second = await upload(content, name)
     expect(second.cid).toBe(first.cid)
 
@@ -278,6 +278,7 @@ describe('chunk resolution (issue #815)', () => {
       ...args: unknown[]
     ) => Promise<unknown>
     let inCheck = false
+    let checks = 0
     let unresolvable = 0
     let blockstoreOnly = 0
     const spy = jest.spyOn(db, 'query')
@@ -285,6 +286,7 @@ describe('chunk resolution (issue #815)', () => {
       const result = await runQuery(...args)
       if (!inCheck) {
         inCheck = true
+        checks++
         try {
           if ((await NodesUseCases.getChunkData(target)) === undefined) {
             unresolvable++
@@ -303,9 +305,10 @@ describe('chunk resolution (issue #815)', () => {
       spy.mockRestore()
     }
 
+    expect(checks).toBeGreaterThan(0)
     expect(unresolvable).toBe(0)
-    // The checks reached the gap between the DELETE and the re-insert, where
+    // The first upload's rows are never removed, so there is no moment where
     // only the blockstore holds the chunk.
-    expect(blockstoreOnly).toBeGreaterThan(0)
+    expect(blockstoreOnly).toBe(0)
   })
 })

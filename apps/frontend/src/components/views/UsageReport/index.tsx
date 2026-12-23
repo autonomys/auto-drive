@@ -511,6 +511,8 @@ export const UsageReportView = ({ accountId }: { accountId: string }) => {
     queryFn: () => api.getUsageReport(accountId, range!.from, range!.to),
     enabled: range !== null,
     staleTime: 60_000,
+    // Keeps customer references out of the browser's storage.
+    meta: { persist: false },
   });
 
   const download = async (table: ExportTable) => {
@@ -548,8 +550,8 @@ export const UsageReportView = ({ accountId }: { accountId: string }) => {
   };
 
   const unattributed = report ? BigInt(report.uploads.unattributedBytes) : null;
-  // The query cache is persisted, so a report fetched from an older backend
-  // can come back without the fields added since.
+  // A report from an older backend, or one an older version of this page saved
+  // in the browser, can lack the fields added since.
   const freeCreditChanges = report?.freeCreditChanges ?? [];
   // Free credits are shown only for an account that had any in the range.
   const hasFreeCredits =

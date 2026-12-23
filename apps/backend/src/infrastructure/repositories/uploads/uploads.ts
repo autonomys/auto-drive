@@ -261,7 +261,8 @@ const getUploadEntriesByRelativeId = async (
   const result = await db.query(
     `SELECT * FROM uploads.uploads
       WHERE root_upload_id = $2 AND md5(relative_id) = md5($1)
-        AND relative_id = $1`,
+        AND relative_id = $1
+      LIMIT 1`,
     [relative_id, root_upload_id],
   )
 

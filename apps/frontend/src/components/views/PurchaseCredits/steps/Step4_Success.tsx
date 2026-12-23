@@ -1,7 +1,7 @@
 'use client';
 
 import { Button, Card, ROUTES } from '@auto-drive/ui';
-import { PaymentMethod, USDC_DECIMALS } from '@auto-drive/models';
+import { IntentStatus, PaymentMethod, USDC_DECIMALS } from '@auto-drive/models';
 import { useQuery } from '@tanstack/react-query';
 import { formatEther } from 'viem';
 import { InfoRow } from '../atoms/InfoRow';
@@ -46,7 +46,7 @@ export const PurchaseStep4Success = ({
       : isUsdc
         ? formatUsdcAmount(BigInt(baseUnits), USDC_DECIMALS)
         : formatEther(BigInt(baseUnits));
-  const txHash = receipt?.txHash ?? context.txHash;
+  const txHash = receipt?.txHash;
 
   const sizeMB = context.sizeMB as number;
 
@@ -60,6 +60,39 @@ export const PurchaseStep4Success = ({
     const bytes = Number(s.creditSummary.uploadBytesRemaining);
     return bytes > 0 ? bytes : null;
   });
+
+  // The API returns an intent only to the user who created it.
+  if (receipt?.status !== IntentStatus.COMPLETED) {
+    return (
+      <Section title='Payment Status'>
+        <Card>
+          <div className='flex flex-col gap-3 p-4'>
+            {isLoading ? (
+              <p>Loading…</p>
+            ) : isError ? (
+              <p className='flex items-center gap-2'>
+                Could not load this payment.
+                <button
+                  type='button'
+                  className='text-sm underline'
+                  onClick={() => void refetch()}
+                >
+                  Retry
+                </button>
+              </p>
+            ) : (
+              <p>No completed payment to show.</p>
+            )}
+            <div className='flex gap-3'>
+              <a href={ROUTES.drive()} className='contents'>
+                <Button>Continue to Dashboard</Button>
+              </a>
+            </div>
+          </div>
+        </Card>
+      </Section>
+    );
+  }
 
   return (
     <div className='flex flex-col gap-4'>
@@ -79,23 +112,10 @@ export const PurchaseStep4Success = ({
                   label={`${currency} Paid`}
                   className='items-center font-bold'
                   value={
-                    <span className='flex items-center gap-2'>
-                      <span className='font-bold'>
-                        {amountPaid !== null
-                          ? `${amountPaid} ${currency}`
-                          : isLoading
-                            ? 'Loading…'
-                            : 'Unavailable'}
-                      </span>
-                      {isError && (
-                        <button
-                          type='button'
-                          className='text-sm underline'
-                          onClick={() => void refetch()}
-                        >
-                          Retry
-                        </button>
-                      )}
+                    <span className='font-bold'>
+                      {amountPaid !== null
+                        ? `${amountPaid} ${currency}`
+                        : 'Unavailable'}
                     </span>
                   }
                 />
@@ -108,7 +128,7 @@ export const PurchaseStep4Success = ({
                   label='Transaction Hash'
                   className='items-center font-bold'
                   value={
-                    typeof txHash === 'string' && txHash ? (
+                    txHash ? (
                       <CopiableText
                         text={txHash}
                         displayText={shortenString(txHash, 10)}

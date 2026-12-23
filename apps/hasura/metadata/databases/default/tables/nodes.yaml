@@ -5,32 +5,26 @@ select_permissions:
   - role: user
     permission:
       columns:
-        - root_cid
-        - head_cid
-        - cid
-        - encoded_node
-        - type
-        - piece_index
         - piece_offset
         - block_published_on
         - tx_published_on
       filter: {}
+      limit: 100
       allow_aggregations: true
+      query_root_fields: []
+      subscription_root_fields: []
     comment: ""
   - role: anonymous
     permission:
       columns:
-        - root_cid
-        - head_cid
-        - cid
-        - encoded_node
-        - type
-        - piece_index
         - piece_offset
         - block_published_on
         - tx_published_on
       filter: {}
+      limit: 100
       allow_aggregations: true
+      query_root_fields: []
+      subscription_root_fields: []
     comment: ""
 object_relationships:
   - name: root

@@ -1,3 +1,5 @@
+import { config } from '../../config.js'
+import { MAX_FOLDER_DEPTH } from '../../core/uploads/folderTree.js'
 import { autoDriveServers } from './servers.js'
 
 const customerReferenceHeader = {
@@ -27,7 +29,7 @@ export const uploads = {
                   mimeType: {
                     type: 'string',
                     description:
-                      'The MIME type of the file. Leave it out, or send null or false, when it is unknown.',
+                      'The MIME type of the file. Leave it out, or send null or false, when it is unknown. A string that is not a media type, or is longer than 255 characters, is stored as unknown. If the same file was uploaded before, it keeps the type it has.',
                   },
                   uploadOptions: {
                     $ref: '#/components/schemas/UploadOptions',
@@ -64,6 +66,7 @@ export const uploads = {
     '/uploads/folder': {
       post: {
         summary: 'Uploads - Create a new folder upload',
+        description: `The file tree lists every file and sub-folder. A folder can have at most ${config.express.uploadFolderMaxEntries} files and sub-folders, of which at most ${config.express.uploadFolderMaxSubFolders} can be sub-folders, nested at most ${MAX_FOLDER_DEPTH} levels deep. Upload a larger folder in parts, or as one archive.`,
         tags: ['Auto Drive API'],
         servers: autoDriveServers,
         parameters: [customerReferenceHeader],
@@ -75,7 +78,9 @@ export const uploads = {
                 properties: {
                   fileTree: { $ref: '#/components/schemas/FolderTree' },
                   uploadOptions: {
-                    $ref: '#/components/schemas/UploadOptions',
+                    description:
+                      'Not stored: a folder has no options of its own. Send them with each of its files.',
+                    allOf: [{ $ref: '#/components/schemas/UploadOptions' }],
                   },
                 },
                 required: ['fileTree'],
@@ -98,7 +103,16 @@ export const uploads = {
             },
           },
           '400': {
-            description: 'Invalid input',
+            description:
+              'Invalid input, or the folder has too many files or sub-folders or is nested too deep',
+          },
+          '402': {
+            description:
+              'No upload credits left, or the daily upload limit or the end user\'s upload quota is used up. A folder created before that can still be completed.',
+          },
+          '413': {
+            description:
+              'The request body is too large. It can hold 300 bytes for each file and sub-folder allowed.',
           },
           '500': {
             description: 'Failed to create upload',
@@ -136,7 +150,7 @@ export const uploads = {
                   mimeType: {
                     type: 'string',
                     description:
-                      'The MIME type of the file. Leave it out, or send null or false, when it is unknown.',
+                      'The MIME type of the file. Leave it out, or send null or false, when it is unknown. A string that is not a media type, or is longer than 255 characters, is stored as unknown. If the same file was uploaded before, it keeps the type it has.',
                   },
                   relativeId: {
                     type: 'string',

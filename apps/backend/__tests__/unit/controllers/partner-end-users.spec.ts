@@ -93,8 +93,9 @@ const OWN_FILES = [
   'GET /downloads/async/@me',
   'GET /downloads/async/:downloadId',
 ]
-// Routes that need no credential. Only GET /features/ reads one, where an end
-// user's counts as none (tryAuthenticate).
+// Routes that need no credential. Only GET /features/ and POST
+// /objects/:cid/report read one, where an end user's counts as none
+// (tryAuthenticate).
 const PUBLIC = [
   'GET /health',
   'GET /features/',
@@ -357,11 +358,7 @@ describe('Partner end users', () => {
 
       await roots()
 
-      expect(getRootObjects).toHaveBeenCalledWith(
-        { scope: 'global' },
-        undefined,
-        undefined,
-      )
+      expect(getRootObjects).toHaveBeenCalledWith({ scope: 'global' }, 100, 0)
     })
 
     it('refuses them on objects they do not own', async () => {

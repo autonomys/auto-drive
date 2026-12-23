@@ -8,6 +8,7 @@ import {
   AdminAccountDetails,
   ApiKey,
   CreateApiKeyInput,
+  ListedPartnerEndUser,
   ObjectSummary,
   OrganizationApiKeys,
   OrganizationInvitation,
@@ -451,13 +452,16 @@ export const createApiService = ({
       throw new Error('No session');
     }
 
-    const response = await fetch(`${apiBaseUrl}/intents/${intentId}`, {
-      cache: 'no-store',
-      headers: {
-        Authorization: `Bearer ${session.accessToken}`,
-        'X-Auth-Provider': session.authProvider,
+    const response = await fetch(
+      `${apiBaseUrl}/intents/${encodeURIComponent(intentId)}`,
+      {
+        cache: 'no-store',
+        headers: {
+          Authorization: `Bearer ${session.accessToken}`,
+          'X-Auth-Provider': session.authProvider,
+        },
       },
-    });
+    );
 
     if (!response.ok) {
       // Through toApiError like the rest: 410 is what the polling loop reads,
@@ -645,6 +649,20 @@ export const createApiService = ({
             ? { dailyUploadLimitBytes: null, acknowledgeNoDailyLimit: true }
             : { dailyUploadLimitBytes },
       },
+    ),
+  /**
+   * Organization admins: end users in the order they were first enrolled,
+   * removed ones included. With `search`, those whose customer reference or
+   * address contains it.
+   */
+  getOrganizationEndUsers: (
+    organizationId: string,
+    limit: number,
+    offset: number,
+    search: string,
+  ): Promise<{ endUsers: ListedPartnerEndUser[]; totalCount: number }> =>
+    adminRequest(
+      `${apiBaseUrl}/organizations/${encodeURIComponent(organizationId)}/end-users?${new URLSearchParams({ limit: String(limit), offset: String(offset), search })}`,
     ),
   /** Files uploaded with the organization's API keys, newest first. */
   getOrganizationFiles: (
@@ -990,8 +1008,18 @@ export const createApiService = ({
   },
 
   reportFile: async (headCid: string): Promise<void> => {
+    const session = await getAuthSession().catch(() => null);
+
     const response = await fetch(`${apiBaseUrl}/objects/${headCid}/report`, {
       method: 'POST',
+      headers: {
+        ...(session?.accessToken
+          ? {
+              Authorization: `Bearer ${session.accessToken}`,
+              'X-Auth-Provider': session.authProvider,
+            }
+          : {}),
+      },
     });
 
     if (!response.ok) {

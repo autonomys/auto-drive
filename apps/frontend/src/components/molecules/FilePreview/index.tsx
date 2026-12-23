@@ -13,11 +13,17 @@ import {
   NetworkId as AutoDriveNetworkId,
 } from '@auto-drive/ui';
 import { sanitizeHTML } from '../../../utils/sanitizeHTML';
-import { loadPlaintextBytes, DecryptionError, previewBlob } from './decode';
+import {
+  loadPlaintextBytes,
+  DecryptionError,
+  previewBlob,
+  MAX_PREVIEW_BYTES,
+  PreviewTooLargeError,
+} from './decode';
 
 const PREVIEW_FETCH_TIMEOUT_MS = 15_000;
 
-const MAX_PREVIEW_SIZE = BigInt(100 * 1024 * 1024); // 100 MB (preview cap)
+const MAX_PREVIEW_SIZE = BigInt(MAX_PREVIEW_BYTES);
 
 export const FilePreview = ({ metadata }: { metadata: OffchainMetadata }) => {
   const { network, api } = useNetwork();
@@ -214,6 +220,17 @@ export const FilePreview = ({ metadata }: { metadata: OffchainMetadata }) => {
           // would bring back the password prompt, so say what happened.
           if (isEncrypted) {
             setError('Preview timed out');
+          } else {
+            setIsFilePreview(false);
+          }
+          setLoading(false);
+          return;
+        }
+        if (error instanceof PreviewTooLargeError) {
+          // As for a file stored over the cap, except that hiding an encrypted
+          // file's preview would bring back the password prompt.
+          if (isEncrypted) {
+            setError(error.message);
           } else {
             setIsFilePreview(false);
           }

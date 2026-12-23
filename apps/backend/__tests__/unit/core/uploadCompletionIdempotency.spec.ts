@@ -152,9 +152,9 @@ describe('UploadsUseCases.completeUpload idempotency', () => {
     expect(processing).not.toHaveBeenCalled()
   })
 
-  // A re-drive is a removeNodeByRootCid plus a full node re-insert, so it is
-  // rate-limited to the recovery sweep's window; a client retrying in a loop must
-  // not multiply that against a large object.
+  // A re-drive reads every node of the object back out of the blockstore, so
+  // it is rate-limited to the recovery sweep's window; a client retrying in a
+  // loop must not multiply that against a large object.
   it('does not re-drive migration for an upload that just started migrating', async () => {
     jest
       .spyOn(uploadsRepository, 'getUploadEntryById')
@@ -264,6 +264,61 @@ describe('UploadsUseCases.completeUpload idempotency', () => {
         UploadsUseCases.completeUpload(mockUser, upload.id),
       ).rejects.toThrow(ObjectNotFoundError)
     })
+  })
+
+  // Migration removes the upload once it has copied the nodes out, so a retry
+  // that read the row as MIGRATING just before then finds no root node.
+  it('answers the CID from the record when migration removed the upload mid-retry', async () => {
+    jest
+      .spyOn(uploadsRepository, 'getUploadEntryById')
+      .mockResolvedValueOnce(upload)
+      .mockResolvedValue(null)
+    jest
+      .spyOn(completedUploadsRepository, 'getCompletedUpload')
+      .mockResolvedValue({ cid: CID } as any)
+    jest
+      .spyOn(BlockstoreUseCases, 'getUploadCID')
+      .mockRejectedValue(
+        new UnrecoverableUploadError('Upload not found', upload.id),
+      )
+    jest.spyOn(uploadsRepository, 'getUploadAgeMs').mockResolvedValue(null)
+
+    await expect(
+      UploadsUseCases.completeUpload(mockUser, upload.id),
+    ).resolves.toBe(CID)
+  })
+
+  // Without a record the upload is gone, so the client gets a 404, not a 500.
+  it('reports a not-found upload when migration removed it mid-retry', async () => {
+    jest
+      .spyOn(uploadsRepository, 'getUploadEntryById')
+      .mockResolvedValueOnce(upload)
+      .mockResolvedValue(null)
+    jest
+      .spyOn(BlockstoreUseCases, 'getUploadCID')
+      .mockRejectedValue(
+        new UnrecoverableUploadError('Upload not found', upload.id),
+      )
+
+    await expect(
+      UploadsUseCases.completeUpload(mockUser, upload.id),
+    ).rejects.toBeInstanceOf(ObjectNotFoundError)
+  })
+
+  // A MIGRATING row without a single root node is broken, not gone.
+  it('keeps the error when the row is still there', async () => {
+    jest
+      .spyOn(uploadsRepository, 'getUploadEntryById')
+      .mockResolvedValue(upload)
+    const broken = new UnrecoverableUploadError(
+      'Invalid number of blockstore entries',
+      upload.id,
+    )
+    jest.spyOn(BlockstoreUseCases, 'getUploadCID').mockRejectedValue(broken)
+
+    await expect(
+      UploadsUseCases.completeUpload(mockUser, upload.id),
+    ).rejects.toBe(broken)
   })
 
   // The winner can fail fast (insufficient credits, a gap in the stored parts)

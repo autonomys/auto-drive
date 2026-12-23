@@ -58,9 +58,9 @@ type PutObjectResult = PutObjectCommandResult & { Cid: string }
  *
  *  `Location` is intentionally omitted here. Per the S3 spec it is the absolute
  *  URL of the new object, which depends on the public endpoint the client used
- *  (the dedicated S3 subdomain vs. the legacy /s3 path). That is request/host
- *  state the HTTP layer owns, so it is built in `completeMultipartUploadHandler`
- *  and this use case stays host-agnostic. */
+ *  (the dedicated S3 subdomain, or `/s3` when Express is reached directly).
+ *  That is request/host state the HTTP layer owns, so it is built in
+ *  `completeMultipartUploadHandler` and this use case stays host-agnostic. */
 type CompleteMultipartUploadResult = Omit<
   CompleteMultipartUploadCommandResult,
   'Location'

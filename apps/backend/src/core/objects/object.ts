@@ -12,6 +12,7 @@ import {
   isAdminUser,
   ObjectTag,
   FileDownload,
+  isPartnerEndUser,
 } from '@auto-drive/models'
 import {
   metadataRepository,
@@ -35,12 +36,14 @@ import { err, ok, Result } from 'neverthrow'
 import { FileGateway } from '../../infrastructure/services/dsn/fileGateway/index.js'
 import { config } from '../../config.js'
 import {
+  BadRequestError,
   ForbiddenError,
   IllegalContentError,
   NotAcceptableError,
   ObjectNotFoundError,
   PaymentRequiredError,
 } from '../../errors/index.js'
+import { reviewQueueAlerts } from './reviewQueueAlerts.js'
 
 const logger = createLogger('useCases:objects:object')
 
@@ -268,10 +271,12 @@ const getObjectInformation = async (
 }
 
 const shareObject = async (
-  executor: User,
+  executor: UserWithOrganization,
   cid: string,
   publicId: string,
-): Promise<Result<void, ForbiddenError | ObjectNotFoundError>> => {
+): Promise<
+  Result<void, BadRequestError | ForbiddenError | ObjectNotFoundError>
+> => {
   logger.debug(
     'Attempting to share object (cid=%s) with user (publicId=%s)',
     cid,
@@ -293,7 +298,8 @@ const shareObject = async (
   }
 
   const user = await AuthManager.getUserFromPublicId(publicId)
-  if (!user) {
+  // A deleted account is still found, with no organization.
+  if (!user?.organizationId) {
     logger.warn(
       'Failed to share object - target user not found (publicId=%s)',
       publicId,
@@ -307,6 +313,29 @@ const shareObject = async (
       publicId,
     )
     return err(new ObjectNotFoundError('User public ID is required'))
+  }
+
+  if (
+    user.oauthProvider === executor.oauthProvider &&
+    user.oauthUserId === executor.oauthUserId
+  ) {
+    return err(new BadRequestError('An object cannot be shared with yourself'))
+  }
+
+  // A partner end user's downloads of files shared with them are charged to
+  // the partner (downloadObjectByUser), so only the partner shares with them.
+  // Anyone else is answered exactly as for an unknown public ID.
+  const isOwnPartner =
+    executor.organizationId === user.organizationId &&
+    !isPartnerEndUser(executor)
+  if (isPartnerEndUser(user) && !isOwnPartner) {
+    logger.warn(
+      'User (%s) attempted to share object with a partner end user it does not manage (cid=%s, publicId=%s)',
+      executor.oauthUserId,
+      cid,
+      publicId,
+    )
+    return err(new ObjectNotFoundError('User not found'))
   }
 
   await OwnershipUseCases.setUserAsOwner(user, cid)
@@ -686,7 +715,9 @@ const downloadPublishedObject = async (
   }
 
   const user = await AuthManager.getUserFromPublicId(publishedObject.publicId)
-  if (!user) {
+  // A deleted creator is still found, with no organization and so no
+  // account to charge the download to.
+  if (!user?.organizationId) {
     logger.warn(
       'User not found or has no account (publicId=%s)',
       publishedObject.publicId,
@@ -796,7 +827,7 @@ const checkArchivalStatusForObjects = async (
 }
 
 // A head_cid can span several metadata rows (one per root_cid) with
-// diverging tags, and getMetadata returns an arbitrary one — so don't guard
+// diverging tags, and getMetadata returns only the first one, so don't guard
 // the updates on a single row's tags here. The repository updates are
 // per-row idempotent (dedup in addTag's SQL, array_remove is a no-op for
 // absent tags), making both calls safe to run unconditionally.
@@ -866,15 +897,40 @@ const unbanObject = async (
   return ok()
 }
 
-const reportObject = async (cid: string) => {
+// The review queue lists reported files that are neither banned nor dismissed.
+const REVIEW_QUEUE_TAGS = {
+  include: [ObjectTag.ToBeReviewed],
+  exclude: [ObjectTag.Banned, ObjectTag.ReportDismissed],
+}
+
+const isAwaitingReview = (cid: string) =>
+  metadataRepository.hasTagIncludeExclude(
+    cid,
+    REVIEW_QUEUE_TAGS.include,
+    REVIEW_QUEUE_TAGS.exclude,
+  )
+
+const reportObject = async (cid: string, reporter: User | null) => {
   logger.debug('Attempting to report object (cid=%s)', cid)
-  // Clear any earlier dismissal first: a file that was reported, dismissed by an
-  // admin, and then reported again must re-surface in the review queue. Without
-  // this the lingering `report-dismissed` tag would keep it hidden forever.
-  await ObjectUseCases.removeTag(cid, ObjectTag.ReportDismissed)
+  const wasAwaitingReview = await isAwaitingReview(cid)
+  // A file that was reported, dismissed by an admin, and then reported again
+  // by a signed-in user must re-surface in the review queue, so that report
+  // clears the dismissal. A signed-out report leaves the dismissal in place.
+  if (reporter) {
+    await ObjectUseCases.removeTag(cid, ObjectTag.ReportDismissed)
+  } else if (await metadataRepository.hasTag(cid, ObjectTag.ReportDismissed)) {
+    logger.info('Signed-out report left a dismissed object as is (cid=%s)', cid)
+    return
+  }
   await ObjectUseCases.addTag(cid, ObjectTag.ToBeReviewed)
 
   logger.info('Object reported successfully (cid=%s)', cid)
+
+  // Only the report that puts a file in the queue is announced, so reporting
+  // the same file again and again adds nothing to the next alert.
+  if (!wasAwaitingReview && (await isAwaitingReview(cid))) {
+    reviewQueueAlerts.add({ cid, reporterSignedIn: reporter !== null })
+  }
 }
 
 const dismissReport = async (
@@ -964,8 +1020,8 @@ const getToBeReviewedList = async (
   }
 
   const metadata = await metadataRepository.getMetadataByTagIncludeExclude(
-    [ObjectTag.ToBeReviewed],
-    [ObjectTag.Banned, ObjectTag.ReportDismissed],
+    REVIEW_QUEUE_TAGS.include,
+    REVIEW_QUEUE_TAGS.exclude,
     limit,
     offset,
   )

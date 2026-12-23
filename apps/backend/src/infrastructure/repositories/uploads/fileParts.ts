@@ -104,14 +104,6 @@ const getReceivedParts = async (
   return { indices, bytes: Number(bytes) }
 }
 
-const deleteChunksByUploadId = async (uploadId: string): Promise<void> => {
-  const db = await getDatabase()
-
-  await db.query('DELETE FROM uploads.file_parts WHERE upload_id = $1', [
-    uploadId,
-  ])
-}
-
 export const filePartsRepository = {
   addChunk,
   getChunksByUploadId,
@@ -119,5 +111,4 @@ export const filePartsRepository = {
   getPartIndicesGreaterThan,
   getUploadFilePartsSize,
   getReceivedParts,
-  deleteChunksByUploadId,
 }
