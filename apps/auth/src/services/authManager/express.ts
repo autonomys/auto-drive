@@ -8,8 +8,13 @@ import {
 } from '@auto-drive/models'
 import { OrganizationsUseCases, UsersUseCases } from '../../useCases/index.js'
 import { AuthManager } from './index.js'
-import { CustomJWTAuth } from './providers/custom.js'
+import {
+  CUSTOM_JWT_PROVIDER,
+  CustomJWTAuth,
+  InvalidTokenError,
+} from './providers/custom.js'
 import { Web3SignInRefused } from './providers/web3.js'
+import { ApiKeyError } from '../../errors/apikeys.js'
 import { config } from '../../config.js'
 import { createLogger } from '../../drivers/logger.js'
 
@@ -46,6 +51,45 @@ const refusePartnerEndUser = async (
   }
   res.status(403).json({ error: 'Not available to partner end users' })
   return true
+}
+
+/**
+ * Whether a lookup failed without judging the credential, as when the database
+ * connection drops. Only API keys and session tokens can tell: the other
+ * providers throw the same errors for a refusal as for a failure.
+ */
+const isLookupFailure = (provider: string, error: unknown): boolean =>
+  (provider === 'apikey' && !(error instanceof ApiKeyError)) ||
+  (provider === CUSTOM_JWT_PROVIDER && !(error instanceof InvalidTokenError))
+
+/** Looks the credential up, once more if the first lookup failed. */
+const lookUpCredential = async (
+  provider: string,
+  accessToken: string,
+): Promise<OAuthUser> => {
+  try {
+    return await AuthManager.getUserFromAccessToken(provider, accessToken)
+  } catch (error) {
+    if (!isLookupFailure(provider, error)) throw error
+    logger.warn('Credential lookup failed, trying again', error)
+    return AuthManager.getUserFromAccessToken(provider, accessToken)
+  }
+}
+
+const answerFailedLookup = (
+  res: Response,
+  provider: string,
+  error: unknown,
+) => {
+  if (isLookupFailure(provider, error)) {
+    res.status(503).json({ error: 'Authentication service unavailable' })
+    return
+  }
+  res.status(401).json({
+    error: 'Failed to authenticate user',
+    // Only for a wallet sign-in whose signature verified.
+    ...(error instanceof Web3SignInRefused && { reason: error.reason }),
+  })
 }
 
 export const handleAuth = async (
@@ -100,22 +144,12 @@ export const handleAuthIgnoreOnboarding = async (
     return null
   }
 
-  let reason: string | undefined
-  const oauthUser = await AuthManager.getUserFromAccessToken(
-    provider,
-    accessToken,
-  ).catch((e) => {
-    logger.error('Failed to get user from access token', e)
-    // Only for a wallet sign-in whose signature verified.
-    if (e instanceof Web3SignInRefused) reason = e.reason
-    return null
-  })
-
-  if (!oauthUser) {
-    res.status(401).json({
-      error: 'Failed to authenticate user',
-      ...(reason && { reason }),
-    })
+  let oauthUser: OAuthUser
+  try {
+    oauthUser = await lookUpCredential(provider, accessToken)
+  } catch (error) {
+    logger.error('Failed to get user from access token', error)
+    answerFailedLookup(res, provider, error)
     return null
   }
 
@@ -160,18 +194,12 @@ export const handleAdminAuth = async (
     return false
   }
 
-  const oauthUser = await AuthManager.getUserFromAccessToken(
-    provider,
-    accessToken,
-  ).catch((e) => {
-    logger.error(e)
-    return null
-  })
-
-  if (!oauthUser) {
-    res.status(401).json({
-      error: 'Failed to authenticate user',
-    })
+  let oauthUser: OAuthUser
+  try {
+    oauthUser = await lookUpCredential(provider, accessToken)
+  } catch (error) {
+    logger.error('Failed to get user from access token', error)
+    answerFailedLookup(res, provider, error)
     return false
   }
 
