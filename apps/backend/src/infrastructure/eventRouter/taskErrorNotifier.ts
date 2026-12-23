@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { config } from '../../config.js'
+import { redactConfiguredUrls } from '../../shared/utils/redactUrls.js'
 import { createLogger } from '../drivers/logger.js'
 import { slackNotifier } from '../services/slack/index.js'
 
@@ -103,6 +104,10 @@ const clamp = (text: string, limit: number) =>
  */
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim()
 
+// slackNotifier.send redacts too, but only whole URLs: one that a clamp cuts
+// short no longer matches, so this has to come before the clamps.
+const reasonOf = (error: string) => oneLine(redactConfiguredUrls(error))
+
 /**
  * Best-effort identifier for the thing that failed, so an alert points at
  * something actionable rather than just a task name.
@@ -148,7 +153,7 @@ const formatBatch = (failures: PendingFailure[], dropped: number) => {
     [
       `[${queue}] ${task.id} ${subjectOf(task)}`,
       task.error
-        ? `  reason: ${clamp(oneLine(task.error), MAX_REASON_CHARS)}`
+        ? `  reason: ${clamp(reasonOf(task.error), MAX_REASON_CHARS)}`
         : '  reason: <not recorded>',
     ].join('\n'),
   )
