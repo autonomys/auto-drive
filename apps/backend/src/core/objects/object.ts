@@ -26,6 +26,7 @@ import { AuthManager } from '../../infrastructure/services/auth/index.js'
 import { publishedObjectsRepository } from '../../infrastructure/repositories/objects/publishedObjects.js'
 import { v4 } from 'uuid'
 import { downloadService } from '../../infrastructure/services/download/index.js'
+import { getFolderContents } from './files/nodeComposer.js'
 import { createLogger } from '../../infrastructure/drivers/logger.js'
 import { EventRouter } from '../../infrastructure/eventRouter/index.js'
 import { createTask } from '../../infrastructure/eventRouter/tasks.js'
@@ -506,6 +507,19 @@ const populateCaches = async (cid: string, signal?: AbortSignal) => {
     }
 
     if (signal?.aborted) return
+
+    const entry = await metadataRepository.getMetadata(cid)
+    if (
+      entry?.metadata.type === 'folder' &&
+      BigInt(entry.metadata.totalSize) > config.cache.maxPrebuiltZipSize
+    ) {
+      const { files } = await getFolderContents(cid)
+      const fileCids = new Set([...files.values()].map((file) => file.cid))
+      for (const fileCid of fileCids) {
+        await ObjectUseCases.populateCaches(fileCid, signal)
+      }
+      return
+    }
 
     const stream = await downloadService.download(cid)
 

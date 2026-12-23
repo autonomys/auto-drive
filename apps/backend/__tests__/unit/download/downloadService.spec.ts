@@ -91,11 +91,15 @@ describe('download service single retrieval per CID', () => {
   // The first retrieval reads from `source`; any later one gets a fresh copy of
   // `data`, so a test that expects a single retrieval fails on the call count
   // rather than hanging.
-  const mockSource = (cid: string, source: Readable) => {
+  const mockSource = (
+    cid: string,
+    source: Readable,
+    type: 'file' | 'folder' = 'file',
+  ) => {
     jest
       .spyOn(ObjectUseCases, 'getMetadata')
       .mockResolvedValue(
-        ok({ dataCid: cid, type: 'file', totalSize: data.length } as never),
+        ok({ dataCid: cid, type, totalSize: data.length } as never),
       )
     const sources = [source]
     const retrieveObject = jest
@@ -158,6 +162,42 @@ describe('download service single retrieval per CID', () => {
     preview.destroy()
     const later = downloadService.download(cid)
     await settleCacheLookups()
+    source.end(data)
+
+    expect(await readAll(await later)).toEqual(data)
+    expect(await downloadService.status(cid)).toBe(DownloadStatus.Cached)
+    expect(retrieveObject).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops reading a folder when its only client leaves, and keeps nothing', async () => {
+    const cid = `single-flight-folder-${v4()}`
+    const source = new PassThrough()
+    const { retrieveObject } = mockSource(cid, source, 'folder')
+
+    const abandoned = await downloadService.download(cid)
+    source.write(data.subarray(0, 5))
+    abandoned.destroy()
+    const next = downloadService.download(cid)
+
+    expect(await readAll(await next)).toEqual(data)
+    expect(source.destroyed).toBe(true)
+    expect(retrieveObject).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps reading a folder for a request that waits after the first client leaves', async () => {
+    const cid = `single-flight-folder-waiting-${v4()}`
+    const source = new PassThrough()
+    const { retrieveObject, settleCacheLookups } = mockSource(
+      cid,
+      source,
+      'folder',
+    )
+
+    const abandoned = await downloadService.download(cid)
+    const later = downloadService.download(cid)
+    await settleCacheLookups()
+    abandoned.destroy()
+    await new Promise((resolve) => setImmediate(resolve))
     source.end(data)
 
     expect(await readAll(await later)).toEqual(data)
