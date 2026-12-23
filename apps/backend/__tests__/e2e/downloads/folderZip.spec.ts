@@ -188,7 +188,7 @@ describe('folder downloads', () => {
   })
 
   it('stops reading the folder when the client leaves', async () => {
-    const { cid } = await uploadAlbum()
+    const { cid, contents } = await uploadAlbum()
     const notesCid = await getChild(await getChild(cid, 'a'), 'notes.txt')
     const download = downloadService.download
     let openNotes = () => {}
@@ -222,6 +222,10 @@ describe('folder downloads', () => {
       notesCid,
     ])
     expect(await downloadService.status(cid)).toBe(DownloadStatus.NotCached)
+
+    // The file that was being opened as the client left is not held up.
+    jest.mocked(downloadService.download).mockRestore()
+    await expectAlbum(await get(`/downloads/${cid}`), contents)
   })
 
   describe('filling the cache after an upload', () => {

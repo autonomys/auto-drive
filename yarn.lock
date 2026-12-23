@@ -187,10 +187,12 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@autonomys/asynchronous@npm:1.7.0, @autonomys/asynchronous@npm:^1.7.0":
-  version: 1.7.0
-  resolution: "@autonomys/asynchronous@npm:1.7.0"
-  checksum: 10c0/76445fd773fd1472a2079d89f96b5589721765ecb8f9b0cca8b54cc7e8a83a66584c3ad1a82dbdc0446fc11b431b3a3eff39c77b4c4fdd34881a11ba8c68fbd4
+"@autonomys/asynchronous@npm:1.8.0":
+  version: 1.8.0
+  resolution: "@autonomys/asynchronous@npm:1.8.0"
+  dependencies:
+    buffer: "npm:^6.0.3"
+  checksum: 10c0/c0b91572d1a9cabb03d69a7d117ee766b47d827cb72be04db0a8075600a7cd8e6aca23d837f3ad780459a8fbb95cd39525b50d3e290a48e10699fc7ea84f1bb3
   languageName: node
   linkType: hard
 
@@ -209,6 +211,13 @@ __metadata:
   dependencies:
     stream-fork: "npm:^1.0.5"
   checksum: 10c0/16a1f2e7d58ae06e6899ca47c734ca85dad7cd63a59acfa1f9b964c0c901470577ace700fdedbaf2e22b0be454c55c08d738cdcaec33874e4f8a7716a36d766e
+  languageName: node
+  linkType: hard
+
+"@autonomys/asynchronous@npm:^1.7.0":
+  version: 1.7.0
+  resolution: "@autonomys/asynchronous@npm:1.7.0"
+  checksum: 10c0/76445fd773fd1472a2079d89f96b5589721765ecb8f9b0cca8b54cc7e8a83a66584c3ad1a82dbdc0446fc11b431b3a3eff39c77b4c4fdd34881a11ba8c68fbd4
   languageName: node
   linkType: hard
 
@@ -10910,7 +10919,7 @@ __metadata:
     "@auto-drive/models": "workspace:*"
     "@auto-drive/s3": "workspace:*"
     "@auto-files/rpc-apis": "workspace:*"
-    "@autonomys/asynchronous": "npm:1.7.0"
+    "@autonomys/asynchronous": "npm:1.8.0"
     "@autonomys/auto-consensus": "npm:1.7.0"
     "@autonomys/auto-dag-data": "npm:1.7.0"
     "@autonomys/auto-drive": "npm:1.7.0"

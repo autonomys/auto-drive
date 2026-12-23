@@ -23,7 +23,7 @@
     "@auto-drive/models": "workspace:*",
     "@auto-drive/s3": "workspace:*",
     "@auto-files/rpc-apis": "workspace:*",
-    "@autonomys/asynchronous": "1.7.0",
+    "@autonomys/asynchronous": "1.8.0",
     "@autonomys/auto-consensus": "1.7.0",
     "@autonomys/auto-dag-data": "1.7.0",
     "@autonomys/auto-drive": "1.7.0",
