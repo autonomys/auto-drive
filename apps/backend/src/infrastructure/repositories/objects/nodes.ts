@@ -82,40 +82,44 @@ const saveMissingNodes = async (
     'cid' | 'root_cid' | 'head_cid' | 'type' | 'encoded_node'
   >[],
 ) => {
-  // Same reason as saveNodes: VALUES over an empty list is not valid SQL.
   if (nodes.length === 0) return
 
   const db = await getDatabase()
 
+  // Parameters, not pg-format: it escapes the node data one character at a time,
+  // which blocks the event loop for longer than the query takes.
   return db.query({
-    text: pgFormat(
-      `WITH v (cid, root_cid, head_cid, type, encoded_node) AS (VALUES %L),
-       restored AS (
-         UPDATE nodes n
-         SET encoded_node = v.encoded_node
-         FROM v
-         WHERE n.root_cid = v.root_cid
-           AND n.cid = v.cid
-           AND n.head_cid = v.head_cid
-           AND n.encoded_node IS NULL
-       )
-       INSERT INTO nodes (cid, root_cid, head_cid, type, encoded_node)
-       SELECT v.cid, v.root_cid, v.head_cid, v.type, v.encoded_node
-       FROM v
-       WHERE NOT EXISTS (
-         SELECT 1 FROM nodes n
-         WHERE n.root_cid = v.root_cid
-           AND n.cid = v.cid
-           AND n.head_cid = v.head_cid
-       )`,
-      nodes.map((node) => [
-        node.cid,
-        node.root_cid,
-        node.head_cid,
-        node.type,
-        node.encoded_node,
-      ]),
-    ),
+    text: `
+      WITH v AS (
+        SELECT *
+        FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[])
+          AS u(cid, root_cid, head_cid, type, encoded_node)
+      ),
+      restored AS (
+        UPDATE nodes n
+        SET encoded_node = v.encoded_node
+        FROM v
+        WHERE n.root_cid = v.root_cid
+          AND n.cid = v.cid
+          AND n.head_cid = v.head_cid
+          AND n.encoded_node IS NULL
+      )
+      INSERT INTO nodes (cid, root_cid, head_cid, type, encoded_node)
+      SELECT v.cid, v.root_cid, v.head_cid, v.type, v.encoded_node
+      FROM v
+      WHERE NOT EXISTS (
+        SELECT 1 FROM nodes n
+        WHERE n.root_cid = v.root_cid
+          AND n.cid = v.cid
+          AND n.head_cid = v.head_cid
+      )`,
+    values: [
+      nodes.map((node) => node.cid),
+      nodes.map((node) => node.root_cid),
+      nodes.map((node) => node.head_cid),
+      nodes.map((node) => node.type),
+      nodes.map((node) => node.encoded_node),
+    ],
   })
 }
 
@@ -534,8 +538,7 @@ const getFullyArchivedHeadCids = async (
  *
  * Roots that still have a blockstore row are excluded: their migration has
  * not completed (removeUploadArtifacts runs after the nodes are written), so
- * the node set may be partial, and a migration re-drive deletes and
- * re-inserts it.
+ * the node set may be partial until a migration re-drive adds the rest.
  *
  * Objects where every unpublished node has `encoded_node IS NULL`
  * (i.e. archived before publishing completed) are excluded — they
