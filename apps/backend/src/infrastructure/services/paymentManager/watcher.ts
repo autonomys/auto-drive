@@ -1,6 +1,5 @@
 import {
   Abi,
-  BaseError,
   ContractEventName,
   createPublicClient,
   http,
@@ -15,6 +14,7 @@ import { IntentMispaymentReason, PaymentMethod } from '@auto-drive/models'
 import { createLogger } from '../../drivers/logger.js'
 import { IntentsUseCases } from '../../../core/users/intents.js'
 import { safeCallback } from '../../../shared/utils/safe.js'
+import { describeViemError } from '../../../shared/utils/redactUrls.js'
 import { slackNotifier } from '../slack/index.js'
 
 /**
@@ -131,15 +131,6 @@ const EVENT_POLL_INTERVAL_MS = 4_000
 const MAX_LOG_RANGE_BLOCKS = 500n
 
 const POLL_FAILURE_ALERT_AFTER_MS = 5 * 60_000
-
-// viem's full message lists the request URL, which can carry credentials, so
-// Slack gets only the summary and the node's reason.
-const describePollError = (error: unknown) => {
-  if (error instanceof BaseError) {
-    return [error.shortMessage, error.details].filter(Boolean).join(' ')
-  }
-  return error instanceof Error ? error.message : String(error)
-}
 
 const minutes = (ms: number) => Math.round(ms / 60_000)
 
@@ -399,7 +390,7 @@ export const createPaymentWatcher = <
       title: `:warning: ${chain.name} payment watcher cannot read payment events`,
       details:
         `Every poll has failed for ${minutes(failingForMs)} minutes.\n` +
-        `Last error: ${describePollError(error)}\n` +
+        `Last error: ${describeViemError(error)}\n` +
         `Once the RPC answers, the watcher reads from ${resumeFrom}, so ` +
         'nothing is missed while this worker keeps running. A restart only ' +
         `looks back ${lookbackBlocks} blocks.`,

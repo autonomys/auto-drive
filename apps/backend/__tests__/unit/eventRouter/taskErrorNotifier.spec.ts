@@ -127,6 +127,56 @@ describe('taskErrorNotifier', () => {
   // `reason:` is one line in a list of them. An Error carrying a stack, or a
   // wrapped RPC error, arrives with its own newlines and breaks that layout —
   // pushing the rest of the batch down the message.
+  describe('endpoint URLs in a reason', () => {
+    const KEY = 'fake-provider-key-7f3a9c'
+    const URL = `https://rpc.example.org/v2/${KEY}`
+    const originalEndpoint = process.env.ETH_CHAIN_ENDPOINT
+
+    beforeEach(() => {
+      process.env.ETH_CHAIN_ENDPOINT = URL
+      send.mockRestore()
+    })
+
+    afterEach(() => {
+      if (originalEndpoint === undefined) {
+        delete process.env.ETH_CHAIN_ENDPOINT
+      } else {
+        process.env.ETH_CHAIN_ENDPOINT = originalEndpoint
+      }
+    })
+
+    const postedText = async (count: number, error: string) => {
+      const post = jest
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async () => new Response('ok'))
+      for (let i = 0; i < count; i++) {
+        await handleFailedTask('payment-errors', failedTask({ error }))
+      }
+      await flushTaskErrorAlerts()
+      const { body } = post.mock.calls[0][1] as { body: string }
+      post.mockRestore()
+      return JSON.parse(body).text as string
+    }
+
+    it('sends no part of a key when the reason is cut inside the URL', async () => {
+      const text = await postedText(1, `${'x'.repeat(450)} ${URL}`)
+
+      expect(text).toContain('rpc.example.org')
+      expect(text).not.toContain('fake')
+    })
+
+    it('sends no part of a key wherever the body is cut', async () => {
+      config.slack.alertMaxItems = 100
+      for (let padding = 0; padding < 150; padding++) {
+        const error = `${'x'.repeat(padding)} URL: ${URL} Status: 429`
+        const text = await postedText(100, error)
+
+        expect(text).toContain('see logs')
+        expect(text).not.toContain('fake')
+      }
+    })
+  })
+
   it('keeps a multi-line reason on one line', async () => {
     await handleFailedTask(
       'publish-errors',
