@@ -25,6 +25,7 @@ See `.env.sample` for required configuration including:
 - `JWT_SECRET` - Base64-encoded JWT secret
 - `API_SECRET` - Admin API authentication secret
 - `SESSION_EXCHANGE_SECRET` - Secret shared with the web app's server, for Google, Discord and GitHub sign-in
+- `GOOGLE_AUTH_CLIENT_ID`, `DISCORD_AUTH_CLIENT_ID`, `GITHUB_AUTH_CLIENT_ID`, `GITHUB_AUTH_CLIENT_SECRET` - The web app's OAuth clients. Sign-in takes only tokens issued to them
 
 ## Testing
 

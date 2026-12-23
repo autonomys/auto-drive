@@ -23,6 +23,8 @@ aws lambda update-function-code \
   --region us-east-2
 ```
 
+Set any environment variable a new version needs before deploying it: in Terraform for production, and in the auth secrets for staging. Google, Discord and GitHub sign-in need `SESSION_EXCHANGE_SECRET`, `GOOGLE_AUTH_CLIENT_ID`, `DISCORD_AUTH_CLIENT_ID`, `GITHUB_AUTH_CLIENT_ID` and `GITHUB_AUTH_CLIENT_SECRET`, each with the web app's value for that environment. Without them, that provider's sign-ins are refused, admins' included.
+
 ### Infrastructure changes
 
 Lambda configuration (runtime, memory, env vars, IAM, API Gateway) is managed in Terraform. See `resources/terraform/auto-drive-production/auth.tf` in the `infra` repo.
@@ -35,24 +37,26 @@ Lambda configuration (runtime, memory, env vars, IAM, API Gateway) is managed in
 
 The service supports multiple authentication providers.
 
-Google, Discord and GitHub tokens are accepted only at `POST /users/@me/accessToken`, and only from the web app's server, which sends the secret it shares with this service (`SESSION_EXCHANGE_SECRET`) in the `X-Session-Exchange-Secret` header. Anywhere else, or without the secret, they get 401. After signing in, clients use the session token (`custom-jwt`); programs use an API key.
+Google, Discord and GitHub tokens are accepted only at `POST /users/@me/accessToken`, and only from the web app's server, which sends the secret it shares with this service (`SESSION_EXCHANGE_SECRET`) in the `X-Session-Exchange-Secret` header. Anywhere else, or without the secret, they get 401. They must also have been issued to the web app's OAuth client for that provider (`GOOGLE_AUTH_CLIENT_ID`, `DISCORD_AUTH_CLIENT_ID`, `GITHUB_AUTH_CLIENT_ID`): a token issued to any other client gets 401, and so does every token of a provider whose client is not set. After signing in, clients use the session token (`custom-jwt`); programs use an API key.
 
 ### 1. **Google OAuth**
 
 - Uses Google OAuth2 API
-- Validates access tokens via `https://www.googleapis.com/oauth2/v1/userinfo`
+- Checks via `https://oauth2.googleapis.com/tokeninfo` that the access token's `aud` is `GOOGLE_AUTH_CLIENT_ID`
+- Reads the user from `https://www.googleapis.com/oauth2/v1/userinfo`
 - Extracts user email as username and profile picture as avatar
 
 ### 2. **Discord OAuth**
 
 - Uses Discord API
-- Validates access tokens via `https://discord.com/api/users/@me`
-- Fetches username and avatar from Discord profile
+- Validates access tokens via `https://discord.com/api/v10/oauth2/@me`, whose `application.id` must be `DISCORD_AUTH_CLIENT_ID`
+- Fetches username and avatar from the same response, which needs the `identify` scope
 
 ### 3. **GitHub OAuth**
 
 - Uses GitHub API
-- Validates access tokens via `https://api.github.com/user`
+- Validates access tokens via `POST https://api.github.com/applications/{GITHUB_AUTH_CLIENT_ID}/token`, with the client's ID and secret; anything but 200 is refused
+- Each request to Google, Discord or GitHub times out after 5 seconds
 - Uses GitHub login as username and avatar URL from profile
 
 ### 4. **Web3 Wallet (SIWE)**
@@ -93,6 +97,8 @@ Environment variables:
 - `JWT_SECRET_ALGORITHM`: JWT algorithm (default: RS256)
 - `API_SECRET`: Secret for admin API authentication
 - `SESSION_EXCHANGE_SECRET`: Secret shared with the web app's server, for exchanging Google, Discord and GitHub tokens for a session. Set the same value in the web app, where it is a server-side variable and must never get a `NEXT_PUBLIC_` name. Use a value of its own, not `API_SECRET`'s. When it is not set, the service logs a warning at startup and refuses those sign-ins; wallet sign-in, API keys and existing sessions don't need it
+- `GOOGLE_AUTH_CLIENT_ID`, `DISCORD_AUTH_CLIENT_ID`, `GITHUB_AUTH_CLIENT_ID`: The web app's OAuth client IDs, the same values as in the web app. Each environment (production, staging, local) has its own. Sign-in with a provider whose ID is not set is refused, and the service logs a warning at startup
+- `GITHUB_AUTH_CLIENT_SECRET`: The GitHub client's secret, the same value as in the web app. GitHub tokens are checked with it; unset, GitHub sign-in is refused. To rotate it, set the new secret in both the web app and here before deleting the old one on GitHub. `Failed to check token: 401` in the log means GitHub refused the client ID or secret; 404 means it doesn't know the token
 - `REVOKE_TOKEN_EMITTED_BEFORE_IN_SECONDS`: Tokens issued before this time are revoked (0 = disabled)
 - `WEB3_AUTH_ALLOWED_ORIGINS`: Comma-separated frontend origins that wallet sign-in messages may be issued for (default: `https://explorer.ai3.storage`)
 
@@ -347,5 +353,5 @@ Deploy auth before the backend: an auth service from before scopes ignores `scop
 1. **Token Revocation**: Refresh tokens can be revoked via the token registry
 2. **API Key Security**: API keys are stored securely and support soft deletion
 3. **Role-Based Access**: Admin endpoints require admin role verification
-4. **OAuth Validation**: All OAuth tokens are validated against provider APIs, and accepted only from the web app's server at sign-in
+4. **OAuth Validation**: All OAuth tokens are validated against provider APIs, accepted only from the web app's server at sign-in, and only when issued to the web app's OAuth client
 5. **JWT Expiry**: Access tokens expire after 1 hour, refresh tokens after 7 days
