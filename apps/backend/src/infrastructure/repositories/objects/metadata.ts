@@ -23,7 +23,9 @@ const getMetadata = async (cid: string): Promise<MetadataEntry | undefined> => {
 
   return db
     .query<MetadataEntry>({
-      text: 'SELECT * FROM metadata WHERE head_cid = $1',
+      // No LIMIT 1: with it, Postgres can walk the created_at index instead of
+      // looking up head_cid when a CID has many rows.
+      text: 'SELECT * FROM metadata WHERE head_cid = $1 ORDER BY created_at, root_cid',
       values: [cid],
     })
     .then((entry) => {
@@ -54,7 +56,7 @@ const setMetadata = async (
         SELECT m.metadata
         FROM metadata m
         WHERE m.head_cid = $2
-        ORDER BY m.created_at
+        ORDER BY m.created_at, m.root_cid
         LIMIT 1
       ), $3), $4, (
         SELECT array_agg(DISTINCT tag)
