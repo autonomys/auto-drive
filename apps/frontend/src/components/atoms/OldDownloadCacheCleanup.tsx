@@ -7,7 +7,11 @@ const FILE_CACHE_DATABASE = 'file-cache';
 
 export const OldDownloadCacheCleanup = () => {
   useEffect(() => {
-    globalThis.indexedDB?.deleteDatabase(FILE_CACHE_DATABASE);
+    try {
+      globalThis.indexedDB?.deleteDatabase(FILE_CACHE_DATABASE);
+    } catch {
+      // Throws when the browser blocks site storage.
+    }
   }, []);
 
   return null;

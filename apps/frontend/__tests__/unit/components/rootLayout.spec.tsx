@@ -29,3 +29,14 @@ it.each([
   expect(deleteDatabase).toHaveBeenCalledTimes(1);
   expect(deleteDatabase).toHaveBeenCalledWith('file-cache');
 });
+
+it('still renders when the browser refuses access to storage', () => {
+  deleteDatabase.mockImplementationOnce(() => {
+    throw new DOMException('The operation is insecure.', 'SecurityError');
+  });
+  const container = document.implementation.createHTMLDocument();
+
+  render(<RootLayout>app</RootLayout>, { container });
+
+  expect(container.body.textContent).toContain('app');
+});
