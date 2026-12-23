@@ -76,6 +76,23 @@ const anonymiseUserData = async (request: DeletionRequest): Promise<void> => {
     [request.oauthProvider, request.oauthUserId],
   )
 
+  // So do the user's S3 keys, with their metadata and version history.
+  await db.query(
+    'DELETE FROM "S3".object_versions WHERE owner_oauth_provider = $1 AND owner_oauth_user_id = $2',
+    [request.oauthProvider, request.oauthUserId],
+  )
+  await db.query(
+    'DELETE FROM "S3".object_mappings WHERE owner_oauth_provider = $1 AND owner_oauth_user_id = $2',
+    [request.oauthProvider, request.oauthUserId],
+  )
+  await db.query(
+    `DELETE FROM "S3".multipart_upload_meta meta
+     USING uploads.uploads upload
+     WHERE meta.upload_id = upload.id
+       AND upload.oauth_provider = $1 AND upload.oauth_user_id = $2`,
+    [request.oauthProvider, request.oauthUserId],
+  )
+
   // Look up the user's account via their organization, before auth removes
   // the membership. Auth removes it only at the end, so a failed request still
   // forfeits if it is run again. Auth never retries a failed request: it has

@@ -1,14 +1,18 @@
 import { HttpError, InternalError } from '../../errors/index.js'
 import { err, fromPromise, ok, Result, ResultAsync } from 'neverthrow'
+import { createLogger } from '../../infrastructure/drivers/logger.js'
+
+const logger = createLogger('utils:neverthrow')
 
 const toHttpError =
   (errorMessage: string) =>
-  (e: unknown): HttpError =>
-    e instanceof HttpError
-      ? e
-      : new InternalError(
-          `${errorMessage}: ${e instanceof Error ? e.message : String(e)}`,
-        )
+  (e: unknown): HttpError => {
+    if (e instanceof HttpError) {
+      return e
+    }
+    logger.error(e, errorMessage)
+    return new InternalError(errorMessage)
+  }
 
 // A Result goes through handleInternalErrorResult: here its Err would be passed
 // on as a success. `never` is the type of a promise that only rejects.

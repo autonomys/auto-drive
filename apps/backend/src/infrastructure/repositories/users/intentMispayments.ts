@@ -88,13 +88,22 @@ const record = async (
 
 // Newest first: an admin working this queue is working the most recent
 // incident, and the oldest rows are the ones already resolved out-of-band.
-const list = async (limit = 200): Promise<IntentMispayment[]> => {
+const list = async ({
+  limit = 200,
+  offset = 0,
+  reason,
+}: {
+  limit?: number
+  offset?: number
+  reason?: IntentMispaymentReason
+} = {}): Promise<IntentMispayment[]> => {
   const db = await getDatabase()
   const result = await db.query<DBIntentMispayment>(
     `SELECT * FROM intent_mispayments
+     WHERE $3::text IS NULL OR reason = $3
      ORDER BY created_at DESC, id DESC
-     LIMIT $1`,
-    [limit],
+     LIMIT $1 OFFSET $2`,
+    [limit, offset, reason ?? null],
   )
   return mapRows(result.rows)
 }

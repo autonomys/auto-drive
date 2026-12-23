@@ -223,7 +223,7 @@ describe('FeatureFlagsUseCases.get — buyCredits gating', () => {
     }
     config.featureFlags.staffDomains = ['subspace.network']
     const user = makeUser({
-      oauthProvider: 'github',
+      oauthProvider: 'google',
       oauthUsername: 'dev@subspace.network',
     })
     expect(FeatureFlagsUseCases.get(user).buyCredits).toBe(true)
@@ -236,7 +236,7 @@ describe('FeatureFlagsUseCases.get — buyCredits gating', () => {
     }
     config.featureFlags.allowlistedUsernames = ['testuser@example.com']
     const user = makeUser({
-      oauthProvider: 'github',
+      oauthProvider: 'google',
       oauthUsername: 'testuser@example.com',
     })
     expect(FeatureFlagsUseCases.get(user).buyCredits).toBe(true)
@@ -334,7 +334,7 @@ describe('FeatureFlagsUseCases.get — non-buyCredits flags', () => {
     }
     config.featureFlags.staffDomains = ['subspace.network']
     const user = makeUser({
-      oauthProvider: 'github',
+      oauthProvider: 'google',
       oauthUsername: 'dev@subspace.network',
     })
     expect(FeatureFlagsUseCases.get(user).taskManager).toBe(true)
@@ -386,6 +386,48 @@ describe('FeatureFlagsUseCases.get — non-buyCredits flags', () => {
     }
     expect(FeatureFlagsUseCases.get(null).taskManager).toBe(false)
   })
+})
+
+describe('FeatureFlagsUseCases.isStaff', () => {
+  const originalDomains = config.featureFlags.staffDomains
+  const originalAllowlist = config.featureFlags.allowlistedUsernames
+
+  beforeEach(() => {
+    config.featureFlags.staffDomains = ['subspace.network']
+    config.featureFlags.allowlistedUsernames = ['friend@example.com', 'octocat']
+  })
+
+  afterEach(() => {
+    config.featureFlags.staffDomains = originalDomains
+    config.featureFlags.allowlistedUsernames = originalAllowlist
+  })
+
+  it.each(['dev@subspace.network', 'friend@example.com'])(
+    'recognises a Google account %s',
+    (oauthUsername) => {
+      expect(
+        FeatureFlagsUseCases.isStaff(
+          makeUser({ oauthProvider: 'google', oauthUsername }),
+        ),
+      ).toBe(true)
+    },
+  )
+
+  it.each<[string, string]>([
+    ['github', 'octocat'],
+    ['github', 'dev@subspace.network'],
+    ['discord', 'friend@example.com'],
+    ['web3-wallet', 'friend@example.com'],
+  ])(
+    'does not recognise a %s account named %s',
+    (oauthProvider, oauthUsername) => {
+      expect(
+        FeatureFlagsUseCases.isStaff(
+          makeUser({ oauthProvider, oauthUsername }),
+        ),
+      ).toBe(false)
+    },
+  )
 })
 
 // ── The /features endpoint always answers ─────────────────────────────────
