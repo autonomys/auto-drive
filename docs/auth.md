@@ -109,6 +109,8 @@ The custom JWT tokens include Hasura-compatible claims in the `https://hasura.io
 
 These claims are used by Hasura for row-level security and role-based access control. Partner end users get only `partner_end_user`, which has no permissions (see [End users](#end-users)).
 
+Hasura checks only an access token's signature and expiry, so revoking a session or changing a user's access applies to GraphQL reads once their current access token expires, at most an hour after it was issued. The auth service applies such changes at once, and the backend within 60 seconds.
+
 ## Public ID Generation
 
 User public IDs are generated using UUID v5 with a deterministic namespace:
