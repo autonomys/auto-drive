@@ -99,7 +99,25 @@ const list = async (limit = 200): Promise<IntentMispayment[]> => {
   return mapRows(result.rows)
 }
 
+// The payments filed for one intent from one transaction. Hashes are stored
+// lowercase by every writer, and the conditions match the partial unique index
+// on (tx_hash, log_index).
+const listByIntentAndTransaction = async (
+  intentId: string,
+  txHash: string,
+): Promise<IntentMispayment[]> => {
+  const db = await getDatabase()
+  const result = await db.query<DBIntentMispayment>(
+    `SELECT * FROM intent_mispayments
+     WHERE tx_hash = $1 AND log_index IS NOT NULL AND intent_id = $2
+     ORDER BY log_index`,
+    [txHash.toLowerCase(), intentId],
+  )
+  return mapRows(result.rows)
+}
+
 export const intentMispaymentsRepository = {
   record,
   list,
+  listByIntentAndTransaction,
 }

@@ -115,8 +115,8 @@ Third-party applications can purchase storage credits programmatically using the
 2. **Generate an API key** — From the dashboard, create an API key
 3. **Get contract info** — \`GET /intents/contract\` returns the contract address, chain ID, and ABI
 4. **Check current price** — \`GET /intents/price\` returns the current price per byte and per GB to display to the user
-5. **Create an intent** — \`POST /intents\` with your API key returns an \`intentId\` with the price locked in
-6. **Pay on-chain** — Call \`payIntent(intentId)\` on the contract, sending AI3 as native value
+5. **Create an intent** — \`POST /intents\` with your API key and the purchase size in \`requestedBytes\` returns an \`intentId\` and the amount to pay, \`quotedAi3Shannons\`, with the price locked in
+6. **Pay on-chain** — Call \`payIntent(intentId)\` on the contract, sending \`quotedAi3Shannons\` of AI3 as native value
 7. **Submit tx hash** — \`POST /intents/:id/watch\` with the transaction hash
 8. **Poll for completion** — \`GET /intents/:id\` until status is \`completed\`
 9. **Upload content** — Use the Auto Drive SDK with the same API key (credits are now on the account)

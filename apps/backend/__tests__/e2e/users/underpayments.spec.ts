@@ -150,13 +150,10 @@ describe('Payments below the quote of a purchase', () => {
     await dbMigration.down()
   })
 
-  const createPurchase = async (
-    method: PaymentMethod,
-    { sized = true } = {},
-  ) => {
+  const createPurchase = async (method: PaymentMethod) => {
     const intent = (
       await IntentsUseCases.createIntent(user, {
-        requestedBytes: sized ? GIB : undefined,
+        requestedBytes: GIB,
         paymentMethod: method,
       })
     )._unsafeUnwrap()
@@ -318,9 +315,9 @@ describe('Payments below the quote of a purchase', () => {
         bytesOf(intent, short),
       ])
       expect(bytesOf(intent, short)).toBeLessThan(GIB)
-      expect((await filed()).map((m) => m.reason)).toEqual(
-        method === USDC_ETH ? [IntentMispaymentReason.AMOUNT_OFF_QUOTE] : [],
-      )
+      expect((await filed()).map((m) => m.reason)).toEqual([
+        IntentMispaymentReason.AMOUNT_OFF_QUOTE,
+      ])
     })
 
     it('files a payment more than 1% short', async () => {
@@ -351,15 +348,64 @@ describe('Payments below the quote of a purchase', () => {
     })
   })
 
-  it('settles an AI3 purchase without a size with any payment, as before', async () => {
-    const { intent, pay } = await createPurchase(AI3_NATIVE, { sized: false })
-    expect(intent.quotedAi3Shannons).toBeUndefined()
+  it('settles a purchase created without a quote with any payment', async () => {
+    // Rows from before every purchase carried a size, until they expire.
+    const { intent: sized, pay } = await createPurchase(AI3_NATIVE)
+    const db = await getDatabase()
+    await db.query(
+      'UPDATE intents SET quoted_ai3_shannons = NULL WHERE id = $1',
+      [sized.id],
+    )
 
     await deliver(newTxHash(), [pay(SHANNONS_PER_BYTE, OTHER_WALLET)])
     await grantCredits()
 
-    expect(await status(intent)).toBe(IntentStatus.COMPLETED)
+    expect(await status(sized)).toBe(IntentStatus.COMPLETED)
     expect((await credits()).map((c) => c.bytes)).toEqual([1n])
+  })
+
+  describe('refused payments on the purchase', () => {
+    const refused = async (intent: Intent) =>
+      IntentsUseCases.getRefusedPayments(
+        (await intentsRepository.getById(intent.id))!,
+      )
+
+    it('lists a short payment in the transaction the buyer registered', async () => {
+      const { intent, pay, full } = await createPurchase(AI3_NATIVE)
+      const buyerTx = newTxHash()
+      await intentsRepository.setTxHashIfPending(intent.id, buyerTx)
+
+      await deliver(buyerTx, [pay(full.amount / 2n, BUYER_WALLET)])
+
+      expect(await refused(intent)).toMatchObject([
+        {
+          reason: IntentMispaymentReason.UNDERPAID,
+          txHash: buyerTx,
+          logIndex: 0,
+          paymentAmount: full.amount / 2n,
+        },
+      ])
+    })
+
+    it('does not list payments from other transactions', async () => {
+      const { intent, pay } = await createPurchase(AI3_NATIVE)
+      await intentsRepository.setTxHashIfPending(intent.id, newTxHash())
+
+      await deliver(newTxHash(), [pay(1n, OTHER_WALLET)])
+
+      expect(await refused(intent)).toEqual([])
+    })
+
+    it('lists nothing once the purchase is settled', async () => {
+      const { intent, pay, full } = await createPurchase(AI3_NATIVE)
+      const buyerTx = newTxHash()
+      await intentsRepository.setTxHashIfPending(intent.id, buyerTx)
+
+      await deliver(buyerTx, [pay(1n, BUYER_WALLET), full])
+
+      expect(await status(intent)).toBe(IntentStatus.CONFIRMED)
+      expect(await refused(intent)).toEqual([])
+    })
   })
 
   it('leaves a purchase with only a small payment to expire', async () => {

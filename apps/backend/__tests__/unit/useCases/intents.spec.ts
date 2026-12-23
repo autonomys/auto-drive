@@ -157,11 +157,14 @@ describe('IntentsUseCases', () => {
   // ────────────────────────────────────────────────────────────────────────────
 
   it('createIntent should create PENDING intent for user', async () => {
+    mockPurchasedBalance(0n)
     jest
       .spyOn(intentsRepository, 'createIntent')
       .mockImplementation(async (intent) => intent)
 
-    const result = await IntentsUseCases.createIntent(orgUser)
+    const result = await IntentsUseCases.createIntent(orgUser, {
+      requestedBytes: 1000n,
+    })
 
     expect(result.isOk()).toBe(true)
     const intent = result._unsafeUnwrap()
@@ -173,12 +176,15 @@ describe('IntentsUseCases', () => {
   })
 
   it('createIntent should set expiresAt in the future', async () => {
+    mockPurchasedBalance(0n)
     jest
       .spyOn(intentsRepository, 'createIntent')
       .mockImplementation(async (intent) => intent)
 
     const before = new Date()
-    const result = await IntentsUseCases.createIntent(orgUser)
+    const result = await IntentsUseCases.createIntent(orgUser, {
+      requestedBytes: 1000n,
+    })
     const after = new Date()
 
     const intent = result._unsafeUnwrap()
@@ -195,26 +201,7 @@ describe('IntentsUseCases', () => {
 
   // ────────────────────────────────────────────────────────────────────────────
   // createIntent — requestedBytes
-  //
-  // The regression that matters most in this group is the first test: the live
-  // frontend posts no body, and that path must stay byte-for-byte what it was.
   // ────────────────────────────────────────────────────────────────────────────
-
-  it('createIntent without requestedBytes runs no cap pre-check', async () => {
-    jest
-      .spyOn(intentsRepository, 'createIntent')
-      .mockImplementation(async (intent) => intent)
-    const balanceSpy = jest.spyOn(
-      purchasedCreditsRepository,
-      'getRemainingCredits',
-    )
-
-    const result = await IntentsUseCases.createIntent(orgUser)
-
-    expect(result.isOk()).toBe(true)
-    // No size given means nothing to check — the balance must not even be read.
-    expect(balanceSpy).not.toHaveBeenCalled()
-  })
 
   it('createIntent stores the AI3 a sized AI3 purchase is worth', async () => {
     mockPurchasedBalance(0n)
@@ -701,6 +688,7 @@ describe('IntentsUseCases', () => {
   })
 
   it('createIntent does not consult the gates on the AI3 path', async () => {
+    mockPurchasedBalance(0n)
     // The gates are the USDC path's, and the AI3 flow must not gain a database
     // read — nor a way to be shut — because of them.
     const availabilitySpy = jest.spyOn(UsdcPaymentsUseCases, 'getAvailability')
@@ -708,19 +696,24 @@ describe('IntentsUseCases', () => {
       .spyOn(intentsRepository, 'createIntent')
       .mockImplementation(async (intent) => intent)
 
-    const result = await IntentsUseCases.createIntent(orgUser)
+    const result = await IntentsUseCases.createIntent(orgUser, {
+      requestedBytes: 1000n,
+    })
 
     expect(result.isOk()).toBe(true)
     expect(availabilitySpy).not.toHaveBeenCalled()
   })
 
   it('createIntent is unaffected by the USDC flag on the AI3 path', async () => {
+    mockPurchasedBalance(0n)
     usdcFlag.active = false
     const createSpy = jest
       .spyOn(intentsRepository, 'createIntent')
       .mockImplementation(async (intent) => intent)
 
-    const result = await IntentsUseCases.createIntent(orgUser)
+    const result = await IntentsUseCases.createIntent(orgUser, {
+      requestedBytes: 1000n,
+    })
 
     expect(result.isOk()).toBe(true)
     expect(createSpy.mock.calls[0][0].paymentMethod).toBe(
@@ -762,43 +755,40 @@ describe('IntentsUseCases', () => {
     expect(createSpy).not.toHaveBeenCalled()
   })
 
-  it('createIntent requires requestedBytes when paying with USDC', async () => {
-    const rateSpy = jest.spyOn(priceOracle, 'getPrice')
-    const priceSpy = jest.spyOn(IntentsUseCases, 'getPrice')
-    const createSpy = jest.spyOn(intentsRepository, 'createIntent')
+  it.each([PaymentMethod.USDC_ETH, PaymentMethod.AI3_NATIVE, undefined])(
+    'createIntent requires requestedBytes (paymentMethod %s)',
+    async (paymentMethod) => {
+      const rateSpy = jest.spyOn(priceOracle, 'getPrice')
+      const priceSpy = jest.spyOn(IntentsUseCases, 'getPrice')
+      const balanceSpy = jest.spyOn(
+        purchasedCreditsRepository,
+        'getRemainingCredits',
+      )
+      const createSpy = jest.spyOn(intentsRepository, 'createIntent')
 
-    const result = await IntentsUseCases.createIntent(orgUser, {
-      paymentMethod: PaymentMethod.USDC_ETH,
-    })
+      const result = await IntentsUseCases.createIntent(orgUser, {
+        paymentMethod,
+      })
 
-    expect(result.isErr()).toBe(true)
-    expect(result._unsafeUnwrapErr()).toBeInstanceOf(BadRequestError)
-    // Nothing may be priced, quoted or written without a size to quote for.
-    expect(priceSpy).not.toHaveBeenCalled()
-    expect(rateSpy).not.toHaveBeenCalled()
-    expect(createSpy).not.toHaveBeenCalled()
-  })
-
-  it('createIntent still allows an AI3 intent with no requestedBytes', async () => {
-    jest
-      .spyOn(intentsRepository, 'createIntent')
-      .mockImplementation(async (intent) => intent)
-
-    // Making the size mandatory on USDC must not make it mandatory on the path
-    // third-party API keys already call.
-    const result = await IntentsUseCases.createIntent(orgUser, {
-      paymentMethod: PaymentMethod.AI3_NATIVE,
-    })
-
-    expect(result.isOk()).toBe(true)
-  })
+      expect(result.isErr()).toBe(true)
+      expect(result._unsafeUnwrapErr()).toBeInstanceOf(BadRequestError)
+      // Nothing may be priced, quoted or written without a size to quote for.
+      expect(balanceSpy).not.toHaveBeenCalled()
+      expect(priceSpy).not.toHaveBeenCalled()
+      expect(rateSpy).not.toHaveBeenCalled()
+      expect(createSpy).not.toHaveBeenCalled()
+    },
+  )
 
   it('createIntent defaults an unspecified payment method to AI3', async () => {
+    mockPurchasedBalance(0n)
     const createSpy = jest
       .spyOn(intentsRepository, 'createIntent')
       .mockImplementation(async (intent) => intent)
 
-    const result = await IntentsUseCases.createIntent(orgUser)
+    const result = await IntentsUseCases.createIntent(orgUser, {
+      requestedBytes: 1000n,
+    })
 
     expect(result.isOk()).toBe(true)
     expect(createSpy.mock.calls[0][0].paymentMethod).toBe(
@@ -3238,8 +3228,7 @@ describe('IntentsUseCases', () => {
   const mockChainPrice = (price = REALISTIC_SHANNONS_PER_BYTE) =>
     jest.spyOn(IntentsUseCases, 'getPrice').mockResolvedValue({
       price,
-      pricePerGB:
-        Math.round(((price * 1024 ** 3) / 10 ** 18) * 100) / 100,
+      pricePerGB: Math.round(((price * 1024 ** 3) / 10 ** 18) * 100) / 100,
     })
 
   it('getStoragePrice converts the chain price at the oracle rate', async () => {
@@ -3259,7 +3248,9 @@ describe('IntentsUseCases', () => {
     jest
       .spyOn(priceOracle, 'getDisplayPrice')
       .mockResolvedValue(
-        err(new OracleUnavailableError('nothing traded', 'insufficient-samples')),
+        err(
+          new OracleUnavailableError('nothing traded', 'insufficient-samples'),
+        ),
       )
 
     const result = await IntentsUseCases.getStoragePrice()
@@ -3338,5 +3329,4 @@ describe('IntentsUseCases', () => {
     expect(result.usd?.usdPerAi3).toBeLessThan(Number(padded) / 1e18)
     expect(result.usd?.usdPerAi3).toBeCloseTo(0.0064, 12)
   })
-
 })

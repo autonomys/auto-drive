@@ -167,7 +167,7 @@ export enum IntentMispaymentReason {
   // The payment was ACCEPTED and credited, but its amount is not the amount
   // quoted. Settlement converts proportionally, so the user receives storage
   // worth what they actually sent and nothing needs resolving — but the API
-  // advertises `quotedTokenAmount` as the exact amount to pay, and nothing else
+  // advertises the quote as the exact amount to pay, and nothing else
   // on the intent would ever say that promise was missed. This row is the only
   // record that it was: evidence, not a queue item.
   AMOUNT_OFF_QUOTE = "amount_off_quote",
