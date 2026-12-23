@@ -8,6 +8,7 @@ import {
   AdminAccountDetails,
   ApiKey,
   CreateApiKeyInput,
+  ListedPartnerEndUser,
   ObjectSummary,
   OrganizationApiKeys,
   OrganizationInvitation,
@@ -15,7 +16,6 @@ import {
   OrganizationOverview,
   OrganizationRole,
   PaginatedResult,
-  PartnerEndUser,
   PartnerOrganization,
   ReceivedOrganizationInvitation,
   Banner,
@@ -652,15 +652,17 @@ export const createApiService = ({
     ),
   /**
    * Organization admins: end users in the order they were first enrolled,
-   * removed ones included.
+   * removed ones included. With `search`, those whose customer reference or
+   * address contains it.
    */
   getOrganizationEndUsers: (
     organizationId: string,
     limit: number,
     offset: number,
-  ): Promise<{ endUsers: PartnerEndUser[]; totalCount: number }> =>
+    search: string,
+  ): Promise<{ endUsers: ListedPartnerEndUser[]; totalCount: number }> =>
     adminRequest(
-      `${apiBaseUrl}/organizations/${encodeURIComponent(organizationId)}/end-users?${new URLSearchParams({ limit: String(limit), offset: String(offset) })}`,
+      `${apiBaseUrl}/organizations/${encodeURIComponent(organizationId)}/end-users?${new URLSearchParams({ limit: String(limit), offset: String(offset), search })}`,
     ),
   /** Files uploaded with the organization's API keys, newest first. */
   getOrganizationFiles: (

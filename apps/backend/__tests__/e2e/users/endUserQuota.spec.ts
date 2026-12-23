@@ -24,6 +24,7 @@ import { OwnershipUseCases } from '../../../src/core/objects/ownership.js'
 import { UsageReportsUseCases } from '../../../src/core/users/usageReports.js'
 import { AuthManager } from '../../../src/infrastructure/services/auth/index.js'
 import { accountsRepository } from '../../../src/infrastructure/repositories/users/accounts.js'
+import { interactionsRepository } from '../../../src/infrastructure/repositories/objects/interactions.js'
 import { uploadsRepository } from '../../../src/infrastructure/repositories/uploads/uploads.js'
 import { PaymentRequiredError } from '../../../src/errors/index.js'
 
@@ -160,6 +161,34 @@ describe('Partner end user quotas', () => {
         (await uploadsRepository.getUploadEntryById(id))?.customer_reference,
       ).toBe('person-1')
     }
+  })
+
+  it('counts what several people uploaded as their quotas do', async () => {
+    const { member, account } = await createPartner(1000)
+    const person = endUserOf(member, 'person-1')
+    await upload(person, 10)
+    await upload(person, 20)
+    await AccountsUseCases.registerInteraction(
+      person,
+      InteractionType.Download,
+      5n,
+    )
+    await upload(endUserOf(member, 'person-2'), 40)
+    const other = await createPartner(1000)
+    await upload(endUserOf(other.member, 'person-1'), 80)
+
+    expect(
+      await interactionsRepository.getUploadedBytesByCustomerReferences(
+        account.id,
+        ['person-1', 'person-3'],
+      ),
+    ).toEqual(new Map([['person-1', 30n]]))
+    expect(
+      await interactionsRepository.getUploadedBytesByCustomerReference(
+        account.id,
+        'person-1',
+      ),
+    ).toBe(30n)
   })
 
   it('refuses an upload past the quota without charging it', async () => {

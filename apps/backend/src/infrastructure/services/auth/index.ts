@@ -511,10 +511,14 @@ const enrollOrganizationEndUsers = (
 
 const listOrganizationEndUsers = (
   organizationId: string,
-  { limit, offset }: { limit: number; offset: number },
+  {
+    limit,
+    offset,
+    search = '',
+  }: { limit: number; offset: number; search?: string },
 ) =>
   organizationRequest<{ endUsers: PartnerEndUser[]; totalCount: number }>(
-    `/${encodeURIComponent(organizationId)}/end-users?limit=${limit}&offset=${offset}`,
+    `/${encodeURIComponent(organizationId)}/end-users?${new URLSearchParams({ limit: String(limit), offset: String(offset), search })}`,
   )
 
 // How many of the organisation's end users are not removed: what the cap

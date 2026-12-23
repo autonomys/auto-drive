@@ -995,15 +995,18 @@ const setEndUserQuota = async ({
 }
 
 // A page of the organisation's end users, removed ones included, in the order
-// they were first enrolled.
+// they were first enrolled. With `search`, only those whose customer reference
+// or address contains it.
 const listEndUsers = async ({
   organizationId,
   limit,
   offset,
+  search = null,
 }: {
   organizationId: string
   limit: number
   offset: number
+  search?: string | null
 }): Promise<{ endUsers: PartnerEndUser[]; totalCount: number }> => {
   const organization =
     await organizationsRepository.getOrganizationById(organizationId)
@@ -1016,6 +1019,7 @@ const listEndUsers = async ({
       organizationId,
       limit,
       offset,
+      search,
     )
   return { endUsers: endUsers.map(toPartnerEndUser), totalCount }
 }
