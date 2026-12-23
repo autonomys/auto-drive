@@ -25,7 +25,7 @@
     "react/react-in-jsx-scope": "off",
     "camelcase": "error",
     "spaced-comment": "error",
-    "quotes": ["error", "single"],
+    "quotes": ["error", "single", { "avoidEscape": true }],
     "no-duplicate-imports": "error",
     "import/no-extraneous-dependencies": [
       "error",
@@ -52,5 +52,5 @@
       "typescript": {}
     }
   },
-  "ignorePatterns": ["tailwind.config.js", "next-env.d.ts", "gql/graphql.ts"]
+  "ignorePatterns": ["tailwind.config.js", "next-env.d.ts", "gql/graphql.ts", "public"]
 }

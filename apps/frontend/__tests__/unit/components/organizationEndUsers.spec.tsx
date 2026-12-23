@@ -639,10 +639,10 @@ describe('organization end users', () => {
 
     it("doesn't give the old rows the new page's range while it loads", async () => {
       const first = Array.from({ length: 25 }, (_, i) => endUser(i + 1));
-      let loaded = (_: {
+      let loaded: (page: {
         endUsers: ListedPartnerEndUser[];
         totalCount: number;
-      }) => {};
+      }) => void = () => {};
       getOrganizationEndUsers
         .mockResolvedValueOnce({ endUsers: first, totalCount: 26 })
         .mockReturnValueOnce(new Promise((resolve) => (loaded = resolve)));
@@ -660,10 +660,10 @@ describe('organization end users', () => {
     });
 
     it("doesn't keep the old rows under a new search while it loads", async () => {
-      let loaded = (_: {
+      let loaded: (page: {
         endUsers: ListedPartnerEndUser[];
         totalCount: number;
-      }) => {};
+      }) => void = () => {};
       getOrganizationEndUsers
         .mockResolvedValueOnce({ endUsers: [endUser(1)], totalCount: 1 })
         .mockReturnValueOnce(new Promise((resolve) => (loaded = resolve)));

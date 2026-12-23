@@ -891,6 +891,7 @@ describe('pay', () => {
           account: '0x000000000000000000000000000000000000dEaD',
           chainId: 1,
           forceAtomic: true,
+          // eslint-disable-next-line camelcase
           experimental_fallback: false,
         }),
       );
