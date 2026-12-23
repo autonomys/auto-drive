@@ -89,12 +89,15 @@ jest.mock('../../../src/components/molecules/ObjectReportModal', () => ({
   ObjectReportModal: () => null,
 }));
 
+import type { User } from '@auto-drive/models';
+import TrashPage from '../../../src/app/[chain]/drive/trash/page';
 import { TrashFiles } from '../../../src/components/views/TrashFiles';
 import {
   FileActionButtons,
   FileTable,
 } from '../../../src/components/organisms/FileTable';
 import { useFileTableState } from '../../../src/components/organisms/FileTable/state';
+import { useUserStore } from '../../../src/globalStates/user';
 
 const trashedFile = (name: string) =>
   ({
@@ -171,6 +174,9 @@ const settle = async () => {
   }
 };
 
+const requestedOffsets = () =>
+  mockQuery.mock.calls.map(([{ variables }]) => variables.offset);
+
 const windowIsOpen = () => screen.queryByRole('dialog') !== null;
 
 describe('Trash', () => {
@@ -179,6 +185,7 @@ describe('Trash', () => {
     jest.clearAllMocks();
     jest.spyOn(console, 'warn').mockImplementation(() => {});
     useFileTableState.setState(initialState, true);
+    useUserStore.setState({ user: null });
     trash = [trashedFolder];
     refused = [];
     mockRestoreObject.mockImplementation(async (cid) => {
@@ -353,6 +360,66 @@ describe('Trash', () => {
     expect(windowIsOpen()).toBe(false);
   });
 
+  it('selects nothing while a page is loading', async () => {
+    trash = Array.from({ length: 11 }, (_, n) => trashedFile(`${n + 1}.txt`));
+    render(<TrashFiles />);
+    await rowOf('1.txt');
+    fireEvent.click(screen.getByTitle('Next page'));
+    fireEvent.click(screen.getAllByRole('checkbox')[0]);
+    await rowOf('11.txt');
+    await settle();
+    expect(screen.queryByText(/files selected/)).toBeNull();
+
+    fireEvent.click(screen.getAllByRole('checkbox')[0]);
+    await settle();
+    screen.getByText('1 files selected');
+    expect(tickedNames()).toEqual(['11.txt']);
+  });
+
+  it('opens no window once the last file is unticked', async () => {
+    trash = [trashedFile('a.txt')];
+    render(<TrashFiles />);
+    await tick('a.txt');
+    const restore = screen.getByText('Restore');
+    await settle();
+    await tick('a.txt');
+    fireEvent.click(restore);
+    await settle();
+
+    expect(windowIsOpen()).toBe(false);
+  });
+
+  it('waits for the user, keeping the page in the address', async () => {
+    trash = Array.from({ length: 21 }, (_, n) => trashedFile(`${n + 1}.txt`));
+    useFileTableState.setState({ page: 2, isInitialized: true });
+    render(<TrashPage />);
+    await settle();
+    expect(mockQuery).not.toHaveBeenCalled();
+
+    act(() =>
+      useUserStore.setState({
+        user: { oauthUserId: 'id', oauthProvider: 'google' } as User,
+      }),
+    );
+    await rowOf('21.txt');
+    expect(requestedOffsets()).toEqual([20]);
+  });
+
+  it('goes straight to the last page when many pages are gone', async () => {
+    trash = Array.from({ length: 61 }, (_, n) => trashedFile(`${n + 1}.txt`));
+    render(<TrashFiles />);
+    await rowOf('1.txt');
+    fireEvent.click(screen.getByTitle('Last page'));
+    await rowOf('61.txt');
+    trash = trash.slice(0, 21);
+    mockQuery.mockClear();
+    act(() => useFileTableState.getState().fetch());
+    await settle();
+
+    screen.getByText('21.txt');
+    expect(requestedOffsets()).toEqual([60, 20]);
+  });
+
   it('shows the page before when the whole last page was restored', async () => {
     trash = Array.from({ length: 11 }, (_, n) => trashedFile(`${n + 1}.txt`));
     render(<TrashFiles />);
@@ -394,9 +461,7 @@ describe('Trash', () => {
       await settle();
 
       screen.getByText('41.txt');
-      expect(
-        mockQuery.mock.calls.map(([{ variables }]) => variables.offset),
-      ).toEqual([60, 40]);
+      expect(requestedOffsets()).toEqual([60, 40]);
     });
   });
 

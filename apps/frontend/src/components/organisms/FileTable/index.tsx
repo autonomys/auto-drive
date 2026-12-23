@@ -87,6 +87,7 @@ export const FileTable: FC<{
   }, []);
 
   const openRestore = useCallback((cids: string[]) => {
+    if (cids.length === 0) return;
     setRestoreCIDs(cids);
     setIsRestoreOpen(true);
   }, []);
@@ -124,6 +125,7 @@ export const FileTable: FC<{
               <Checkbox
                 className='transition-all duration-200 hover:scale-105 hover:cursor-pointer'
                 checked={selectedFiles.length > 0}
+                disabled={isLoading}
                 onChange={() =>
                   selectedFiles.length > 0
                     ? setSelectedFiles([])

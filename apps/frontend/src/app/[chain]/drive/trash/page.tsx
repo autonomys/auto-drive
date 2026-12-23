@@ -1,5 +1,10 @@
 import { TrashFiles } from '@/components/views/TrashFiles';
+import { UserProtectedLayout } from '@/components/layouts/UserProtectedLayout';
 
 export default function Page() {
-  return <TrashFiles />;
+  return (
+    <UserProtectedLayout>
+      <TrashFiles />
+    </UserProtectedLayout>
+  );
 }

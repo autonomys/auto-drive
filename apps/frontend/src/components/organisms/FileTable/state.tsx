@@ -2,7 +2,7 @@
 import { create } from 'zustand';
 import { ObjectSummary } from '@auto-drive/models';
 import { Metadata_Roots_Order_By } from '../../../../gql/graphql';
-import { resetParams } from '@/utils/table';
+import { getTotalPages, resetParams } from '@/utils/table';
 import {
   TABLE_ROW_LIMITS,
   TABLE_SORT_KEYS,
@@ -88,7 +88,13 @@ export const useFileTableState = create<FileTableStore>()((set, get) => {
           if (requestId !== get().currentRequestId) return;
 
           if (e.objects.length === 0 && page > 0) {
-            get().setPage(Math.min(get().shownPage, page - 1));
+            const { aggregateLimit, shownPage } = get();
+            // Counting stops at aggregateLimit, so more pages may follow.
+            const pageToShow =
+              e.total === aggregateLimit
+                ? shownPage
+                : getTotalPages(e.total, limit) - 1;
+            get().setPage(Math.min(pageToShow, page - 1));
             return;
           }
           set({
