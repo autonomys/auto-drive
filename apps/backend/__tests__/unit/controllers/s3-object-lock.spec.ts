@@ -43,19 +43,12 @@ describe('getS3Method — Object Lock / versioning dispatch', () => {
     expect(getS3Method(req('DELETE', {}))).toBe('DeleteObject')
   })
 
-  it('routes PUT ?object-lock / ?retention / ?legal-hold / ?versioning to the 501 (Put*) operations', () => {
-    expect(getS3Method(req('PUT', { 'object-lock': '' }))).toBe(
-      'PutObjectLockConfiguration',
-    )
-    expect(getS3Method(req('PUT', { retention: '' }))).toBe(
-      'PutObjectRetention',
-    )
-    expect(getS3Method(req('PUT', { 'legal-hold': '' }))).toBe(
-      'PutObjectLegalHold',
-    )
-    expect(getS3Method(req('PUT', { versioning: '' }))).toBe(
-      'PutBucketVersioning',
-    )
+  it('routes PUT ?object-lock / ?retention / ?legal-hold / ?versioning to 501', () => {
+    for (const key of ['object-lock', 'retention', 'legal-hold', 'versioning']) {
+      expect(getS3Method(req('PUT', { [key]: '' }))).toBe(
+        'UnsupportedSubresource',
+      )
+    }
   })
 
   it('does not disturb existing GET/PUT routing', () => {

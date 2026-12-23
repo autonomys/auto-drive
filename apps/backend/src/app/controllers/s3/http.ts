@@ -82,18 +82,70 @@ const S3HandlerConfig: S3HandlerConfig = {
   GetObjectLegalHold: getObjectLegalHoldHandler,
   // Recognised but unimplemented — mapped to 501, never to a write handler.
   ListParts: notImplementedHandler,
-  ListMultipartUploads: notImplementedHandler,
   // Server-side part copy (large-object CopyObject): 501 so it fails cleanly
   // instead of being misrouted to UploadPart and corrupting the object.
   UploadPartCopy: notImplementedHandler,
   PostObject: notImplementedHandler,
-  // Object Lock is intrinsic and cannot be configured by clients — 501.
-  PutObjectLockConfiguration: notImplementedHandler,
-  PutObjectRetention: notImplementedHandler,
-  PutObjectLegalHold: notImplementedHandler,
-  // Versioning is always on and cannot be toggled off — 501.
-  PutBucketVersioning: notImplementedHandler,
+  UnsupportedSubresource: notImplementedHandler,
 }
+
+// The query keys that name a subresource in AWS's S3 API reference. A request
+// with one is never a plain object request: handled as one, PUT ?tagging would
+// replace the object with the tag XML and DELETE ?tagging would delete it.
+const SUBRESOURCES = [
+  'abac',
+  'accelerate',
+  'acl',
+  'analytics',
+  'annotation',
+  'attributes',
+  'cors',
+  'default-storage-class',
+  'delete',
+  'encryption',
+  'intelligent-tiering',
+  'inventory',
+  'legal-hold',
+  'lifecycle',
+  'location',
+  'logging',
+  'metadataAnnotationTable',
+  'metadataConfiguration',
+  'metadataInventoryTable',
+  'metadataJournalTable',
+  'metadataTable',
+  'metrics',
+  'notification',
+  'object-lock',
+  'ownershipControls',
+  'part',
+  'policy',
+  'policyStatus',
+  'publicAccessBlock',
+  'renameObject',
+  'replication',
+  'requestPayment',
+  'restore',
+  'retention',
+  'select',
+  'session',
+  'tagging',
+  'torrent',
+  'uploads',
+  'versioning',
+  'versions',
+  'website',
+]
+
+// The ones each method supports. Versioning and Object Lock are always on, so
+// clients can read them but not configure them.
+const SUPPORTED_SUBRESOURCES: Record<string, string[]> = {
+  GET: ['legal-hold', 'object-lock', 'retention', 'versioning', 'versions'],
+  POST: ['uploads'],
+}
+
+const namesSubresource = (req: Request, except: string[] = []): boolean =>
+  SUBRESOURCES.some((key) => key in req.query && !except.includes(key))
 
 // Match on method first: the same query param (?uploadId, ?uploads) selects a
 // different operation per verb.
@@ -101,10 +153,14 @@ export const getS3Method = (req: Request): string => {
   const q = req.query
   const isCopy = req.headers['x-amz-copy-source'] != null
 
+  // Checked first, so that uploadId or list-type cannot route around it.
+  if (namesSubresource(req, SUPPORTED_SUBRESOURCES[req.method])) {
+    return 'UnsupportedSubresource'
+  }
+
   switch (req.method) {
     case 'GET':
       if ('uploadId' in q) return 'ListParts'
-      if ('uploads' in q) return 'ListMultipartUploads'
       if ('versioning' in q) return 'GetBucketVersioning'
       if ('versions' in q) return 'ListObjectVersions'
       if ('object-lock' in q) return 'GetObjectLockConfiguration'
@@ -123,13 +179,6 @@ export const getS3Method = (req: Request): string => {
         if (isCopy) return 'UploadPartCopy'
         return 'UploadPart'
       }
-      // Versioning is always on and not client-configurable; route an attempted
-      // toggle to 501 rather than letting it fall through to PutObject (which
-      // would store the config XML as an object under the bucket key).
-      if ('versioning' in q) return 'PutBucketVersioning'
-      if ('object-lock' in q) return 'PutObjectLockConfiguration'
-      if ('retention' in q) return 'PutObjectRetention'
-      if ('legal-hold' in q) return 'PutObjectLegalHold'
       if (isCopy) return 'CopyObject'
       return 'PutObject'
     case 'POST':
@@ -195,8 +244,9 @@ const neutralizeContentEncoding = (
 s3Controller.get(
   '/',
   asyncSafeHandler(async (req: Request, res: Response) => {
-    // ?uploads at the bucket root is ListMultipartUploads, not ListBuckets.
-    if ('uploads' in req.query) {
+    if (!(await handleS3Auth(req, res))) return
+    // A subresource at the bucket root is a bucket operation, not ListBuckets.
+    if (namesSubresource(req)) {
       return notImplementedHandler(req, res)
     }
     return listBucketsHandler(req, res)
