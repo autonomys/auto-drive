@@ -350,9 +350,14 @@ organizationController.get(
     const { search } = req.query
     if (
       search !== undefined &&
-      (typeof search !== 'string' || search.length > 128)
+      (typeof search !== 'string' ||
+        search.length > 128 ||
+        // Postgres can't take a NUL byte, so it would end in a 500.
+        search.includes('\0'))
     ) {
-      res.status(400).json({ error: 'search must be at most 128 characters' })
+      res.status(400).json({
+        error: 'search must be at most 128 characters, with no NUL character',
+      })
       return
     }
 

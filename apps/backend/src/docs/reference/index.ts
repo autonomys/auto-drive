@@ -41,8 +41,8 @@ An organization API key can be limited to scopes when it is created (\`POST /org
 | --- | --- |
 | \`files\` | \`/uploads\`, \`/objects\`, \`/downloads\` and \`/s3\`: everything the Auto Drive SDK needs to upload, download and list files |
 | \`usage\` | \`GET /accounts/@me\` (the account's ID and figures), \`GET /accounts/{accountId}/usage-report\` and \`GET /accounts/{accountId}/usage-report/interactions\` |
-| \`end_user_enrollment\` | \`POST\` and \`GET /organizations/{organizationId}/end-users\` and \`PATCH /organizations/{organizationId}/end-users/{address}\`: enroll and list the organization's end users and change their quotas |
-| \`end_user_removal\` | \`GET /organizations/{organizationId}/end-users\` and \`DELETE /organizations/{organizationId}/end-users/{address}\`: list and remove them. Keep it off the key your backend uses day to day, so a leak of that key can't remove anyone. |
+| \`end_user_enrollment\` | \`POST\` and \`GET /organizations/{organizationId}/end-users\` and \`PATCH /organizations/{organizationId}/end-users/{address}\`: enroll and list the organization's end users, with what each has uploaded, and change their quotas |
+| \`end_user_removal\` | \`GET /organizations/{organizationId}/end-users\` and \`DELETE /organizations/{organizationId}/end-users/{address}\`: list them, with what each has uploaded, and remove them. Keep it off the key your backend uses day to day, so a leak of that key can't remove anyone. |
 
 ## Partner end users
 

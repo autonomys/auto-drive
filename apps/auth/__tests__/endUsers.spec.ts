@@ -1007,6 +1007,7 @@ describe('End users', () => {
       '?limit=a',
       `?search=${'a'.repeat(129)}`,
       '?search=a&search=b',
+      '?search=a%00',
     ]) {
       expect([query, (await call('GET', query)).status]).toEqual([query, 400])
     }

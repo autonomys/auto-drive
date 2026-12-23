@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { Button, ROUTES } from '@auto-drive/ui';
 import { ListedPartnerEndUser, OrganizationOverview } from '@auto-drive/models';
 import { useNetwork } from '@/contexts/network';
@@ -61,19 +61,30 @@ export const OrganizationEndUserList = ({
     queryKey: ['organizationEndUsers', network.id, overview.id, search, page],
     queryFn: () =>
       api.getOrganizationEndUsers(overview.id, PAGE_SIZE, offset, search),
-    placeholderData: keepPreviousData,
+    // Keeps the rows while another page of the same search loads, where the
+    // paging controls say it is loading. A new search shows Loading… instead.
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.queryKey[3] === search ? previous : undefined,
     // Keeps a partner's customers out of the browser's storage.
     meta: { persist: false },
   });
 
   // The quota that applies, as the backend works it out: their own, else the
-  // default, else the maximum, and never more than the maximum.
+  // default, else the maximum, and never more than the maximum. `source` says
+  // which, when it isn't their own.
   const max = Number(overview.maxEndUserQuotaBytes);
-  const quota = ({ uploadQuotaBytes }: ListedPartnerEndUser) =>
-    Math.min(
-      uploadQuotaBytes ?? Number(overview.defaultEndUserQuotaBytes ?? max),
-      max,
-    );
+  const quota = ({ uploadQuotaBytes }: ListedPartnerEndUser) => {
+    const set =
+      uploadQuotaBytes ??
+      (overview.defaultEndUserQuotaBytes === null
+        ? null
+        : Number(overview.defaultEndUserQuotaBytes));
+    if (set === null || set > max) return { bytes: max, source: ' (maximum)' };
+    return {
+      bytes: set,
+      source: uploadQuotaBytes === null ? ' (default)' : '',
+    };
+  };
 
   return (
     <div>
@@ -165,16 +176,13 @@ export const OrganizationEndUserList = ({
                         'whitespace-nowrap',
                         // At a 0 quota, only once they have uploaded something.
                         endUser.uploadedBytes > 0 &&
-                          endUser.uploadedBytes >= 0.9 * quota(endUser) &&
+                          endUser.uploadedBytes >= 0.9 * quota(endUser).bytes &&
                           'text-amber-600 dark:text-amber-400',
                       )}
                     >
                       {formatStorageSize(endUser.uploadedBytes)} of{' '}
-                      {formatStorageSize(quota(endUser))}
-                      {endUser.uploadQuotaBytes === null &&
-                        (overview.defaultEndUserQuotaBytes === null
-                          ? ' (maximum)'
-                          : ' (default)')}
+                      {formatStorageSize(quota(endUser).bytes)}
+                      {quota(endUser).source}
                     </TableBodyCell>
                     <TableBodyCell>
                       {formatDate(endUser.createdAt)}

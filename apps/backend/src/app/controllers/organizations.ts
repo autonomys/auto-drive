@@ -572,7 +572,13 @@ organizationsController.post(
 const listEndUsersQuery = z.object({
   limit: z.coerce.number().int().min(1).max(500).default(100),
   offset: z.coerce.number().int().min(0).default(0),
-  search: z.string().trim().max(128).optional(),
+  // Postgres can't take a NUL byte, so it would end in a 500.
+  search: z
+    .string()
+    .trim()
+    .max(128)
+    .refine((search) => !search.includes('\0'))
+    .optional(),
 })
 
 organizationsController.get(
@@ -589,7 +595,7 @@ organizationsController.get(
       res.status(400).json({
         error:
           'limit must be 1 to 500, offset a non-negative integer and search ' +
-          'at most 128 characters',
+          'at most 128 characters, with no NUL character',
       })
       return
     }

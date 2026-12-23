@@ -322,6 +322,8 @@ An organization key with scopes can be used only on the backend routes that decl
 | `end_user_enrollment` | `POST` and `GET /organizations/:organizationId/end-users` and `PATCH /organizations/:organizationId/end-users/:address` |
 | `end_user_removal` | `GET /organizations/:organizationId/end-users` and `DELETE /organizations/:organizationId/end-users/:address` |
 
+Listing end users with either end-user scope includes what each one has uploaded in total (`uploadedBytes`), the figure their quota counts. It needs no `usage` scope: it is one lifetime figure per person, in the key's own organization.
+
 The key a partner's backend uses day to day should hold `end_user_enrollment` but not `end_user_removal`, so a leak of it can't remove anyone.
 
 The backend's organization API key routes refuse every API key, scoped or not.

@@ -476,7 +476,7 @@ describe('organization end users', () => {
         expect.stringMatching(/^Removed Dec 17, 2026/),
       ]);
       expect(await row('customer-3')).toEqual([
-        '0 B of 2 GB',
+        '0 B of 2 GB (maximum)',
         expect.anything(),
         expect.stringMatching(/^Closed their account Dec 17, 2026/),
       ]);
@@ -492,6 +492,21 @@ describe('organization end users', () => {
 
       expect((await row('customer-1'))[0]).toBe('0 B of 2 GB (maximum)');
       expect((await row('customer-2'))[0]).toBe('0 B of 1 GB');
+    });
+
+    it('says who follows the maximum because it was lowered below the default', async () => {
+      getOrganizationEndUsers.mockResolvedValue({
+        endUsers: [endUser(1)],
+        totalCount: 1,
+      });
+      renderEndUsers(
+        overview({
+          maxEndUserQuotaBytes: String(2 * GiB),
+          defaultEndUserQuotaBytes: String(5 * GiB),
+        }),
+      );
+
+      expect((await row('customer-1'))[0]).toBe('0 B of 2 GB (maximum)');
     });
 
     it('marks who is near their quota, at a 0 quota only once they upload', async () => {
@@ -641,6 +656,28 @@ describe('organization end users', () => {
 
       loaded({ endUsers: [endUser(26)], totalCount: 26 });
       expect(await screen.findByText('26 to 26 of 26')).toBeTruthy();
+      expect(screen.queryByText('Loading…')).toBeNull();
+    });
+
+    it("doesn't keep the old rows under a new search while it loads", async () => {
+      let loaded = (_: {
+        endUsers: ListedPartnerEndUser[];
+        totalCount: number;
+      }) => {};
+      getOrganizationEndUsers
+        .mockResolvedValueOnce({ endUsers: [endUser(1)], totalCount: 1 })
+        .mockReturnValueOnce(new Promise((resolve) => (loaded = resolve)));
+      renderEndUsers(overview());
+
+      await screen.findByText('customer-1');
+      fireEvent.change(screen.getByRole('searchbox'), {
+        target: { value: 'customer-2' },
+      });
+      expect(await screen.findByText('Loading…')).toBeTruthy();
+      expect(screen.queryByText('customer-1')).toBeNull();
+
+      loaded({ endUsers: [endUser(2)], totalCount: 1 });
+      expect(await screen.findByText('customer-2')).toBeTruthy();
       expect(screen.queryByText('Loading…')).toBeNull();
     });
 
