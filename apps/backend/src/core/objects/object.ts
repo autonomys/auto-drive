@@ -12,6 +12,7 @@ import {
   isAdminUser,
   ObjectTag,
   FileDownload,
+  isPartnerEndUser,
 } from '@auto-drive/models'
 import {
   metadataRepository,
@@ -269,7 +270,7 @@ const getObjectInformation = async (
 }
 
 const shareObject = async (
-  executor: User,
+  executor: UserWithOrganization,
   cid: string,
   publicId: string,
 ): Promise<
@@ -296,7 +297,8 @@ const shareObject = async (
   }
 
   const user = await AuthManager.getUserFromPublicId(publicId)
-  if (!user) {
+  // A deleted account is still found, with no organization.
+  if (!user?.organizationId) {
     logger.warn(
       'Failed to share object - target user not found (publicId=%s)',
       publicId,
@@ -317,6 +319,22 @@ const shareObject = async (
     user.oauthUserId === executor.oauthUserId
   ) {
     return err(new BadRequestError('An object cannot be shared with yourself'))
+  }
+
+  // A partner end user's downloads of files shared with them are charged to
+  // the partner (downloadObjectByUser), so only the partner shares with them.
+  // Anyone else is answered exactly as for an unknown public ID.
+  const isOwnPartner =
+    executor.organizationId === user.organizationId &&
+    !isPartnerEndUser(executor)
+  if (isPartnerEndUser(user) && !isOwnPartner) {
+    logger.warn(
+      'User (%s) attempted to share object with a partner end user it does not manage (cid=%s, publicId=%s)',
+      executor.oauthUserId,
+      cid,
+      publicId,
+    )
+    return err(new ObjectNotFoundError('User not found'))
   }
 
   await OwnershipUseCases.setUserAsOwner(user, cid)
@@ -683,7 +701,9 @@ const downloadPublishedObject = async (
   }
 
   const user = await AuthManager.getUserFromPublicId(publishedObject.publicId)
-  if (!user) {
+  // A deleted creator is still found, with no organization and so no
+  // account to charge the download to.
+  if (!user?.organizationId) {
     logger.warn(
       'User not found or has no account (publicId=%s)',
       publishedObject.publicId,
