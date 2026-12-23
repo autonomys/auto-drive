@@ -14,6 +14,7 @@ import { downloadController } from '../../../src/app/controllers/download.js'
 import { objectController } from '../../../src/app/controllers/object.js'
 import { SERVICE_WORKER_KILL_SWITCH } from '../../../src/shared/utils/userContent.js'
 import { config } from '../../../src/config.js'
+import { getDatabase } from '../../../src/infrastructure/drivers/pg.js'
 import { AuthManager } from '../../../src/infrastructure/services/auth/index.js'
 
 jest.setTimeout(120_000)
@@ -187,14 +188,21 @@ describe('user content served from the shared origin', () => {
     'application/pdf;foo=bar,text/html',
     'application/pdf; x="a,b",text/html',
     ' application/pdf',
-  ])('sandboxes a type that is not exactly a PDF: %j', async (mimeType) => {
-    const cid = await uploadFile(user, 'doc.html', page, mimeType)
+  ])('sandboxes a stored type that is not exactly a PDF: %j', async (mimeType) => {
+    const cid = await uploadFile(user, 'doc.html', page, 'text/html')
+    // An upload no longer stores most of these, but older rows can hold them.
+    const db = await getDatabase()
+    await db.query({
+      text: 'UPDATE metadata SET metadata = metadata || jsonb_build_object(\'mimeType\', $2::text) WHERE head_cid = $1',
+      values: [cid, mimeType],
+    })
 
     const response = await fetch(`${BASE}/downloads/${cid}`, {
       headers: navigation,
     })
 
     expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toBe(mimeType)
     expect(response.headers.get('content-security-policy')).toBe('sandbox allow-downloads')
   })
 

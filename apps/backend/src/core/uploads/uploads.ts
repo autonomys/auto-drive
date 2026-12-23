@@ -12,6 +12,7 @@ import {
   UploadType,
   FolderTree,
   FolderTreeFolder,
+  InteractionType,
   UserWithOrganization,
 } from '@auto-drive/models'
 import { filePartsRepository } from '../../infrastructure/repositories/uploads/fileParts.js'
@@ -42,6 +43,7 @@ import {
   ForbiddenError,
   HttpError,
   ObjectNotFoundError,
+  PaymentRequiredError,
 } from '../../errors/index.js'
 import { err, ok, Result } from 'neverthrow'
 import {
@@ -49,6 +51,7 @@ import {
   UploadCompletionInProgressError,
 } from './errors.js'
 import { stampCustomerReference } from './customerReference.js'
+import { toStoredMimeType } from '../../shared/utils/mimeType.js'
 import { AccountsUseCases } from '../users/accounts.js'
 import { checkUploadLimits } from '../users/endUserQuota.js'
 
@@ -121,7 +124,7 @@ const assertNameFits = (name: string): void => {
   const bytes = Buffer.byteLength(name, 'utf8')
   if (bytes > MAX_NAME_SIZE) {
     throw new BadRequestError(
-      `Name ${JSON.stringify(name)} is too long: ${bytes} > ${MAX_NAME_SIZE} bytes`,
+      `Name ${JSON.stringify(name.slice(0, 2 * MAX_NAME_SIZE))} is too long: ${bytes} > ${MAX_NAME_SIZE} bytes`,
     )
   }
 }
@@ -132,6 +135,17 @@ const assertFolderTreeNamesFit = (tree: FolderTree): void => {
     tree.children.forEach(assertFolderTreeNamesFit)
   }
 }
+
+// Completion finds each sub-folder by its id, and a client can send one id for
+// several folders, or for a folder and a file.
+const withUniqueSubFolderIds = (tree: FolderTreeFolder): FolderTreeFolder => ({
+  ...tree,
+  children: tree.children.map((child) =>
+    child.type === 'folder'
+      ? { ...withUniqueSubFolderIds(child), id: v4() }
+      : child,
+  ),
+})
 
 // An upload's size is known only once it completes, when the limits are
 // checked again with it, so a new upload is refused here only when nothing is
@@ -207,6 +221,7 @@ const createFileUpload = async (
     name,
   )
   assertNameFits(name)
+  mimeType = toStoredMimeType(mimeType)
   rootId = rootId ?? null
   relativeId = relativeId ?? null
   customerReference = stampCustomerReference(user, customerReference)
@@ -235,6 +250,15 @@ export const createFolderUpload = async (
   assertFolderTreeNamesFit(folderTree)
   customerReference = stampCustomerReference(user, customerReference)
   await refuseUploadWithNothingLeft(user)
+  // Checked now and not when the folder completes: its files are charged before
+  // that and may use the last credits.
+  const credits = await AccountsUseCases.getPendingCreditsByUserAndType(
+    user,
+    InteractionType.Upload,
+  )
+  if (credits <= 0) {
+    throw new PaymentRequiredError('Not enough upload credits')
+  }
 
   const uploadId = v4()
   const result = await uploadsRepository.createUploadEntry(
@@ -242,7 +266,7 @@ export const createFolderUpload = async (
     UploadType.FOLDER,
     UploadStatus.PENDING,
     name,
-    folderTree,
+    withUniqueSubFolderIds(folderTree),
     null,
     uploadId,
     null,
@@ -252,7 +276,7 @@ export const createFolderUpload = async (
     customerReference,
   )
 
-  return mapTableToModel(result) as FolderUpload
+  return { ...mapTableToModel(result), fileTree: folderTree } as FolderUpload
 }
 
 // Get-or-create: a file is identified within its folder upload by its relative
@@ -290,6 +314,7 @@ const createFileInFolder = async (
     )
   }
   assertNameFits(name)
+  mimeType = toStoredMimeType(mimeType)
 
   // The options say how the client encoded the bytes, so a retry that changed
   // them must not get the file created with the old ones. Compared as stored
@@ -305,7 +330,7 @@ const createFileInFolder = async (
   const sameFile = (file: UploadEntry): FileUpload => {
     if (
       file.name !== name ||
-      file.mime_type !== mimeType ||
+      toStoredMimeType(file.mime_type) !== mimeType ||
       !isDeepStrictEqual(asStored(file.upload_options), options)
     ) {
       throw new BadRequestError(
@@ -847,25 +872,24 @@ const getFileFromFolderUpload = async (
 }
 
 const createSubFolderUpload = async (
-  rootId: string,
+  rootUpload: FolderUpload,
   fileTree: FolderTreeFolder,
 ): Promise<FolderUpload> => {
-  const parentUpload = await uploadsRepository.getUploadEntryById(rootId)
-  if (!parentUpload) {
-    throw new Error('Parent upload not found')
-  }
-
+  // Without what is further down, which every level above would store again.
+  const ownChildren = fileTree.children.map((child) =>
+    child.type === 'folder' ? { ...child, children: [] } : child,
+  )
   const upload = await uploadsRepository.createUploadEntry(
     v4(),
     UploadType.FOLDER,
     UploadStatus.MIGRATING,
     fileTree.name,
-    fileTree,
+    { ...fileTree, children: ownChildren },
     null,
-    rootId,
+    rootUpload.id,
     fileTree.id,
-    parentUpload.oauth_provider,
-    parentUpload.oauth_user_id,
+    rootUpload.oauthProvider,
+    rootUpload.oauthUserId,
     null,
   )
 

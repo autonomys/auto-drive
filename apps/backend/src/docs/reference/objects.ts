@@ -333,7 +333,8 @@ export const objects = {
             description: 'Successfully shared object',
           },
           '400': {
-            description: 'Missing `publicId` in request body',
+            description:
+              'Missing or invalid `publicId` in request body, or it is your own',
           },
           '401': {
             description: 'Unauthorized',

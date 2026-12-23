@@ -17,6 +17,7 @@ import {
 } from '../users/endUserQuota.js'
 import { OwnershipUseCases } from '../objects/ownership.js'
 import { config } from '../../config.js'
+import { toServedMimeType } from '../../shared/utils/mimeType.js'
 import { err, ok, Result } from 'neverthrow'
 import {
   NotAcceptableError,
@@ -37,6 +38,13 @@ const getCalculatedResultingByteRange = (
     Math.min(byteRange?.[1] ?? maxEndByte, maxEndByte),
   ]
 }
+
+const toDownloadMetadata = (metadata: OffchainMetadata) =>
+  DownloadMetadataFactory.fromOffchainMetadata(
+    metadata.type === 'file'
+      ? { ...metadata, mimeType: toServedMimeType(metadata.mimeType) }
+      : metadata,
+  )
 
 const downloadObjectByUser = async (
   reader: UserWithOrganization,
@@ -78,7 +86,7 @@ const downloadObjectByUser = async (
   ).valueOf()
 
   return ok({
-    metadata: DownloadMetadataFactory.fromOffchainMetadata(metadata),
+    metadata: toDownloadMetadata(metadata),
     byteRange: options.byteRange ? resultingByteRange : undefined,
     startDownload: async () => {
       logger.trace(
@@ -180,7 +188,7 @@ const downloadObjectByAnonymous = async (
   logger.info('downloadObjectByAnonymous authorized (cid=%s)', cid)
 
   return ok({
-    metadata: DownloadMetadataFactory.fromOffchainMetadata(metadata),
+    metadata: toDownloadMetadata(metadata),
     byteRange: options.byteRange ? resultingByteRange : undefined,
     startDownload: async () => {
       logger.trace('downloadObjectByAnonymous starting stream (cid=%s)', cid)

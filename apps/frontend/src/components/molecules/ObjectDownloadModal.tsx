@@ -114,6 +114,8 @@ export const ObjectDownloadModal = ({
     skip: !cid,
     onCompleted: (data) => {
       const summary = mapObjectInformationFromQueryResult(data);
+      if (!summary) return;
+
       setMetadata(summary.metadata);
       setInsecure(summary.tags.includes('insecure'));
 

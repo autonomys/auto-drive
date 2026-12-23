@@ -9,6 +9,7 @@ import {
 } from 'next-auth/react';
 import { defaultNetworkId } from '@auto-drive/ui';
 import { resetUserScopedState, setCacheOwner } from '@/utils/sessionScope';
+import { useFileTableState } from '@/components/organisms/FileTable/state';
 
 export type AuthProvider = 'google' | 'discord' | 'web3-wallet' | 'github';
 
@@ -110,6 +111,7 @@ export const useLogOut = () => {
     async (options?: SignOutOptions) => {
       const callbackUrl = options?.callbackUrl ?? window.location.href;
       let redirectUrl = callbackUrl;
+      let signedOut = false;
       try {
         // Invalidate the session server-side (and sync next-auth's client
         // state) BEFORE wiping the cache. Doing this in the other order leaves
@@ -118,12 +120,15 @@ export const useLogOut = () => {
         // repopulate the very cache we're clearing.
         const result = await nextAuthSignOut({ callbackUrl, redirect: false });
         redirectUrl = result?.url ?? callbackUrl;
+        signedOut = true;
       } finally {
         // Queries, the user store, banners and the default encryption password
         // (persisted, it pre-fills upload/download modals) all belong to the
         // account signing out, not to whoever uses this browser next.
         resetUserScopedState(queryClient);
         setCacheOwner(queryClient, '');
+        // No page load follows a failed sign-out, so load the list again here.
+        if (!signedOut) useFileTableState.getState().fetch();
         // Awaited: a disconnect still settling when the page unloads is undone
         // by the reconnect on the next load.
         await disconnectAsync().catch(() => undefined);

@@ -26,6 +26,8 @@ jobs:
   backend-build-check:
     name: Services Build, Test and Lint Check
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
 
     # Cache dependencies to speed up the workflow
     steps:

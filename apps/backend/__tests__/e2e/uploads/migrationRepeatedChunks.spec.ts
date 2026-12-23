@@ -200,10 +200,6 @@ describe('migration of uploads that repeat a chunk', () => {
           uploadId,
           zeroChunk.cid,
         ),
-        byRoot: await blockstoreRepository.getByCIDAndRootUploadId(
-          uploadId,
-          zeroChunk.cid,
-        ),
         size: await blockstore.getSize(stringToCid(zeroChunk.cid)),
         has: await blockstore.has(stringToCid(zeroChunk.cid)),
         hasUnknown: await blockstoreRepository.hasCid(uploadId, 'not-a-cid'),
@@ -212,9 +208,8 @@ describe('migration of uploads that repeat a chunk', () => {
       expect(result.has).toBe(true)
       expect(result.hasUnknown).toBe(false)
       expect(result.withoutData?.cid).toBe(zeroChunk.cid)
-      expect(result.byRoot?.node_size).toBe(result.withoutData?.node_size)
       expect(result.size).toBe(BigInt(result.withoutData!.node_size))
-      expect(statements.map((s) => s.rows)).toEqual([1, 1, 1, 1, 1])
+      expect(statements.map((s) => s.rows)).toEqual([1, 1, 1, 1])
       expect(statements.every((s) => s.payloadBytes === 0)).toBe(true)
     })
 

@@ -14,6 +14,7 @@ select_permissions:
         - updated_at
       allow_aggregations: true
       filter: { organization_id: { _eq: "X-Hasura-Organization-Id" } }
+      limit: 100
     comment: ""
   - role: app-admin
     permission:

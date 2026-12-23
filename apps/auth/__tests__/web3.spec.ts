@@ -7,6 +7,7 @@ import jwt from 'jsonwebtoken'
 import { SiweMessage } from 'siwe'
 import { userController } from '../src/controllers/user.js'
 import { closeDatabase, getDatabase } from '../src/drivers/pg.js'
+import { usersRepository } from '../src/repositories/users.js'
 import {
   Web3Auth,
   Web3SignInRefused,
@@ -465,6 +466,28 @@ describe('Web3Auth', () => {
           await signProof(wallet, forOrigin(PARTNER_ORIGIN)),
         ),
       ).resolves.toMatchObject({ id: wallet.address })
+    })
+
+    it('gives an end user enrolled again their username back at sign-in', async () => {
+      const wallet = Wallet.createRandom()
+      const username = async () =>
+        (
+          await usersRepository.getUserByOAuthInformation(
+            'web3-wallet',
+            wallet.address,
+          )
+        )?.oauth_username
+      await enroll(wallet)
+      await closeAccount(wallet)
+      expect(await username()).not.toBe(wallet.address)
+      await enroll(wallet)
+
+      const response = await signIn(
+        await signProof(wallet, forOrigin(PARTNER_ORIGIN)),
+      )
+
+      expect(response.status).toBe(200)
+      expect(await username()).toBe(wallet.address)
     })
 
     it('refuses an end user for another partner origin', async () => {

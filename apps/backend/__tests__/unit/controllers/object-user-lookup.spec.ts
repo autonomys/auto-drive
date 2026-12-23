@@ -134,14 +134,16 @@ describe('Object routes that look a user up by public ID', () => {
       ['a word', 'someone'],
       ['a number', 42],
     ])(
-      'answers 404 for %s without asking the auth service',
+      'answers 400 for %s without asking the auth service',
       async (_, publicId) => {
         const lookups = authAnswers(500, { error: 'Internal server error' })
 
         const { response, setOwner } = await share(publicId)
 
-        expect(response.status).toBe(404)
-        expect(await response.json()).toEqual({ error: 'User not found' })
+        expect(response.status).toBe(400)
+        expect(await response.json()).toEqual({
+          error: 'Missing or invalid `publicId` in request body',
+        })
         expect(lookups).toEqual([])
         expect(setOwner).not.toHaveBeenCalled()
       },

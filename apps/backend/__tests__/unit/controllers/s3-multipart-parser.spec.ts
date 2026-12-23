@@ -1,5 +1,7 @@
 import { describe, it, expect } from '@jest/globals'
 import { createHash } from 'crypto'
+import { createRequire } from 'module'
+import { join } from 'path'
 import { multipartETag } from '@autonomys/file-server'
 import {
   MalformedMultipartError,
@@ -68,6 +70,85 @@ describe('parseMultipartParts', () => {
     expect(parseMultipartParts(buf(body)).map((p) => p.PartNumber)).toEqual([
       1, 2,
     ])
+  })
+
+  describe('long part lists', () => {
+    const md5 = (i: number) => createHash('md5').update(String(i)).digest('hex')
+
+    const listBody = (count: number, quote: string, withChecksums = false) => {
+      const parts = Array.from({ length: count }, (_, i) => {
+        const checksum = createHash('sha256').update(String(i)).digest('base64')
+        return (
+          `<Part><PartNumber>${i + 1}</PartNumber><ETag>${quote}${md5(i)}${quote}</ETag>` +
+          (withChecksums
+            ? `<ChecksumSHA256>${checksum}</ChecksumSHA256>`
+            : '') +
+          '</Part>'
+        )
+      })
+      return buf(
+        `<CompleteMultipartUpload>${parts.join('')}</CompleteMultipartUpload>`,
+      )
+    }
+
+    const expectedParts = (count: number) =>
+      Array.from({ length: count }, (_, i) => ({
+        PartNumber: i + 1,
+        ETag: `"${md5(i)}"`,
+      }))
+
+    const QUOTES = ['"', '&#34;', '&quot;', '&#x22;']
+
+    it.each(QUOTES)('parses 501 parts with ETags quoted as %s', (quote) => {
+      expect(parseMultipartParts(listBody(501, quote))).toEqual(
+        expectedParts(501),
+      )
+    })
+
+    it.each(
+      QUOTES.flatMap((quote) => [
+        { quote, checksums: false },
+        { quote, checksums: true },
+      ]),
+    )(
+      'parses 10,000 parts (quote $quote, checksums $checksums)',
+      ({ quote, checksums }) => {
+        const parts = parseMultipartParts(listBody(10_000, quote, checksums))
+        expect(parts).toEqual(expectedParts(10_000))
+
+        const digests = Buffer.concat(
+          Array.from({ length: 10_000 }, (_, i) => Buffer.from(md5(i), 'hex')),
+        )
+        expect(multipartETag(parts.map((part) => part.ETag))).toBe(
+          `"${createHash('md5').update(digests).digest('hex')}-10000"`,
+        )
+      },
+    )
+  })
+
+  it.each([
+    [
+      'expands its own entity too far',
+      `<!ENTITY e "${'x'.repeat(1_000)}">`,
+      '&e;'.repeat(101),
+    ],
+    ['declares several entities', '<!ENTITY a "x"><!ENTITY b "y">', `"${M1}"`],
+  ])('refuses a document that %s', (_name, entities, etag) => {
+    const body = `<!DOCTYPE c [${entities}]><CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>${etag}</ETag></Part></CompleteMultipartUpload>`
+    expect(() => parseMultipartParts(buf(body))).toThrow(
+      MalformedMultipartError,
+    )
+  })
+
+  // The root package.json resolutions set this floor.
+  it('uses path-expression-matcher 1.6.2 or later', () => {
+    const fromHere = createRequire(import.meta.url)
+    const fromParser = createRequire(fromHere.resolve('fast-xml-parser'))
+    const entry = fromParser.resolve('path-expression-matcher')
+    const { version } = fromParser(join(entry, '../../package.json'))
+    expect(
+      version.localeCompare('1.6.2', 'en', { numeric: true }),
+    ).toBeGreaterThanOrEqual(0)
   })
 
   describe('rejects malformed bodies with MalformedMultipartError', () => {

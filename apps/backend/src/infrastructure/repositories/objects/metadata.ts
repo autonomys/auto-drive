@@ -23,7 +23,9 @@ const getMetadata = async (cid: string): Promise<MetadataEntry | undefined> => {
 
   return db
     .query<MetadataEntry>({
-      text: 'SELECT * FROM metadata WHERE head_cid = $1',
+      // No LIMIT 1: with it, Postgres can walk the created_at index instead of
+      // looking up head_cid when a CID has many rows.
+      text: 'SELECT * FROM metadata WHERE head_cid = $1 ORDER BY created_at, root_cid',
       values: [cid],
     })
     .then((entry) => {
@@ -31,6 +33,11 @@ const getMetadata = async (cid: string): Promise<MetadataEntry | undefined> => {
     })
 }
 
+// Stores an object's metadata the first time it is uploaded. The MIME type is
+// what the uploader sent rather than content the CID covers, so uploading the
+// object again keeps it, and a new row for it under another root takes it too.
+// The upload options are content: rows stored when they were still the ones the
+// client sent are corrected.
 const setMetadata = async (
   rootCid: string,
   headCid: string,
@@ -41,18 +48,32 @@ const setMetadata = async (
   // Tags (moderation state: reported/banned/dismissed) belong to the content
   // (head_cid), not to one (root_cid, head_cid) row — a new row for already
   // known content must inherit the union of its siblings' tags, or a banned
-  // file re-uploaded under a new root would surface as a clean row. The
-  // conflict branch leaves tags untouched.
-  return db.query({
+  // file re-uploaded under a new root would surface as a clean row.
+  const stored = stringify(metadata)
+  const result = await db.query({
     text: `INSERT INTO metadata (root_cid, head_cid, metadata, name, tags)
-      VALUES ($1, $2, $3, $4, (
+      VALUES ($1, $2, COALESCE((
+        SELECT m.metadata
+        FROM metadata m
+        WHERE m.head_cid = $2
+        ORDER BY m.created_at, m.root_cid
+        LIMIT 1
+      ), $3), $4, (
         SELECT array_agg(DISTINCT tag)
         FROM metadata m, unnest(m.tags) AS tag
         WHERE m.head_cid = $2
       ))
-      ON CONFLICT (root_cid, head_cid) DO UPDATE SET metadata = EXCLUDED.metadata, name = EXCLUDED.name`,
-    values: [rootCid, headCid, stringify(metadata), metadata.name],
+      ON CONFLICT (root_cid, head_cid) DO NOTHING`,
+    values: [rootCid, headCid, stored, metadata.name],
   })
+  await db.query({
+    text: `UPDATE metadata
+      SET metadata = jsonb_set(metadata, '{uploadOptions}', $2::jsonb->'uploadOptions')
+      WHERE head_cid = $1
+        AND COALESCE(metadata->'uploadOptions', '{}') <> $2::jsonb->'uploadOptions'`,
+    values: [headCid, stored],
+  })
+  return result
 }
 
 const searchMetadataByCID = async (
@@ -345,6 +366,35 @@ const removeTag = async (cid: string, tag: string) => {
   })
 }
 
+const hasTag = async (cid: string, tag: string): Promise<boolean> => {
+  const db = await getDatabase()
+
+  const result = await db.query<{ tagged: boolean }>({
+    text: `SELECT EXISTS (
+        SELECT 1 FROM metadata WHERE head_cid = $1 AND tags @> ARRAY[$2]
+      ) AS tagged`,
+    values: [cid, tag],
+  })
+  return result.rows[0].tagged
+}
+
+const hasTagIncludeExclude = async (
+  cid: string,
+  tagIncludes: string[],
+  tagToExclude: string[],
+): Promise<boolean> => {
+  const db = await getDatabase()
+
+  const result = await db.query<{ tagged: boolean }>({
+    text: `SELECT EXISTS (
+        SELECT 1 FROM metadata
+        WHERE head_cid = $1 AND tags @> $2 AND NOT (tags && $3)
+      ) AS tagged`,
+    values: [cid, tagIncludes, tagToExclude],
+  })
+  return result.rows[0].tagged
+}
+
 const getMetadataByTagIncludeExclude = async (
   tagIncludes: string[],
   tagToExclude: string[],
@@ -386,5 +436,7 @@ export const metadataRepository = {
   getMetadataByIsArchived,
   addTag,
   removeTag,
+  hasTag,
+  hasTagIncludeExclude,
   getMetadataByTagIncludeExclude,
 }

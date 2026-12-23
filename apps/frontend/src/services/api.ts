@@ -15,6 +15,7 @@ import {
   OrganizationOverview,
   OrganizationRole,
   PaginatedResult,
+  PartnerEndUser,
   PartnerOrganization,
   ReceivedOrganizationInvitation,
   Banner,
@@ -646,6 +647,18 @@ export const createApiService = ({
             : { dailyUploadLimitBytes },
       },
     ),
+  /**
+   * Organization admins: end users in the order they were first enrolled,
+   * removed ones included.
+   */
+  getOrganizationEndUsers: (
+    organizationId: string,
+    limit: number,
+    offset: number,
+  ): Promise<{ endUsers: PartnerEndUser[]; totalCount: number }> =>
+    adminRequest(
+      `${apiBaseUrl}/organizations/${encodeURIComponent(organizationId)}/end-users?${new URLSearchParams({ limit: String(limit), offset: String(offset) })}`,
+    ),
   /** Files uploaded with the organization's API keys, newest first. */
   getOrganizationFiles: (
     organizationId: string,
@@ -990,8 +1003,18 @@ export const createApiService = ({
   },
 
   reportFile: async (headCid: string): Promise<void> => {
+    const session = await getAuthSession().catch(() => null);
+
     const response = await fetch(`${apiBaseUrl}/objects/${headCid}/report`, {
       method: 'POST',
+      headers: {
+        ...(session?.accessToken
+          ? {
+              Authorization: `Bearer ${session.accessToken}`,
+              'X-Auth-Provider': session.authProvider,
+            }
+          : {}),
+      },
     });
 
     if (!response.ok) {

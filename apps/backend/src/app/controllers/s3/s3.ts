@@ -655,13 +655,21 @@ export class MalformedMultipartError extends Error {}
 
 // processEntities (on by default) decodes the &#34; that aws-sdk-go-v2 (rclone)
 // uses for the ETag quotes — the crux of the fix; boto3 emits literal quotes
-// and both land on `"<hex>"`. removeNSPrefix handles <s3:Part>; parseTagValue
-// off keeps ETags as strings.
+// and both land on `"<hex>"`. The default maxTotalExpansions stops at 500 parts,
+// so it is raised to two quotes for every part a list can hold; maxEntityCount
+// is the minimum, as a list declares no entities. removeNSPrefix handles
+// <s3:Part>; parseTagValue off keeps ETags as strings; jPath off skips building
+// a path per element, which nothing here reads.
 const multipartXmlParser = new XMLParser({
   ignoreAttributes: true,
   removeNSPrefix: true,
   parseTagValue: false,
   trimValues: true,
+  jPath: false,
+  processEntities: {
+    maxTotalExpansions: 2 * MAX_PART_NUMBER,
+    maxEntityCount: 1,
+  },
 })
 
 // Extract the part list from a CompleteMultipartUpload body. A real parser
@@ -1664,7 +1672,7 @@ export const abortMultipartUploadHandler = async (
  *
  * The per-handler mapping above only covers failures a handler returns. Plenty
  * never reach one: body-parser rejects an over-limit body (413) or a
- * Content-Encoding it cannot inflate (415) before the handler runs, and a throw
+ * Content-Encoding (415) before the handler runs, and a throw
  * from a use case goes to asyncSafeHandler, which calls next(err) — Express's
  * default handler then answers an HTML 500, retryable to every S3 client and
  * rclone. Registering this last on the router covers all of them in one place

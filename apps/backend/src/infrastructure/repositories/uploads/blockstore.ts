@@ -213,17 +213,6 @@ const getFirstEntriesByCids = async (uploadId: string, cids: string[]) => {
   return result.rows.map(parseEntry)
 }
 
-const getByCIDAndRootUploadId = async (rootUploadId: string, cid: string) => {
-  const db = await getDatabase()
-
-  const result = await db.query<BlockstoreEntry>(
-    'SELECT uploads.blockstore.upload_id, uploads.blockstore.cid, uploads.blockstore.node_type, uploads.blockstore.node_size FROM uploads.uploads inner join uploads.blockstore on uploads.uploads.id = uploads.blockstore.upload_id WHERE uploads.uploads.root_upload_id = $1 AND uploads.blockstore.cid = $2 ORDER BY uploads.blockstore.sort_id ASC LIMIT 1',
-    [rootUploadId, cid],
-  )
-
-  return result.rows.map(parseEntry).at(0) ?? null
-}
-
 const deleteBlockstoreEntry = async (
   uploadId: string,
   cid: string,
@@ -269,5 +258,4 @@ export const blockstoreRepository = {
   getFirstEntriesByCids,
   deleteBlockstoreEntry,
   getByCIDWithoutData,
-  getByCIDAndRootUploadId,
 }
