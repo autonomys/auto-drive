@@ -153,7 +153,7 @@ describe('createIntent error surfacing', () => {
     );
   });
 
-  it('sends requestedBytes as a decimal string, and omits it when absent', async () => {
+  it('sends requestedBytes as a decimal string', async () => {
     // JSON.stringify cannot serialize a BigInt; the backend takes the string
     // form as canonical. Guarding it here because the failure would be a body
     // the server rejects rather than a type error.
@@ -161,7 +161,7 @@ describe('createIntent error surfacing', () => {
       ok: true,
       status: 200,
       statusText: 'OK',
-      json: async () => ({ id: '0xabc' }),
+      json: async () => ({ id: '0xabc', shannonsPerByte: '1' }),
     });
     global.fetch = fetchMock as unknown as typeof fetch;
 
@@ -169,11 +169,6 @@ describe('createIntent error surfacing', () => {
     expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual(
       expect.objectContaining({ requestedBytes: '1073741824' }),
     );
-
-    await api.createIntent();
-    expect(
-      JSON.parse(fetchMock.mock.calls[1][1].body),
-    ).not.toHaveProperty('requestedBytes');
   });
 });
 
@@ -196,7 +191,7 @@ describe('createIntent USDC support', () => {
   it('sends paymentMethod when asked, and omits it otherwise', async () => {
     // Omitted rather than defaulted to AI3: the backend's own default applies,
     // so an AI3 request body stays byte-for-byte what it has always been.
-    const fetchMock = mockOkResponse({ id: '0xabc' });
+    const fetchMock = mockOkResponse({ id: '0xabc', shannonsPerByte: '1' });
 
     await api.createIntent({
       requestedBytes: 1n,
@@ -221,6 +216,7 @@ describe('createIntent USDC support', () => {
       id: '0xintent',
       paymentMethod: 'usdc_eth',
       expiresAt: '2026-08-27T12:10:00.000Z',
+      shannonsPerByte: '4273583470658',
       quotedTokenAmount: '12505001',
     });
 
@@ -232,14 +228,14 @@ describe('createIntent USDC support', () => {
     expect(intent.id).toBe('0xintent');
     expect(intent.paymentMethod).toBe(PaymentMethod.USDC_ETH);
     expect(intent.quotedTokenAmount).toBe(12505001n);
+    expect(intent.shannonsPerByte).toBe(4273583470658n);
     expect(intent.expiresAt).toEqual(new Date('2026-08-27T12:10:00.000Z'));
   });
 
   it('leaves the AI3 shape intact, with nulls rather than a throw', async () => {
-    // An AI3 intent has no quote and — on a row created before the price lock
-    // existed — no expiry either. A strict parse would turn "this intent has no
-    // quote" into an exception on the path that worked before USDC existed.
-    mockOkResponse({ id: '0xai3' });
+    // An AI3 intent has no token quote and — on a row created before the price
+    // lock existed — no expiry either.
+    mockOkResponse({ id: '0xai3', shannonsPerByte: '7' });
 
     const intent = await api.createIntent({ requestedBytes: 1n });
 
@@ -247,8 +243,15 @@ describe('createIntent USDC support', () => {
       id: '0xai3',
       paymentMethod: undefined,
       expiresAt: null,
+      shannonsPerByte: 7n,
       quotedTokenAmount: null,
     });
+  });
+
+  it('throws rather than pricing a purchase without a rate', async () => {
+    mockOkResponse({ id: '0xai3' });
+
+    await expect(api.createIntent({ requestedBytes: 1n })).rejects.toThrow();
   });
 
   it('carries USDC_PAYMENTS_UNAVAILABLE as a code, not just prose', async () => {

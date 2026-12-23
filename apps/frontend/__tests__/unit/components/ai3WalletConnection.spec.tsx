@@ -22,7 +22,8 @@ const disconnect = jest.fn(() => {
 const openConnectModal = jest.fn();
 const onBack = jest.fn();
 const onNext = jest.fn();
-const paymentIntent = jest.fn<() => Promise<{ intentId: string }>>();
+const paymentIntent =
+  jest.fn<() => Promise<{ intentId: string; value?: bigint }>>();
 const writeContractAsync = jest.fn<() => Promise<string>>();
 const switchChainAsync =
   jest.fn<(options: { chainId: number }) => Promise<unknown>>();
@@ -77,7 +78,6 @@ jest.mock('../../../src/hooks/usePaymentIntent', () => ({
 }));
 jest.mock('../../../src/hooks/usePrices', () => ({
   usePrices: () => ({
-    formatCreditsInMbAsValue: () => 1n,
     formatCreditsInMbAsAi3: () => 1,
   }),
 }));
@@ -184,6 +184,31 @@ describe('AI3 payment wallet controls', () => {
       }
     },
   );
+
+  it('shows the amount the purchase locked once it is created', async () => {
+    paymentIntent.mockResolvedValue({
+      intentId: 'intent',
+      value: 2_500_000_000_000_000_000n,
+    });
+    writeContractAsync.mockRejectedValueOnce(new Error('rejected'));
+    const errorLog = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      render(panel());
+      expect(screen.getByText('1.00 AI3')).toBeTruthy();
+
+      // A refused wallet prompt leaves no purchase, so the estimate returns.
+      fireEvent.click(screen.getByRole('button', { name: 'Send Transfer' }));
+      await screen.findByText('rejected');
+      expect(screen.getByText('1.00 AI3')).toBeTruthy();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Send Transfer' }));
+      await screen.findByText('0xpayment');
+      expect(screen.getByText('2.5 AI3')).toBeTruthy();
+      expect(screen.queryByText('1.00 AI3')).toBeNull();
+    } finally {
+      errorLog.mockRestore();
+    }
+  });
 
   it('blocks disconnect during payment preparation and preserves a submitted payment', async () => {
     let resolveIntent!: (value: { intentId: string }) => void;
