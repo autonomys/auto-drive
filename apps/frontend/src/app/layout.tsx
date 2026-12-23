@@ -4,6 +4,7 @@ import './globals.css';
 import { getNoFlashScript } from '@auto-drive/ui';
 import NextTopLoader from 'nextjs-toploader';
 import { Toaster } from 'react-hot-toast';
+import { OldDownloadCacheCleanup } from '@/components/atoms/OldDownloadCacheCleanup';
 
 const geistSans = localFont({
   src: './fonts/GeistVF.woff',
@@ -93,6 +94,7 @@ export default function RootLayout({
         className={`${geistSans.variable} ${geistMono.variable} antialiased`}
       >
         <script dangerouslySetInnerHTML={{ __html: getNoFlashScript() }} />
+        <OldDownloadCacheCleanup />
         <NextTopLoader color='#1949D2' height={2} showSpinner={false} />
         {children}
         <Toaster position='top-center' />
