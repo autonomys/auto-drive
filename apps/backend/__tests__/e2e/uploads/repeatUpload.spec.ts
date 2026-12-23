@@ -261,6 +261,30 @@ describe('uploading content that already exists', () => {
     }
   })
 
+  it('skips a second delivery that arrives once the upload row is deleted', async () => {
+    const { uploadId } = await upload(alice, 'retry.bin', [randomBytes(256)])
+    const setStatus = jest.spyOn(
+      uploadsRepository,
+      'updateUploadStatusByRootUploadId',
+    )
+    const deleteEntries = uploadsRepository.deleteEntriesByRootUploadId
+    const cleanup = jest
+      .spyOn(uploadsRepository, 'deleteEntriesByRootUploadId')
+      .mockImplementationOnce(async (...args) => {
+        const deleted = await deleteEntries(...args)
+        await UploadsUseCases.processMigration(uploadId)
+        return deleted
+      })
+    try {
+      await UploadsUseCases.processMigration(uploadId)
+      expect(cleanup).toHaveBeenCalledTimes(1)
+      expect(setStatus).not.toHaveBeenCalledWith(uploadId, UploadStatus.FAILED)
+    } finally {
+      cleanup.mockRestore()
+      setStatus.mockRestore()
+    }
+  })
+
   it('restores a stripped unpublished chunk when a repeat upload supplies its bytes', async () => {
     const parts = newContent()
     const first = await upload(alice, 'repair.bin', parts)

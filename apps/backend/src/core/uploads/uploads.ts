@@ -1091,7 +1091,6 @@ const migrationTurns = new Map<string, Promise<void>>()
 const queuedMigrations = new Set<string>()
 
 const waitForMigrationTurn = async (uploadId: string, rootCid: string) => {
-  queuedMigrations.add(uploadId)
   const previous = migrationTurns.get(rootCid)
   let release!: () => void
   const turn = new Promise<void>((resolve) => (release = resolve))
@@ -1105,7 +1104,6 @@ const waitForMigrationTurn = async (uploadId: string, rootCid: string) => {
     await previous
   }
   return () => {
-    queuedMigrations.delete(uploadId)
     release()
     if (migrationTurns.get(rootCid) === turn) migrationTurns.delete(rootCid)
   }
@@ -1113,6 +1111,14 @@ const waitForMigrationTurn = async (uploadId: string, rootCid: string) => {
 
 const processMigration = async (uploadId: string): Promise<void> => {
   logger.debug('processMigration invoked (uploadId=%s)', uploadId)
+  if (queuedMigrations.has(uploadId)) {
+    logger.warn(
+      'Migration of upload %s is already running or waiting; skipping this delivery',
+      uploadId,
+    )
+    return
+  }
+  queuedMigrations.add(uploadId)
   let endTurn: (() => void) | undefined
   try {
     const upload = await uploadsRepository.getUploadEntryById(uploadId)
@@ -1122,13 +1128,6 @@ const processMigration = async (uploadId: string): Promise<void> => {
     }
 
     const cid = await BlockstoreUseCases.getUploadCID(uploadId)
-    if (queuedMigrations.has(uploadId)) {
-      logger.warn(
-        'Migration of upload %s is already running or waiting; skipping this delivery',
-        uploadId,
-      )
-      return
-    }
     endTurn = await waitForMigrationTurn(uploadId, cidToString(cid))
 
     await NodesUseCases.migrateFromBlockstoreToNodesTable(uploadId)
@@ -1187,6 +1186,7 @@ const processMigration = async (uploadId: string): Promise<void> => {
     throw error
   } finally {
     endTurn?.()
+    queuedMigrations.delete(uploadId)
   }
 }
 
