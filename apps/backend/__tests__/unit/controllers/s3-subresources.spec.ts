@@ -146,11 +146,32 @@ describe('S3 subresources without an implementation', () => {
     })
   })
 
+  it('answers 501 when parameters of a supported operation come with it', async () => {
+    const part = 'uploadId=upload-1&partNumber=1'
+    await expectRefused('PUT', `/bucket/key?tagging&${part}`)
+    await expectRefused('PUT', `/bucket/key?retention&${part}`)
+    await expectRefused('DELETE', '/bucket/key?tagging&uploadId=upload-1')
+    await expectRefused('POST', '/bucket/key?uploads&acl')
+    await expectRefused('POST', '/bucket/key?uploadId=upload-1&acl')
+    await expectRefused('GET', '/bucket?list-type=2&acl')
+    await expectRefused('GET', '/bucket?versions&acl')
+  })
+
   it('answers 501 at the endpoint root instead of listing buckets', async () => {
     await expectRefused('GET', '/?uploads')
     await expectRefused('GET', '/?location')
+    await expectRefused('GET', '/?versioning')
     await expectRefused('PUT', '/?tagging')
   })
+
+  it.each(['/', '/?acl', '/?uploads', '/bucket?acl', '/bucket/key?acl'])(
+    'answers 403 to an unsigned GET %s',
+    async (path) => {
+      const response = await send('GET', path, { Authorization: '' })
+      expect(response.status).toBe(403)
+      expect(await response.text()).toContain('<Code>AccessDenied</Code>')
+    },
+  )
 })
 
 describe('getS3Method on requests that name no subresource', () => {

@@ -3439,6 +3439,33 @@ describe('AWS S3 - SDK', () => {
         },
       )
 
+      it('leaves an upload in progress unchanged when uploadId comes with it', async () => {
+        const upload = { Bucket, Key: 'subresources/multipart.txt' }
+        const { UploadId } = await s3Client.send(
+          new CreateMultipartUploadCommand(upload),
+        )
+        const path = `/${upload.Key}?tagging&uploadId=${UploadId}`
+        expect((await rawS3('PUT', `${path}&partNumber=1`)).status).toBe(501)
+        expect((await rawS3('DELETE', path)).status).toBe(501)
+
+        const part = await s3Client.send(
+          new UploadPartCommand({
+            ...upload,
+            UploadId,
+            PartNumber: 1,
+            Body: 'part content',
+          }),
+        )
+        await s3Client.send(
+          new CompleteMultipartUploadCommand({
+            ...upload,
+            UploadId,
+            MultipartUpload: { Parts: [{ PartNumber: 1, ETag: part.ETag }] },
+          }),
+        )
+        expect((await currentObject(upload.Key)).body).toBe('part content')
+      })
+
       it('PUT /bucket?tagging stores no object named after the bucket', async () => {
         const response = await rawS3('PUT', '/untouched-bucket?tagging')
         expect(response.status).toBe(501)
