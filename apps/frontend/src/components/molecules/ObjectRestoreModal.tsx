@@ -5,34 +5,68 @@ import {
   Transition,
   TransitionChild,
 } from '@headlessui/react';
-import { Fragment, useCallback } from 'react';
+import { Fragment, useCallback, useState } from 'react';
 import toast from 'react-hot-toast';
 import { Button } from '@auto-drive/ui';
 import { useNetwork } from 'contexts/network';
 
 export const ObjectRestoreModal = ({
-  cid,
+  cids,
+  isOpen,
   closeModal,
+  onRestored,
 }: {
-  cid: string | null;
+  cids: string[];
+  isOpen: boolean;
   closeModal: () => void;
+  onRestored: (cids: string[]) => void;
 }) => {
   const network = useNetwork();
+  const [isRestoring, setIsRestoring] = useState(false);
+  const isSingle = cids.length === 1;
 
-  const onRestoreObject = useCallback(() => {
-    if (!cid) {
+  const restoreObjects = useCallback(async () => {
+    if (!isOpen) {
       return;
     }
+    setIsRestoring(true);
+    const results = await Promise.allSettled(
+      cids.map((cid) => network.api.restoreObject(cid)),
+    );
+    setIsRestoring(false);
 
-    network.api.restoreObject(cid).then(() => {
-      toast.success('Object restored successfully');
+    const restored = cids.filter(
+      (_, index) => results[index].status === 'fulfilled',
+    );
+    const failedCount = cids.length - restored.length;
+    if (failedCount > 0) {
+      toast.error(
+        isSingle
+          ? 'Failed to restore file'
+          : `Failed to restore ${failedCount} of ${cids.length} files`,
+      );
+    } else {
+      toast.success(
+        isSingle
+          ? 'File restored successfully'
+          : `${cids.length} files restored successfully`,
+      );
+    }
+    if (restored.length > 0) {
+      onRestored(restored);
       closeModal();
-    });
-  }, [cid, network.api, closeModal]);
+    }
+  }, [cids, isOpen, isSingle, network.api, onRestored, closeModal]);
+
+  const closeUnlessRestoring = useCallback(() => {
+    if (!isRestoring) {
+      closeModal();
+    }
+  }, [isRestoring, closeModal]);
 
   return (
-    <Transition appear show={cid !== null} as={Fragment}>
-      <Dialog as='div' className='relative z-10' onClose={closeModal}>
+    <Transition appear show={isOpen} as={Fragment}>
+      <Dialog as='div' className='relative z-10' onClose={closeUnlessRestoring}>
         <TransitionChild
           as={Fragment}
           enter='ease-out duration-300'
@@ -61,11 +95,13 @@ export const ObjectRestoreModal = ({
                   as='h3'
                   className='text-center text-lg font-medium leading-6 text-foreground'
                 >
-                  Restore File
+                  {isSingle ? 'Restore File' : `Restore ${cids.length} Files`}
                 </DialogTitle>
                 <div className='mt-2'>
                   <p className='text-foreground-hover text-center text-sm'>
-                    Are you sure you want to restore this file?
+                    {isSingle
+                      ? 'Are you sure you want to restore this file?'
+                      : `Are you sure you want to restore these ${cids.length} files?`}
                   </p>
                 </div>
 
@@ -73,14 +109,16 @@ export const ObjectRestoreModal = ({
                   <Button
                     variant='lightAccent'
                     className='text-sm'
-                    onClick={onRestoreObject}
+                    onClick={restoreObjects}
+                    disabled={isRestoring}
                   >
-                    Restore
+                    {isRestoring ? 'Restoring...' : 'Restore'}
                   </Button>
                   <Button
                     variant='lightDanger'
                     className='text-sm'
                     onClick={closeModal}
+                    disabled={isRestoring}
                   >
                     Cancel
                   </Button>

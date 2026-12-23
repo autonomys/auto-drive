@@ -54,7 +54,8 @@ export const FileTable: FC<{
   const user = useUserStore(({ user }) => user);
   const [downloadingCID, setDownloadingCID] = useState<string | null>(null);
   const [shareCID, setShareCID] = useState<string | null>(null);
-  const [restoreCID, setRestoreCID] = useState<string | null>(null);
+  const [restoreCIDs, setRestoreCIDs] = useState<string[]>([]);
+  const [isRestoreOpen, setIsRestoreOpen] = useState(false);
   const [deleteCID, setDeleteCID] = useState<string | null>(null);
   const [reportCID, setReportCID] = useState<string | null>(null);
   const [selectedFiles, setSelectedFiles] = useState<string[]>([]);
@@ -70,7 +71,7 @@ export const FileTable: FC<{
     setShareCID(null);
     setDeleteCID(null);
     setDownloadingCID(null);
-    setRestoreCID(null);
+    setIsRestoreOpen(false);
     setReportCID(null);
     setTimeout(() => {
       refetch();
@@ -83,6 +84,15 @@ export const FileTable: FC<{
         ? prev.filter((f) => f !== cid)
         : [...prev, cid],
     );
+  }, []);
+
+  const openRestore = useCallback((cids: string[]) => {
+    setRestoreCIDs(cids);
+    setIsRestoreOpen(true);
+  }, []);
+
+  const onRestored = useCallback((cids: string[]) => {
+    setSelectedFiles((prev) => prev.filter((cid) => !cids.includes(cid)));
   }, []);
 
   if (objects && objects.length === 0 && noFilesPlaceholder) {
@@ -100,7 +110,12 @@ export const FileTable: FC<{
         onClose={() => setIsBulkDownloadOpen(false)}
         onComplete={() => setSelectedFiles([])}
       />
-      <ObjectRestoreModal cid={restoreCID} closeModal={onClose} />
+      <ObjectRestoreModal
+        cids={restoreCIDs}
+        isOpen={isRestoreOpen}
+        closeModal={onClose}
+        onRestored={onRestored}
+      />
       <ObjectReportModal cid={reportCID} closeModal={onClose} />
       <div className='-my-2 sm:-mx-6 lg:-mx-8'>
         <div className='inline-block w-full overflow-x-scroll py-2 sm:px-6 lg:px-8'>
@@ -142,6 +157,15 @@ export const FileTable: FC<{
                     Download
                   </Button>
                 )}
+                {actionButtons.includes(FileActionButtons.RESTORE) && (
+                  <Button
+                    className='text-xs'
+                    variant='lightAccent'
+                    onClick={() => openRestore(selectedFiles)}
+                  >
+                    Restore
+                  </Button>
+                )}
               </div>
             </Transition>
           </div>
@@ -179,7 +203,7 @@ export const FileTable: FC<{
                     onDownloadFile={setDownloadingCID}
                     onShareFile={setShareCID}
                     onDeleteFile={setDeleteCID}
-                    onRestoreFile={setRestoreCID}
+                    onRestoreFile={(cid) => openRestore([cid])}
                     onReportFile={setReportCID}
                     fileDetailPath={fileDetailPath}
                   />
