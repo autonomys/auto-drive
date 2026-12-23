@@ -7,7 +7,7 @@ import {
 import { UploadsUseCases } from '../../../src/core/uploads/uploads.js'
 import { S3UseCases } from '../../../src/core/s3/index.js'
 import {
-  UploadEntry,
+  UploadEntryWithoutTree,
   uploadsRepository,
 } from '../../../src/infrastructure/repositories/uploads/uploads.js'
 import { completedUploadsRepository } from '../../../src/infrastructure/repositories/uploads/completedUploads.js'
@@ -31,6 +31,9 @@ describe('missing or invalid uploadId error handling (#1014)', () => {
 
   it('UploadsUseCases throws ObjectNotFoundError when uploadId is missing', async () => {
     jest.spyOn(uploadsRepository, 'getUploadEntryById').mockResolvedValue(null)
+    jest
+      .spyOn(uploadsRepository, 'getUploadEntryWithoutTree')
+      .mockResolvedValue(null)
     // A missing row is also checked against the completed uploads, by
     // createFileInFolder.
     jest
@@ -57,20 +60,21 @@ describe('missing or invalid uploadId error handling (#1014)', () => {
   })
 
   it('UploadsUseCases.createFileInFolder throws BadRequestError for a non-folder upload', async () => {
-    jest.spyOn(uploadsRepository, 'getUploadEntryById').mockResolvedValue({
-      id: 'file-upload-1',
-      root_upload_id: 'file-upload-1',
-      relative_id: null,
-      type: UploadType.FILE,
-      status: UploadStatus.PENDING,
-      file_tree: null,
-      name: 'not-a-folder.txt',
-      mime_type: 'text/plain',
-      oauth_provider: user.oauthProvider,
-      oauth_user_id: user.oauthUserId,
-      upload_options: null,
-      customer_reference: null,
-    } as unknown as UploadEntry)
+    jest
+      .spyOn(uploadsRepository, 'getUploadEntryWithoutTree')
+      .mockResolvedValue({
+        id: 'file-upload-1',
+        root_upload_id: 'file-upload-1',
+        relative_id: null,
+        type: UploadType.FILE,
+        status: UploadStatus.PENDING,
+        name: 'not-a-folder.txt',
+        mime_type: 'text/plain',
+        oauth_provider: user.oauthProvider,
+        oauth_user_id: user.oauthUserId,
+        upload_options: null,
+        customer_reference: null,
+      } as unknown as UploadEntryWithoutTree)
 
     await expect(
       UploadsUseCases.createFileInFolder(

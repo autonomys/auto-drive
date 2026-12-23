@@ -32,6 +32,28 @@ export type UploadEntry = {
   updated_at: Date
 }
 
+const COLUMNS_WITHOUT_TREE = [
+  'id',
+  'type',
+  'status',
+  'name',
+  'mime_type',
+  'root_upload_id',
+  'relative_id',
+  'oauth_provider',
+  'oauth_user_id',
+  'upload_options',
+  'customer_reference',
+  'charged_at',
+  'updated_at',
+] as const
+
+// For reads that don't need file_tree, the whole file list of a folder upload.
+export type UploadEntryWithoutTree = Pick<
+  UploadEntry,
+  (typeof COLUMNS_WITHOUT_TREE)[number]
+>
+
 export const createUploadEntry = async (
   id: string,
   type: UploadType,
@@ -79,6 +101,19 @@ export const getUploadEntryById = async (
   const result = await db.query('SELECT * FROM uploads.uploads WHERE id = $1', [
     id,
   ])
+
+  return result.rows.at(0) ?? null
+}
+
+const getUploadEntryWithoutTree = async (
+  id: string,
+): Promise<UploadEntryWithoutTree | null> => {
+  const db = await getDatabase()
+
+  const result = await db.query(
+    `SELECT ${COLUMNS_WITHOUT_TREE.join(', ')} FROM uploads.uploads WHERE id = $1`,
+    [id],
+  )
 
   return result.rows.at(0) ?? null
 }
@@ -296,9 +331,9 @@ const getFileInFolder = async (
 const lockUploadEntry = async (
   id: string,
   client: Executor,
-): Promise<UploadEntry | null> => {
+): Promise<UploadEntryWithoutTree | null> => {
   const result = await client.query(
-    'SELECT * FROM uploads.uploads WHERE id = $1 FOR NO KEY UPDATE',
+    `SELECT ${COLUMNS_WITHOUT_TREE.join(', ')} FROM uploads.uploads WHERE id = $1 FOR NO KEY UPDATE`,
     [id],
   )
 
@@ -324,6 +359,19 @@ const getUploadsByRoot = async (uploadId: string): Promise<UploadEntry[]> => {
 
   const result = await db.query(
     'SELECT * FROM uploads.uploads WHERE root_upload_id = $1',
+    [uploadId],
+  )
+
+  return result.rows
+}
+
+const getUploadsByRootWithoutTree = async (
+  uploadId: string,
+): Promise<UploadEntryWithoutTree[]> => {
+  const db = await getDatabase()
+
+  const result = await db.query(
+    `SELECT ${COLUMNS_WITHOUT_TREE.join(', ')} FROM uploads.uploads WHERE root_upload_id = $1`,
     [uploadId],
   )
 
@@ -412,9 +460,11 @@ const markMigrationRecoveryAttempt = async (ids: string[]): Promise<void> => {
 export const uploadsRepository = {
   createUploadEntry,
   getUploadEntryById,
+  getUploadEntryWithoutTree,
   updateUploadEntry,
   deleteUploadEntry,
   getUploadsByRoot,
+  getUploadsByRootWithoutTree,
   getUploadEntriesByRelativeId,
   getFileInFolder,
   lockUploadEntry,

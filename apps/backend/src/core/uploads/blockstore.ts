@@ -109,7 +109,8 @@ const getFolderUploadIdCID = async (uploadId: string): Promise<CID> => {
 
 const getUploadCID = async (uploadId: string): Promise<CID> => {
   logger.debug('getUploadCID invoked (uploadId=%s)', uploadId)
-  const uploadEntry = await uploadsRepository.getUploadEntryById(uploadId)
+  const uploadEntry =
+    await uploadsRepository.getUploadEntryWithoutTree(uploadId)
   if (!uploadEntry) {
     logger.error('Upload not found (uploadId=%s)', uploadId)
     // Upload rows never come back, so a migrate task for a deleted upload can
