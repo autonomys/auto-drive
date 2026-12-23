@@ -704,7 +704,7 @@ const getIntent = async (user: User, id: string) => {
 // happened.
 const getRefusedPayments = async (intent: Intent) => {
   if (intent.status !== IntentStatus.PENDING || !intent.txHash) return []
-  return intentMispaymentsRepository.listByIntentAndTransaction(
+  return intentMispaymentsRepository.listRefusedByIntentAndTransaction(
     intent.id,
     intent.txHash,
   )

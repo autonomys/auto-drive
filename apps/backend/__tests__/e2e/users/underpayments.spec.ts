@@ -17,6 +17,8 @@ import {
   getAddress,
   TransactionReceipt,
 } from 'viem'
+import type { Request, Response } from 'express'
+import { intentsController } from '../../../src/app/controllers/intents.js'
 import { config } from '../../../src/config.js'
 import { AccountsUseCases } from '../../../src/core/users/accounts.js'
 import { CreditsUseCases } from '../../../src/core/users/credits.js'
@@ -31,6 +33,7 @@ import {
   createUsdcChain,
 } from '../../../src/infrastructure/services/paymentManager/index.js'
 import { priceOracle } from '../../../src/infrastructure/services/priceOracle/index.js'
+import { AuthManager } from '../../../src/infrastructure/services/auth/index.js'
 import { dbMigration } from '../../utils/dbMigrate.js'
 import { createMockUser, unmockMethods } from '../../utils/mocks.js'
 
@@ -405,6 +408,87 @@ describe('Payments below the quote of a purchase', () => {
 
       expect(await status(intent)).toBe(IntentStatus.CONFIRMED)
       expect(await refused(intent)).toEqual([])
+    })
+
+    it('does not list a payment that settled the purchase off the quote', async () => {
+      const { intent, pay, full } = await createPurchase(AI3_NATIVE)
+      const buyerTx = newTxHash()
+      await intentsRepository.setTxHashIfPending(intent.id, buyerTx)
+      // Read while pending, as GET /intents/:id reads it, and settled before
+      // the rows are read.
+      const pending = (await intentsRepository.getById(intent.id))!
+
+      await deliver(buyerTx, [
+        pay(full.amount - full.amount / 200n, BUYER_WALLET),
+      ])
+
+      expect(await filed()).toMatchObject([
+        { reason: IntentMispaymentReason.AMOUNT_OFF_QUOTE, txHash: buyerTx },
+      ])
+      expect(await IntentsUseCases.getRefusedPayments(pending)).toEqual([])
+    })
+
+    it('does not list a payment for another purchase in the same transaction', async () => {
+      const mine = await createPurchase(AI3_NATIVE)
+      const other = await createPurchase(AI3_NATIVE)
+      const tx = newTxHash()
+      await intentsRepository.setTxHashIfPending(mine.intent.id, tx)
+
+      await deliver(tx, [other.pay(1n, OTHER_WALLET)])
+
+      expect(await filed()).toMatchObject([
+        { intentId: other.intent.id, txHash: tx },
+      ])
+      expect(await refused(mine.intent)).toEqual([])
+    })
+
+    it('returns them on GET /intents/:id, field by field', async () => {
+      const { intent, pay, full } = await createPurchase(AI3_NATIVE)
+      const buyerTx = newTxHash()
+      await intentsRepository.setTxHashIfPending(intent.id, buyerTx)
+      await deliver(buyerTx, [pay(full.amount / 2n, BUYER_WALLET)])
+
+      jest.spyOn(AuthManager, 'getUserFromAccessToken').mockResolvedValue(user)
+      const json = jest.fn()
+      const res = { status: jest.fn(() => ({ json })) }
+      const layer = (
+        intentsController as unknown as {
+          stack: {
+            route?: {
+              path: string
+              methods: Record<string, boolean>
+              stack: { handle: (req: Request, res: Response) => unknown }[]
+            }
+          }[]
+        }
+      ).stack.find((l) => l.route?.path === '/:id' && l.route.methods.get)
+      await layer!.route!.stack[0].handle(
+        {
+          params: { id: intent.id },
+          headers: {
+            authorization: 'Bearer token',
+            'x-auth-provider': 'google',
+          },
+        } as unknown as Request,
+        res as unknown as Response,
+      )
+
+      expect(res.status).toHaveBeenCalledWith(200)
+      expect(json.mock.calls[0][0]).toMatchObject({
+        id: intent.id,
+        status: IntentStatus.PENDING,
+      })
+      expect(
+        (json.mock.calls[0][0] as { refusedPayments: unknown }).refusedPayments,
+      ).toEqual([
+        {
+          reason: IntentMispaymentReason.UNDERPAID,
+          txHash: buyerTx,
+          logIndex: 0,
+          paymentAmount: (full.amount / 2n).toString(),
+          tokenAmount: undefined,
+        },
+      ])
     })
   })
 
