@@ -112,7 +112,14 @@ export const ObjectDownloadModal = ({
       headCid: cid ?? '',
     },
     skip: !cid,
+    fetchPolicy: 'no-cache',
     onCompleted: (data) => {
+      if (data.metadata.length === 0) {
+        toast.error('File not found', { id: toastId });
+        onClose();
+        return;
+      }
+
       const summary = mapObjectInformationFromQueryResult(data);
       if (!summary) return;
 
@@ -131,6 +138,8 @@ export const ObjectDownloadModal = ({
     },
     onError: (error) => {
       console.error('error', error);
+      toast.error('Download failed. Please try again.', { id: toastId });
+      onClose();
     },
   });
 
