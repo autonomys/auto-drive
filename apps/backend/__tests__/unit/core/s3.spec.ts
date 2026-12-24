@@ -516,6 +516,7 @@ describe('S3UseCases', () => {
 
   describe('getObjectVersions', () => {
     const row = (over: Record<string, unknown> = {}) => ({
+      id: '1',
       key: 'file.txt',
       cid: 'cid1',
       md5: null,
@@ -539,6 +540,7 @@ describe('S3UseCases', () => {
         bucket: 'b',
         prefix: '',
         keyMarker: null,
+        versionIdMarker: null,
         maxKeys: 1000,
       })
 
@@ -562,6 +564,7 @@ describe('S3UseCases', () => {
         bucket: 'b',
         prefix: '',
         keyMarker: null,
+        versionIdMarker: null,
         maxKeys: 1000,
       })
 
@@ -588,6 +591,7 @@ describe('S3UseCases', () => {
         bucket: 'b',
         prefix: '',
         keyMarker: null,
+        versionIdMarker: null,
         maxKeys: 1000,
       })
 
@@ -604,21 +608,103 @@ describe('S3UseCases', () => {
       jest
         .spyOn(s3ObjectMappingsRepository, 'listObjectVersions')
         .mockResolvedValue([
-          row({ key: 'a.txt', cid: 'a1' }),
-          row({ key: 'b.txt', cid: 'b1' }),
-          row({ key: 'c.txt', cid: 'c1' }),
+          row({ id: '1', key: 'a.txt', cid: 'a1' }),
+          row({ id: '2', key: 'b.txt', cid: 'b1' }),
+          row({ id: '3', key: 'c.txt', cid: 'c1' }),
         ] as any)
 
       const result = await S3UseCases.getObjectVersions(mockUser, {
         bucket: 'b',
         prefix: '',
         keyMarker: null,
+        versionIdMarker: null,
         maxKeys: 2,
       })
 
       expect(result.versions.map((v) => v.key)).toEqual(['a.txt', 'b.txt'])
       expect(result.isTruncated).toBe(true)
       expect(result.nextKeyMarker).toBe('b.txt')
+      expect(result.nextVersionIdMarker).toBe('2')
+    })
+
+    it('counts versions, not keys, against maxKeys and resumes inside the key', async () => {
+      jest
+        .spyOn(s3ObjectMappingsRepository, 'listObjectVersions')
+        .mockResolvedValue([
+          row({ id: '30', cid: 'cid3' }),
+          row({ id: '20', cid: 'cid2' }),
+          row({ id: '10', cid: 'cid1' }),
+        ] as any)
+
+      const result = await S3UseCases.getObjectVersions(mockUser, {
+        bucket: 'b',
+        prefix: '',
+        keyMarker: null,
+        versionIdMarker: null,
+        maxKeys: 2,
+      })
+
+      expect(result.versions.map((v) => v.versionId)).toEqual(['cid3', 'cid2'])
+      expect(result.isTruncated).toBe(true)
+      expect(result.nextKeyMarker).toBe('file.txt')
+      expect(result.nextVersionIdMarker).toBe('20')
+    })
+
+    it('passes the markers to the repository and does not repeat the delete marker when resuming', async () => {
+      const deletedAt = new Date(3000)
+      const listSpy = jest
+        .spyOn(s3ObjectMappingsRepository, 'listObjectVersions')
+        .mockResolvedValue([
+          row({ id: '20', cid: 'cid2', pointerDeletedAt: deletedAt }),
+          row({ id: '10', cid: 'cid1', pointerDeletedAt: deletedAt }),
+        ] as any)
+
+      const result = await S3UseCases.getObjectVersions(mockUser, {
+        bucket: 'b',
+        prefix: 'f',
+        keyMarker: 'file.txt',
+        versionIdMarker: '25',
+        maxKeys: 1000,
+      })
+
+      expect(listSpy).toHaveBeenCalledWith(
+        'google',
+        'user1',
+        'b',
+        'f',
+        'file.txt',
+        '25',
+        1001,
+      )
+      expect(result.deleteMarkers).toHaveLength(0)
+      expect(result.versions.map((v) => v.versionId)).toEqual(['cid2', 'cid1'])
+      expect(result.versions.every((v) => !v.isLatest)).toBe(true)
+      expect(result.isTruncated).toBe(false)
+      expect(result.nextVersionIdMarker).toBeNull()
+    })
+
+    it('resumes at the newest version when a delete marker fills the page', async () => {
+      // The next page's `id < marker` filter must still include row 7.
+      jest
+        .spyOn(s3ObjectMappingsRepository, 'listObjectVersions')
+        .mockResolvedValue([
+          row({ id: '7', cid: 'cid2', pointerDeletedAt: new Date(3000) }),
+          row({ id: '4', cid: 'cid1', pointerDeletedAt: new Date(3000) }),
+        ] as any)
+
+      const result = await S3UseCases.getObjectVersions(mockUser, {
+        bucket: 'b',
+        prefix: '',
+        keyMarker: null,
+        versionIdMarker: null,
+        maxKeys: 1,
+      })
+
+      expect(result.deleteMarkers).toHaveLength(1)
+      expect(result.versions).toHaveLength(0)
+      expect(result.isTruncated).toBe(true)
+      expect(result.nextKeyMarker).toBe('file.txt')
+      expect(result.nextVersionIdMarker).toBe('8')
     })
 
     it('answers maxKeys=0 with an empty, untruncated page without reading versions', async () => {
@@ -630,6 +716,7 @@ describe('S3UseCases', () => {
         bucket: 'b',
         prefix: '',
         keyMarker: null,
+        versionIdMarker: null,
         maxKeys: 0,
       })
 
@@ -638,33 +725,9 @@ describe('S3UseCases', () => {
         deleteMarkers: [],
         isTruncated: false,
         nextKeyMarker: null,
+        nextVersionIdMarker: null,
       })
       expect(listSpy).not.toHaveBeenCalled()
-    })
-
-    it('collapses repeated same-CID writes into one version (versionId = CID is unique per key)', async () => {
-      // The repo returns newest-first; the same CID recurs when identical content
-      // is written more than once (e.g. an mtime-only copy-to-self / SetModTime).
-      jest
-        .spyOn(s3ObjectMappingsRepository, 'listObjectVersions')
-        .mockResolvedValue([
-          row({ cid: 'cidX', md5: 'newmd5', lastModified: new Date(3000) }),
-          row({ cid: 'cidY', md5: 'ymd5', lastModified: new Date(2000) }),
-          row({ cid: 'cidX', md5: 'oldmd5', lastModified: new Date(1000) }),
-        ] as any)
-
-      const result = await S3UseCases.getObjectVersions(mockUser, {
-        bucket: 'b',
-        prefix: '',
-        keyMarker: null,
-        maxKeys: 1000,
-      })
-
-      // cidX collapses to a single entry — no duplicate versionId in the listing.
-      expect(result.versions.map((v) => v.versionId)).toEqual(['cidX', 'cidY'])
-      expect(result.versions[0].isLatest).toBe(true)
-      // The newest cidX row's metadata is the one kept.
-      expect(result.versions[0].etag).toBe('"newmd5"')
     })
   })
 

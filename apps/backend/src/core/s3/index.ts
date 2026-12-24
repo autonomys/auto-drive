@@ -530,13 +530,9 @@ const getObject = async (
 /**
  * ListObjectVersions: enumerate the version history for a bucket/prefix in the
  * caller's namespace, newest version first per key, with a synthesised delete
- * marker as the latest entry of any soft-deleted or owner-removed key. The
- * repository returns WHOLE keys (every version row of up to maxKeys + 1
- * distinct keys), so a key's history is never split across a page boundary.
- *
- * KNOWN LIMITATION (tracked in #790): maxKeys bounds distinct keys, not
- * entries, and there is no version-id-marker resume. See
- * buildListVersionsResult in @autonomys/file-server.
+ * marker as the latest entry of any soft-deleted or owner-removed key. maxKeys
+ * bounds the Version and DeleteMarker entries of a page, and a page that ends
+ * inside a key resumes there from (nextKeyMarker, nextVersionIdMarker).
  */
 const getObjectVersions = async (
   user: UserWithOrganization,
@@ -549,6 +545,7 @@ const getObjectVersions = async (
       deleteMarkers: [],
       isTruncated: false,
       nextKeyMarker: null,
+      nextVersionIdMarker: null,
     }
   }
   const rows = await s3ObjectMappingsRepository.listObjectVersions(
@@ -557,10 +554,14 @@ const getObjectVersions = async (
     params.bucket,
     params.prefix,
     params.keyMarker,
+    params.versionIdMarker,
     computeListObjectVersionsDbLimit(params.maxKeys),
   )
 
-  return buildListVersionsResult(rows, params.maxKeys)
+  return buildListVersionsResult(rows, params.maxKeys, {
+    keyMarker: params.keyMarker,
+    versionIdMarker: params.versionIdMarker,
+  })
 }
 
 const createMultipartUpload = async (

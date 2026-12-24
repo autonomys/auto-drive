@@ -173,6 +173,26 @@ describe('S3 object mappings repository: version rows', () => {
     return rows.rows.map((r) => r.cid)
   }
 
+  const write = (bucket: string, key: string, cid: string, user = USER) =>
+    s3ObjectMappingsRepository.createMapping(OWNER, user, bucket, key, cid)
+
+  const list = (
+    bucket: string,
+    prefix: string,
+    keyMarker: string | null,
+    versionIdMarker: string | null,
+    limit: number,
+  ) =>
+    s3ObjectMappingsRepository.listObjectVersions(
+      OWNER,
+      USER,
+      bucket,
+      prefix,
+      keyMarker,
+      versionIdMarker,
+      limit,
+    )
+
   it('keeps one row per CID, rewritten by the newest write of it', async () => {
     const bucket = 'versions-one-row'
     const key = 'k.txt'
@@ -186,13 +206,7 @@ describe('S3 object mappings repository: version rows', () => {
       '1000.5',
       { contentType: 'text/plain' },
     )
-    await s3ObjectMappingsRepository.createMapping(
-      OWNER,
-      USER,
-      bucket,
-      key,
-      'cidY',
-    )
+    await write(bucket, key, 'cidY')
     for (const mtime of ['2000.5', '3000.5']) {
       await s3ObjectMappingsRepository.createMapping(
         OWNER,
@@ -221,19 +235,75 @@ describe('S3 object mappings repository: version rows', () => {
       metadata: { contentType: 'text/html' },
     })
 
-    const listed = await s3ObjectMappingsRepository.listObjectVersions(
-      OWNER,
-      USER,
-      bucket,
-      '',
-      null,
-      10,
-    )
+    const listed = await list(bucket, '', null, null, 10)
     expect(listed.map((r) => r.cid)).toEqual(['cidX', 'cidY'])
     expect(listed[0].lastModified.getTime()).toBe(version!.createdAt.getTime())
     expect(listed[0].lastModified.getTime()).toBeGreaterThanOrEqual(
       listed[1].lastModified.getTime(),
     )
+
+    const rest = await list(bucket, '', key, listed[0].id, 10)
+    expect(rest.map((r) => r.cid)).toEqual(['cidY'])
+  })
+
+  it.each([1, 2, 3])(
+    'pages %i rows at a time through every version once, in order',
+    async (limit) => {
+      const bucket = `versions-walk-${limit}`
+      for (const cid of ['a1', 'a2', 'a3', 'a4']) {
+        await write(bucket, 'p/a.txt', cid)
+      }
+      await write(bucket, 'p/b.txt', 'b1')
+      await write(bucket, 'p/b.txt', 'b2')
+      await write(bucket, 'p/b.txt', 'b1')
+      await write(bucket, 'p/c.txt', 'c1')
+      // Outside the prefix, the bucket, or the caller's namespace.
+      await write(bucket, 'q/d.txt', 'd1')
+      await write(`${bucket}-other`, 'p/a.txt', 'o1')
+      await write(bucket, 'p/a.txt', 'u1', 'someone-else')
+
+      const expected = [
+        ['p/a.txt', 'a4'],
+        ['p/a.txt', 'a3'],
+        ['p/a.txt', 'a2'],
+        ['p/a.txt', 'a1'],
+        ['p/b.txt', 'b1'],
+        ['p/b.txt', 'b2'],
+        ['p/c.txt', 'c1'],
+      ]
+      expect(
+        (await list(bucket, 'p/', null, null, 100)).map((r) => [r.key, r.cid]),
+      ).toEqual(expected)
+
+      const walked: string[][] = []
+      let keyMarker: string | null = null
+      let versionIdMarker: string | null = null
+      for (let pages = 0; pages < 20; pages++) {
+        const rows = await list(
+          bucket,
+          'p/',
+          keyMarker,
+          versionIdMarker,
+          limit,
+        )
+        expect(rows.length).toBeLessThanOrEqual(limit)
+        walked.push(...rows.map((r) => [r.key, r.cid]))
+        if (rows.length < limit) break
+        keyMarker = rows[rows.length - 1].key
+        versionIdMarker = rows[rows.length - 1].id
+      }
+      expect(walked).toEqual(expected)
+    },
+  )
+
+  it('starts after the key-marker when no version-id-marker is given', async () => {
+    const bucket = 'versions-key-marker'
+    await write(bucket, 'a.txt', 'a1')
+    await write(bucket, 'a.txt', 'a2')
+    await write(bucket, 'b.txt', 'b1')
+
+    const rows = await list(bucket, '', 'a.txt', null, 10)
+    expect(rows.map((r) => [r.key, r.cid])).toEqual([['b.txt', 'b1']])
   })
 
   it('writes before and after the one-row-per-CID migration', async () => {

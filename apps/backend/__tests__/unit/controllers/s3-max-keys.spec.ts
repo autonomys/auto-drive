@@ -5,6 +5,7 @@ import {
   encodeContinuationToken,
   listingQuery,
   parseMaxKeys,
+  versionIdMarkerError,
 } from '../../../src/app/controllers/s3/utils.js'
 
 describe('parseMaxKeys', () => {
@@ -90,5 +91,44 @@ describe('continuation tokens', () => {
   it('rejects a token naming a key that holds NUL', () => {
     expect(decodeContinuationToken('AA')).toBeNull()
     expect(decodeContinuationToken(encodeContinuationToken('a\0b'))).toBeNull()
+  })
+})
+
+describe('versionIdMarkerError', () => {
+  it('accepts a row id sent with a key-marker, even an empty one', () => {
+    expect(versionIdMarkerError('a.txt', '42')).toBeNull()
+    expect(versionIdMarkerError('', '42')).toBeNull()
+    expect(versionIdMarkerError('a.txt', '9223372036854775807')).toBeNull()
+  })
+
+  it('rejects a marker sent without a key-marker before checking its value', () => {
+    expect(versionIdMarkerError(null, '42')).toBe(
+      'A version-id marker cannot be specified without a key marker.',
+    )
+    expect(versionIdMarkerError(null, '')).toBe(
+      'A version-id marker cannot be specified without a key marker.',
+    )
+  })
+
+  it('rejects an empty marker', () => {
+    expect(versionIdMarkerError('a.txt', '')).toBe(
+      'A version-id marker cannot be empty.',
+    )
+  })
+
+  it('rejects a marker that is not a row id', () => {
+    for (const marker of [
+      'abc',
+      '-1',
+      '+1',
+      '1.5',
+      ' 1',
+      'null',
+      '9223372036854775808',
+    ]) {
+      expect(versionIdMarkerError('a.txt', marker)).toBe(
+        'Invalid version id specified',
+      )
+    }
   })
 })

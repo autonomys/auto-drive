@@ -32,6 +32,7 @@ import {
   parseMaxKeys,
   planListingEncoding,
   sendXML,
+  versionIdMarkerError,
 } from './utils.js'
 import js2xmlparser from 'js2xmlparser'
 import { XMLParser } from 'fast-xml-parser'
@@ -1405,12 +1406,26 @@ export const listObjectVersionsHandler = async (
   ) {
     return
   }
+  const versionIdMarker = query.get('version-id-marker')
+  if (versionIdMarker !== null) {
+    const message = versionIdMarkerError(keyMarker, versionIdMarker)
+    if (message) {
+      sendInvalidListingArgument(
+        res,
+        bucket,
+        { name: 'version-id-marker', value: versionIdMarker },
+        message,
+      )
+      return
+    }
+  }
   const encodingType = query.get('encoding-type')
 
   const result = await S3UseCases.getObjectVersions(user, {
     bucket,
     prefix,
     keyMarker,
+    versionIdMarker,
     maxKeys,
   })
 
@@ -1435,11 +1450,15 @@ export const listObjectVersionsHandler = async (
     Name: bucket,
     Prefix: encode(prefix),
     KeyMarker: encode(keyMarker ?? ''),
+    VersionIdMarker: versionIdMarker ?? '',
     MaxKeys: maxKeys,
     IsTruncated: result.isTruncated,
   }
   if (plan === 'encode') xmlBody.EncodingType = 'url'
   if (result.nextKeyMarker) xmlBody.NextKeyMarker = encode(result.nextKeyMarker)
+  if (result.nextVersionIdMarker) {
+    xmlBody.NextVersionIdMarker = result.nextVersionIdMarker
+  }
 
   if (result.versions.length > 0) {
     xmlBody.Version = result.versions.map((v) => ({

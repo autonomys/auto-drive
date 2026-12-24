@@ -1,3 +1,4 @@
+import { isValidVersionIdMarker } from '@autonomys/file-server'
 import { Request, Response } from 'express'
 import js2xmlparser from 'js2xmlparser'
 
@@ -44,6 +45,29 @@ export const parseMaxKeys = (value: string | null): number | null => {
   if (parsed < 0 || parsed > S3_MAX_KEYS_UPPER_BOUND) return null
   // + 0 turns the -0 that Number('-0') returns into 0.
   return Math.min(parsed, MAX_KEYS_CAP) + 0
+}
+
+const MAX_VERSION_ROW_ID = 2n ** 63n - 1n
+
+// Checks version-id-marker in the order S3 does and returns S3's message for
+// the first problem, or null for a usable marker. Our markers are
+// object_versions.id values, a bigint column, so a larger number is invalid
+// here rather than an error in Postgres.
+export const versionIdMarkerError = (
+  keyMarker: string | null,
+  versionIdMarker: string,
+): string | null => {
+  if (keyMarker === null) {
+    return 'A version-id marker cannot be specified without a key marker.'
+  }
+  if (versionIdMarker === '') return 'A version-id marker cannot be empty.'
+  if (
+    !isValidVersionIdMarker(versionIdMarker) ||
+    BigInt(versionIdMarker) > MAX_VERSION_ROW_ID
+  ) {
+    return 'Invalid version id specified'
+  }
+  return null
 }
 
 // S3 continuation tokens are opaque: clients send them back unchanged and do

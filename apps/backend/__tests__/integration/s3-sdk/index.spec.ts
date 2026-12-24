@@ -2724,6 +2724,163 @@ describe('AWS S3 - SDK', () => {
         })
       })
     })
+
+    describe('ListObjectVersions pagination', () => {
+      const listPage = (
+        Prefix: string,
+        MaxKeys: number,
+        KeyMarker?: string,
+        VersionIdMarker?: string,
+      ) =>
+        s3Client.send(
+          new ListObjectVersionsCommand({
+            Bucket: VBucket,
+            Prefix,
+            MaxKeys,
+            KeyMarker,
+            VersionIdMarker,
+          }),
+        )
+
+      const listAllPages = async (Prefix: string, MaxKeys: number) => {
+        const pages = [await listPage(Prefix, MaxKeys)]
+        while (pages[pages.length - 1].IsTruncated && pages.length < 50) {
+          const last = pages[pages.length - 1]
+          pages.push(
+            await listPage(
+              Prefix,
+              MaxKeys,
+              last.NextKeyMarker,
+              last.NextVersionIdMarker,
+            ),
+          )
+        }
+        return pages
+      }
+
+      type Page = Awaited<ReturnType<typeof listPage>>
+      const versionsOf = (pages: Page[]) =>
+        pages.flatMap((p) => p.Versions ?? [])
+      const markersOf = (pages: Page[]) =>
+        pages.flatMap((p) => p.DeleteMarkers ?? [])
+
+      it('pages a key with more versions than max-keys without losing or repeating one', async () => {
+        const ids: string[] = []
+        for (let i = 1; i <= 5; i++) {
+          const put = await putVersion(
+            'versions-test/paged-deep.txt',
+            `paged-deep-${i}`,
+          )
+          ids.unshift(put.VersionId!)
+        }
+
+        const pages = await listAllPages('paged-deep.txt', 2)
+
+        expect(pages.map((p) => (p.Versions ?? []).length)).toEqual([2, 2, 1])
+        expect(versionsOf(pages).map((v) => v.VersionId)).toEqual(ids)
+        expect(versionsOf(pages).map((v) => v.IsLatest)).toEqual([
+          true,
+          false,
+          false,
+          false,
+          false,
+        ])
+        for (let i = 1; i < pages.length; i++) {
+          expect(pages[i - 1].NextKeyMarker).toBe('paged-deep.txt')
+          expect(pages[i].KeyMarker).toBe(pages[i - 1].NextKeyMarker)
+          expect(pages[i].VersionIdMarker).toBe(
+            pages[i - 1].NextVersionIdMarker,
+          )
+        }
+        expect(pages[pages.length - 1].NextVersionIdMarker).toBeUndefined()
+      })
+
+      describe('a deleted key with a rewritten version, then another key', () => {
+        let x: string, y: string, z: string, b1: string, b2: string
+        beforeAll(async () => {
+          x = (await putVersion('versions-test/paged-mixed/a.txt', 'px'))
+            .VersionId!
+          y = (await putVersion('versions-test/paged-mixed/a.txt', 'py'))
+            .VersionId!
+          await putVersion('versions-test/paged-mixed/a.txt', 'px')
+          z = (await putVersion('versions-test/paged-mixed/a.txt', 'pz'))
+            .VersionId!
+          await s3Client.send(
+            new DeleteObjectCommand({
+              Bucket,
+              Key: 'versions-test/paged-mixed/a.txt',
+            }),
+          )
+          b1 = (await putVersion('versions-test/paged-mixed/b.txt', 'pb1'))
+            .VersionId!
+          b2 = (await putVersion('versions-test/paged-mixed/b.txt', 'pb2'))
+            .VersionId!
+        })
+
+        it('lists the marker, then each version once, newest first', async () => {
+          const [page] = await listAllPages('paged-mixed/', 1000)
+          expect(page.IsTruncated).toBe(false)
+          expect(
+            (page.DeleteMarkers ?? []).map((m) => [m.Key, m.IsLatest]),
+          ).toEqual([['paged-mixed/a.txt', true]])
+          expect(
+            (page.Versions ?? []).map((v) => [v.Key, v.VersionId, v.IsLatest]),
+          ).toEqual([
+            ['paged-mixed/a.txt', z, false],
+            ['paged-mixed/a.txt', x, false],
+            ['paged-mixed/a.txt', y, false],
+            ['paged-mixed/b.txt', b2, true],
+            ['paged-mixed/b.txt', b1, false],
+          ])
+        })
+
+        it.each([1, 2, 3])(
+          'returns the same entries %i at a time',
+          async (maxKeys) => {
+            const [whole] = await listAllPages('paged-mixed/', 1000)
+            const pages = await listAllPages('paged-mixed/', maxKeys)
+
+            for (const page of pages) {
+              const entries =
+                (page.Versions ?? []).length + (page.DeleteMarkers ?? []).length
+              expect(entries).toBeLessThanOrEqual(maxKeys)
+              expect(entries).toBeGreaterThan(0)
+            }
+            expect(versionsOf(pages)).toEqual(whole.Versions)
+            expect(markersOf(pages)).toEqual(whole.DeleteMarkers)
+          },
+        )
+      })
+
+      it.each([
+        {
+          query: 'version-id-marker=1',
+          message:
+            'A version-id marker cannot be specified without a key marker.',
+        },
+        {
+          query: 'key-marker=a&version-id-marker=',
+          message: 'A version-id marker cannot be empty.',
+        },
+        {
+          query: 'key-marker=a&version-id-marker=abc',
+          message: 'Invalid version id specified',
+        },
+        {
+          query: 'key-marker=a&version-id-marker=9223372036854775808',
+          message: 'Invalid version id specified',
+        },
+      ])('answers 400 InvalidArgument for $query', async ({ query, message }) => {
+        const res = await fetch(`${VBucket}?versions&${query}`, {
+          headers: { Authorization: PROBE_AUTH },
+        })
+        expect(res.status).toBe(400)
+        const body = await res.text()
+        expect(body).toContain('<Code>InvalidArgument</Code>')
+        expect(body).toContain(`<Message>${message}</Message>`)
+        expect(body).toContain('<ArgumentName>version-id-marker</ArgumentName>')
+      })
+    })
   })
 
   describe('Missing keys', () => {
