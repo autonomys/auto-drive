@@ -1,7 +1,7 @@
 import { createServer } from 'net'
 import { randomBytes, randomUUID } from 'crypto'
 import { jest } from '@jest/globals'
-import { UploadStatus } from '@auto-drive/models'
+import { UploadStatus, UserWithOrganization } from '@auto-drive/models'
 import { config } from '../../src/config.js'
 import { AccountsUseCases } from '../../src/core/users/accounts.js'
 import { UploadsUseCases } from '../../src/core/uploads/uploads.js'
@@ -19,6 +19,16 @@ import { createMockUser, mockRabbitPublish } from '../utils/mocks.js'
 describe('Upload routes answer client errors with their own status', () => {
   const user = createMockUser()
   const userWithoutCredits = createMockUser()
+  // What auth answers for `user` had they not onboarded.
+  const userNotOnboarded = {
+    ...user,
+    onboarded: false,
+    organizationId: null,
+  } as unknown as UserWithOrganization
+  const usersByToken: Record<string, UserWithOrganization> = {
+    'no-credits': userWithoutCredits,
+    'not-onboarded': userNotOnboarded,
+  }
   const portDefault = config.express.port
   const chunkLimitDefault = config.express.uploadChunkMaxBytes
   // Read when the API is imported below; small so the tests can exceed it.
@@ -50,11 +60,12 @@ describe('Upload routes answer client errors with their own status', () => {
     path: string,
     body: unknown,
     headers: Record<string, string> = {},
+    token?: string,
   ) =>
     fetch(`${base}${path}`, {
       method: 'POST',
       headers: {
-        ...authHeaders(),
+        ...authHeaders(token),
         'Content-Type': 'application/json',
         ...headers,
       },
@@ -124,8 +135,8 @@ describe('Upload routes answer client errors with their own status', () => {
     mockRabbitPublish()
     jest
       .spyOn(AuthManager, 'getUserFromAccessToken')
-      .mockImplementation(async (_provider, token) =>
-        token === 'no-credits' ? userWithoutCredits : user,
+      .mockImplementation(
+        async (_provider, token) => usersByToken[token] ?? user,
       )
   })
 
@@ -332,6 +343,51 @@ describe('Upload routes answer client errors with their own status', () => {
           })
         ).json(),
       ).toMatchObject({ receivedChunks: [1], uploadedBytes: 64 })
+    })
+  })
+
+  describe('a caller who is not onboarded (403)', () => {
+    const notOnboarded = { error: 'User not onboarded' }
+
+    it.each([
+      ['/uploads/file', { filename: 'file.bin' }],
+      [
+        '/uploads/folder',
+        {
+          fileTree: {
+            name: 'folder',
+            type: 'folder',
+            id: 'folder',
+            children: [],
+          },
+        },
+      ],
+    ])('POST %s', async (path, body) => {
+      const response = await postJson(
+        path,
+        { ...body, mimeType: null, uploadOptions: null },
+        {},
+        'not-onboarded',
+      )
+      expect({
+        status: response.status,
+        body: await response.json(),
+      }).toEqual({ status: 403, body: notOnboarded })
+    })
+
+    it('POST /uploads/file/:uploadId/chunk', async () => {
+      const upload = await createUpload()
+
+      const response = await postChunk(
+        upload.id,
+        0,
+        Buffer.from('part'),
+        'not-onboarded',
+      )
+      expect({
+        status: response.status,
+        body: await response.json(),
+      }).toEqual({ status: 403, body: notOnboarded })
     })
   })
 

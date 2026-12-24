@@ -147,11 +147,18 @@ const withUniqueSubFolderIds = (tree: FolderTreeFolder): FolderTreeFolder => ({
   ),
 })
 
+const assertOnboarded = (user: UserWithOrganization): void => {
+  if (!user.organizationId) {
+    throw new ForbiddenError('User not onboarded')
+  }
+}
+
 // An upload's size is known only once it completes, when the limits are
 // checked again with it, so a new upload is refused here only when nothing is
 // left: of a partner end user's quota, or of the account's daily upload limit,
 // for anyone, so members and keys aren't refused after sending every byte.
 const refuseUploadWithNothingLeft = async (user: UserWithOrganization) => {
+  assertOnboarded(user)
   const account = await AccountsUseCases.getOrCreateAccount(user)
   await checkUploadLimits(user, account, null)
 }
@@ -471,6 +478,7 @@ const uploadChunk = async (
     throw await missingUpload()
   }
   await checkPermissions(upload, user)
+  assertOnboarded(user)
   if (upload.type !== UploadType.FILE) {
     throw new BadRequestError(`Upload ${uploadId} is not a file upload`)
   }
@@ -518,7 +526,7 @@ const uploadChunk = async (
               updated_at: new Date(),
             },
             client,
-          )) !== null
+          ))
         if (!added) {
           const existing =
             await filePartsRepository.getChunkByUploadIdAndPartIndex(
