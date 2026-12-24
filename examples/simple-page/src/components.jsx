@@ -1,21 +1,21 @@
 import { useState } from "react";
-import { uploadFileFromInput, createAutoDriveApi } from "@autonomys/auto-drive";
+import { createAutoDriveApi } from "@autonomys/auto-drive";
 
 const api = createAutoDriveApi({
   apiKey: "<api-key>",
-  url: "https://demo.auto-drive.autonomys.xyz/api",
+  apiUrl: "https://demo.auto-drive.autonomys.xyz/api",
 });
 
 export const Component = () => {
   const [file, setFile] = useState(null);
 
   const onUpload = async () => {
-    const result = await uploadFileFromInput(api, file, {
+    const cid = await api.uploadFileFromInput(file, {
       password: undefined,
       compression: true,
-    }).promise;
+    });
 
-    alert(`File uploaded: ${result.cid}`);
+    alert(`File uploaded: ${cid}`);
   };
 
   return (
