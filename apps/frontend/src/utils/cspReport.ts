@@ -6,8 +6,9 @@ const KEYWORD = /^[a-z][a-z-]{0,39}$/;
 const WEB_PROTOCOLS = ['http:', 'https:', 'ws:', 'wss:'];
 
 // react-json-view looks for the global object with Function('return this') on
-// every page that shows metadata, and falls back to window when that fails.
-const GLOBAL_OBJECT_PROBE = /\breturn this\s*}?\)?$/;
+// every page that shows metadata, and falls back to window when that fails. This
+// is the sample Chrome sends for it.
+const GLOBAL_OBJECT_PROBE = '(function anonymous(\n) {\nreturn this\n})';
 
 type Fields = Record<string, unknown>;
 
@@ -72,8 +73,8 @@ const parseReport = (report: unknown): Violation[] => {
   ];
 };
 
-// A page path can hold a CID, a user id or whatever was typed into the search
-// box, so only route names are logged as they are. next.config.mjs sets them.
+// A page path can hold a CID, a user id or a search term, so only route names
+// are logged as they are. next.config.mjs sets them.
 const maskPath = (pathname: string) => {
   const routeSegments = process.env.ROUTE_SEGMENTS?.split(',') ?? [];
   return pathname
@@ -101,13 +102,7 @@ const toLogLine = ({ directive, blocked, source, page, sample }: Violation) => {
   const name = typeof directive === 'string' ? directive.split(' ')[0] : '';
   if (!KEYWORD.test(name)) return [];
 
-  if (
-    blocked === 'eval' &&
-    typeof sample === 'string' &&
-    GLOBAL_OBJECT_PROBE.test(sample)
-  ) {
-    return [];
-  }
+  if (blocked === 'eval' && sample === GLOBAL_OBJECT_PROBE) return [];
 
   const appOrigin = parseUrl(page)?.origin;
   const trim = (location: unknown) =>

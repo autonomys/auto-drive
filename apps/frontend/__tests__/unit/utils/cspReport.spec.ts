@@ -147,7 +147,15 @@ describe('POST /api/csp-report', () => {
       ),
     ).toEqual([]);
 
-    for (const sample of ['', 'alert(1)', 'return this.secret']) {
+    // Chrome cuts samples at 40 characters, so the last two are how it reports
+    // "f();return this" and "abc;return this.secret.value()".
+    for (const sample of [
+      '',
+      'alert(1)',
+      'return this.secret',
+      '(function anonymous(\n) {\nf();return this',
+      '(function anonymous(\n) {\nabc;return this',
+    ]) {
       warn.mockClear();
       const lines = await logged(
         REPORTING_API,
