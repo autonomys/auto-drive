@@ -121,6 +121,7 @@ type CopyObjectResult = {
   Cid: string
 }
 import { UploadsUseCases } from '../uploads/uploads.js'
+import { uploadsRepository } from '../../infrastructure/repositories/uploads/uploads.js'
 import { FileDownload, UserWithOrganization } from '@auto-drive/models'
 import { handleInternalError } from '../../shared/utils/neverthrow.js'
 import { createLogger } from '../../infrastructure/drivers/logger.js'
@@ -703,16 +704,28 @@ const putObject = async (
   )
 
   // The client is never told this upload's id, so one that fails here could
-  // not be retried or aborted by it. abortUpload leaves an upload that has
-  // reached migration alone.
-  const discardUpload = () =>
-    UploadsUseCases.abortUpload(user, upload.id).catch((error) =>
+  // not be retried or aborted by it. A charged upload is kept: its data is
+  // paid for, and completing it again does not charge a second time.
+  const discardUpload = async () => {
+    try {
+      const failed = await uploadsRepository.getUploadEntryById(upload.id)
+      if (failed?.charged_at) {
+        logger.warn(
+          'Kept the charged upload of a failed PutObject (uploadId=%s)',
+          upload.id,
+        )
+        return
+      }
+      const aborted = await UploadsUseCases.abortUpload(user, upload.id)
+      if (aborted.isErr()) throw aborted.error
+    } catch (error) {
       logger.error(
         error as Error,
         'Failed to remove the upload of a failed PutObject (uploadId=%s)',
         upload.id,
-      ),
-    )
+      )
+    }
+  }
 
   const result = await handleInternalError(
     UploadsUseCases.uploadChunk(user, upload.id, 0, params.Body),

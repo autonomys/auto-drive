@@ -1,4 +1,9 @@
-import { FolderTreeFolder, UserWithOrganization } from '@auto-drive/models'
+import { jest } from '@jest/globals'
+import {
+  FolderTreeFolder,
+  InteractionType,
+  UserWithOrganization,
+} from '@auto-drive/models'
 import { S3UseCases } from '../../../src/core/s3/index.js'
 import { UploadsUseCases } from '../../../src/core/uploads/uploads.js'
 import { AccountsUseCases } from '../../../src/core/users/accounts.js'
@@ -7,6 +12,7 @@ import {
   PaymentRequiredError,
 } from '../../../src/errors/index.js'
 import { getDatabase } from '../../../src/infrastructure/drivers/pg.js'
+import { completedUploadsRepository } from '../../../src/infrastructure/repositories/uploads/completedUploads.js'
 import { dbMigration } from '../../utils/dbMigrate.js'
 import {
   createMockUser,
@@ -175,6 +181,27 @@ describe('Uploads that are refused leave nothing behind', () => {
 
       expect(result.isOk()).toBe(true)
       expect(await uploadsOf(user)).toBe(1)
+    })
+
+    it('keeps an upload that was charged before its completion failed', async () => {
+      const user = await callerWithCredits()
+      const failure = new Error('completion record write failed')
+      const record = jest
+        .spyOn(completedUploadsRepository, 'recordCompletion')
+        .mockRejectedValueOnce(failure)
+
+      await expect(put(user, CREDITS)).rejects.toBe(failure)
+
+      const [uploadId, cid] = record.mock.calls[0]
+      await expect(
+        UploadsUseCases.completeUpload(user, uploadId),
+      ).resolves.toBe(cid)
+      expect(
+        await AccountsUseCases.getPendingCreditsByUserAndType(
+          user,
+          InteractionType.Upload,
+        ),
+      ).toBe(0)
     })
   })
 })

@@ -12,6 +12,7 @@ import {
   s3ObjectMappingsRepository,
 } from '../../../src/infrastructure/repositories/index.js'
 import { UploadsUseCases } from '../../../src/core/uploads/uploads.js'
+import { uploadsRepository } from '../../../src/infrastructure/repositories/uploads/uploads.js'
 import { DownloadUseCase } from '../../../src/core/downloads/index.js'
 import { ObjectUseCases } from '../../../src/core/objects/object.js'
 import { UserWithOrganization } from '@auto-drive/models'
@@ -836,6 +837,15 @@ describe('S3UseCases', () => {
       jest.spyOn(UploadsUseCases, 'completeUpload').mockResolvedValue('cid123')
     }
 
+    const setupFailedUpload = (chargedAt: Date | null) => {
+      jest
+        .spyOn(uploadsRepository, 'getUploadEntryById')
+        .mockResolvedValue({ charged_at: chargedAt } as any)
+      return jest
+        .spyOn(UploadsUseCases, 'abortUpload')
+        .mockResolvedValue(ok(undefined))
+    }
+
     it('puts the object and returns the MD5 ETag + CID', async () => {
       setupPut()
       jest
@@ -891,9 +901,7 @@ describe('S3UseCases', () => {
         .spyOn(UploadsUseCases, 'uploadChunk')
         .mockRejectedValue(new Error('Upload failed'))
       jest.spyOn(UploadsUseCases, 'completeUpload').mockResolvedValue('cid123')
-      const abortSpy = jest
-        .spyOn(UploadsUseCases, 'abortUpload')
-        .mockResolvedValue(ok(undefined))
+      const abortSpy = setupFailedUpload(null)
       jest
         .spyOn(s3ObjectMappingsRepository, 'createMapping')
         .mockResolvedValue(mapping())
@@ -912,9 +920,7 @@ describe('S3UseCases', () => {
       setupPut()
       const refused = new Error('Not enough upload credits')
       jest.spyOn(UploadsUseCases, 'completeUpload').mockRejectedValue(refused)
-      const abortSpy = jest
-        .spyOn(UploadsUseCases, 'abortUpload')
-        .mockResolvedValue(ok(undefined))
+      const abortSpy = setupFailedUpload(null)
       const mappingSpy = jest.spyOn(s3ObjectMappingsRepository, 'createMapping')
 
       await expect(
@@ -927,6 +933,40 @@ describe('S3UseCases', () => {
 
       expect(abortSpy).toHaveBeenCalledWith(mockUser, 'upload123')
       expect(mappingSpy).not.toHaveBeenCalled()
+    })
+
+    it('rethrows a completion error and keeps an upload that was charged', async () => {
+      setupPut()
+      const failure = new Error('completion record write failed')
+      jest.spyOn(UploadsUseCases, 'completeUpload').mockRejectedValue(failure)
+      const abortSpy = setupFailedUpload(new Date())
+
+      await expect(
+        S3UseCases.putObject(mockUser, {
+          Bucket: 'my-bucket',
+          Key: 'file.txt',
+          Body: Buffer.from('data'),
+        } as any),
+      ).rejects.toBe(failure)
+
+      expect(abortSpy).not.toHaveBeenCalled()
+    })
+
+    it('rethrows a completion error when the upload cannot be removed', async () => {
+      setupPut()
+      const refused = new Error('Not enough upload credits')
+      jest.spyOn(UploadsUseCases, 'completeUpload').mockRejectedValue(refused)
+      setupFailedUpload(null).mockResolvedValue(
+        err(new ObjectNotFoundError('Upload not found')),
+      )
+
+      await expect(
+        S3UseCases.putObject(mockUser, {
+          Bucket: 'my-bucket',
+          Key: 'file.txt',
+          Body: Buffer.from('data'),
+        } as any),
+      ).rejects.toBe(refused)
     })
 
     it('creates the mapping under the caller with the body MD5 and mtime', async () => {
