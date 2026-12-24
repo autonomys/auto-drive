@@ -107,7 +107,6 @@ export const UploadingFileModal = ({
             newProgresses[index] = {
               ...newProgresses[index],
               progress,
-              completed: progress === 100,
             };
             const totalProgress =
               newProgresses.reduce((sum, file) => sum + file.progress, 0) /
@@ -160,7 +159,7 @@ export const UploadingFileModal = ({
         // Wait for all uploads to complete (whether success or failure)
         await Promise.allSettled(uploadPromises);
 
-        return true;
+        return results.every(({ success }) => success);
       } catch (error) {
         // Catch any errors that occur before or during the upload setup
         console.error('Upload failed:', error);
@@ -177,11 +176,11 @@ export const UploadingFileModal = ({
 
   const onConfirmPassword = useCallback(async () => {
     if (passwordConfirmed) {
-      const success = await manageUpload(password || undefined);
-      if (success) {
-        refetch();
-        queryClient.invalidateQueries({ queryKey: ['account'] });
-        queryClient.invalidateQueries({ queryKey: ['creditSummary'] });
+      const allUploaded = await manageUpload(password || undefined);
+      refetch();
+      queryClient.invalidateQueries({ queryKey: ['account'] });
+      queryClient.invalidateQueries({ queryKey: ['creditSummary'] });
+      if (allUploaded) {
         setTimeout(() => {
           handleClose();
         }, 1000);
@@ -198,6 +197,9 @@ export const UploadingFileModal = ({
   }, [passwordConfirmed, onConfirmPassword]);
 
   const overallProgressPercentage = Math.round(overallProgress);
+  const endedWithFailures =
+    fileProgresses.some((file) => file.error) &&
+    fileProgresses.every((file) => file.error || file.completed);
   const defaultPassword = useEncryptionStore((store) => store.password);
 
   const setDefaultPassword = useCallback(() => {
@@ -316,6 +318,17 @@ export const UploadingFileModal = ({
                         </div>
                       ))}
                     </div>
+                    {endedWithFailures && (
+                      <div className='mt-4 flex justify-center'>
+                        <Button
+                          className='text-sm'
+                          variant='lightDanger'
+                          onClick={handleClose}
+                        >
+                          Close
+                        </Button>
+                      </div>
+                    )}
                   </>
                 )}
               </div>
