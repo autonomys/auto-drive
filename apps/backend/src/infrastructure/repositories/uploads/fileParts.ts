@@ -8,23 +8,21 @@ interface FilePart {
   updated_at: Date
 }
 
-// Stores a part unless one is already stored at its index, and returns null
+// Stores a part unless one is already stored at its index, and returns false
 // then: a stored part is never replaced (see uploadChunk).
 const addChunk = async (
   part: FilePart,
   executor?: Executor,
-): Promise<FilePart | null> => {
+): Promise<boolean> => {
   const db = executor ?? (await getDatabase())
 
-  return db
-    .query<FilePart>(
-      `INSERT INTO uploads.file_parts (upload_id, part_index, data)
-       VALUES ($1, $2, $3)
-       ON CONFLICT (upload_id, part_index) DO NOTHING
-       RETURNING *`,
-      [part.upload_id, part.part_index, part.data],
-    )
-    .then((result) => result.rows.at(0) ?? null)
+  const result = await db.query(
+    `INSERT INTO uploads.file_parts (upload_id, part_index, data)
+     VALUES ($1, $2, $3)
+     ON CONFLICT (upload_id, part_index) DO NOTHING`,
+    [part.upload_id, part.part_index, part.data],
+  )
+  return result.rowCount === 1
 }
 
 const getChunksByUploadId = async (uploadId: string): Promise<FilePart[]> => {
