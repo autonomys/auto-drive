@@ -30,7 +30,6 @@ export const UploadingFileModal = ({
   compress?: boolean;
 }) => {
   const [fileProgresses, setFileProgresses] = useState<FileProgress[]>([]);
-  const [overallProgress, setOverallProgress] = useState(0);
   const [password, setPassword] = useState<string>();
   const [passwordConfirmed, setPasswordConfirmed] = useState<boolean>();
   const [tooManyFiles, setTooManyFiles] = useState(false);
@@ -45,7 +44,6 @@ export const UploadingFileModal = ({
 
   const resetUploadState = useCallback(() => {
     setFileProgresses([]);
-    setOverallProgress(0);
     setPassword(undefined);
     setPasswordConfirmed(false);
     setUploadError(false);
@@ -108,11 +106,6 @@ export const UploadingFileModal = ({
               ...newProgresses[index],
               progress,
             };
-            const totalProgress =
-              newProgresses.reduce((sum, file) => sum + file.progress, 0) /
-              newProgresses.length;
-
-            setOverallProgress(totalProgress);
             return newProgresses;
           });
         };
@@ -196,6 +189,9 @@ export const UploadingFileModal = ({
     onConfirmPassword();
   }, [passwordConfirmed, onConfirmPassword]);
 
+  const overallProgress =
+    fileProgresses.reduce((sum, file) => sum + file.progress, 0) /
+    (fileProgresses.length || 1);
   const overallProgressPercentage = Math.round(overallProgress);
   const endedWithFailures =
     fileProgresses.some((file) => file.error) &&

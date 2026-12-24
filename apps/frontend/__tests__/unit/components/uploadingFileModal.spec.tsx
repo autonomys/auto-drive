@@ -86,7 +86,8 @@ describe('UploadingFileModal', () => {
   });
 
   it('stays open and refreshes the file list when only some uploads fail', async () => {
-    mockUploadFile.mockImplementation(async (file) => {
+    mockUploadFile.mockImplementation(async (file, { onProgress }) => {
+      onProgress?.(100);
       if (file.name === 'b.txt') throw new Error('Upload failed');
       return 'cid';
     });
@@ -96,6 +97,9 @@ describe('UploadingFileModal', () => {
 
     expect(screen.queryByText('100% ✓')).not.toBeNull();
     expect(screen.queryByText('Failed')).not.toBeNull();
+    expect(
+      screen.getByText('Overall progress').parentElement?.textContent,
+    ).toBe('Overall progress50%');
     expect(screen.queryByText('Close')).not.toBeNull();
     expect(mockRefetch).toHaveBeenCalledTimes(1);
     expect(mockInvalidate).toHaveBeenCalledWith({
