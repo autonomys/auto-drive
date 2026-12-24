@@ -35,6 +35,12 @@ describe('sendXML', () => {
     ).toThrow()
   })
 
+  it('escapes a carriage return, which XML parsers would read as a newline', () => {
+    const { res, state } = stubRes()
+    sendXML(res, 'ListBucketResult', { Contents: [{ Key: 'a\rb\nc' }] })
+    expect(state.body).toContain('<Key>a&#13;b\nc</Key>')
+  })
+
   it('rewrites a success body when the caller asks for it', () => {
     const { res, state } = stubRes()
     sendXML(

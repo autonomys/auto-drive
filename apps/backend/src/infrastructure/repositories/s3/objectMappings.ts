@@ -55,6 +55,8 @@ export interface S3ObjectVersion {
  * version first.
  */
 export interface S3ObjectVersionListingRow {
+  /** object_versions.id as a decimal string, the listing's resume cursor. */
+  id: string
   key: string
   cid: string
   md5: string | null
@@ -334,13 +336,11 @@ const findDeleteMarkerTime = async (
  * delete marker). Retention is unconditional; moderation applies to RETRIEVAL
  * (GET ?versionId runs authorizeDownload), not to listing metadata.
  *
- * Pagination is by KEY: `keyLimit` bounds the number of distinct keys, and ALL
- * version rows of each selected key are returned (ordered key asc, then newest
- * version first). Whole keys are selected — never a partial key — so the caller
- * can page by key with `key > marker` without ever dropping part of a key's
- * history. Pass keyLimit = maxKeys + 1 so the caller detects truncation via the
- * extra key. There is deliberately no flat row cap: one that cut a key mid-
- * history would make the next page silently skip the remainder.
+ * Pagination is by entry, resuming after (`keyMarker`, `versionIdMarker`):
+ * rows come ordered by key asc, then id desc, at most `limit` of them, starting
+ * with the rows of `keyMarker` whose id is below `versionIdMarker` (when one is
+ * given) and then the keys after `keyMarker`. Pass limit = maxKeys + 1 so the
+ * caller detects truncation via the extra row.
  */
 const listObjectVersions = async (
   ownerOauthProvider: string,
@@ -348,77 +348,80 @@ const listObjectVersions = async (
   bucket: string,
   prefix: string,
   keyMarker: string | null,
-  keyLimit: number,
+  versionIdMarker: string | null,
+  limit: number,
 ): Promise<S3ObjectVersionListingRow[]> => {
   const db = await getDatabase()
 
   const escapedPrefix = escapeLikePattern(prefix)
 
-  // Scope filter shared by the key-selection CTE and the row fetch. ov.key alone
-  // is not unique across owners/buckets, so it is re-applied on the outer query.
-  const scope = `
-    ov.owner_oauth_provider = $1
-    AND ov.owner_oauth_user_id = $2
-    AND ov.bucket = $3
-    AND ov.key LIKE $4
-  `
-  // $5 = keyLimit; $6 = keyMarker (present only when paging).
-  const markerClause = keyMarker ? ' AND ov.key > $6' : ''
-
-  // Pick the page's distinct keys first, then fetch every version row for
-  // exactly those keys. Selecting whole keys (rather than a flat LIMIT on rows)
-  // guarantees no key is truncated mid-history.
-  const text = `
-    WITH page_keys AS (
-      SELECT DISTINCT ov.key
-      FROM "S3".object_versions ov
-      WHERE ${scope}${markerClause}
-      ORDER BY ov.key ASC
-      LIMIT $5
-    )
-    SELECT
-      ov.key,
-      ov.cid,
-      ov.md5,
-      COALESCE(m.total_size, 0) AS size,
-      ov.created_at AS last_modified,
-      om.deleted_at AS pointer_deleted_at,
-      NOT (${ownershipSQL.notRemovedByOwnerSQL('ov.cid')}) AS owner_removed
+  const values: unknown[] = [
+    ownerOauthProvider,
+    ownerOauthUserId,
+    bucket,
+    `${escapedPrefix}%`,
+    limit,
+  ]
+  const versionsWhere = (cursor: string, order: string) => `
+    SELECT ov.id, ov.key, ov.cid, ov.md5, ov.created_at
     FROM "S3".object_versions ov
-    JOIN page_keys pk ON pk.key = ov.key
+    WHERE ov.owner_oauth_provider = $1
+      AND ov.owner_oauth_user_id = $2
+      AND ov.bucket = $3
+      AND ov.key LIKE $4
+      ${cursor}
+    ORDER BY ${order}
+    LIMIT $5
+  `
+  const keyOrder = 'ov.key ASC, ov.id DESC'
+  let page: string
+  if (keyMarker !== null && versionIdMarker !== null) {
+    values.push(keyMarker, versionIdMarker)
+    // Two range reads of object_versions_key_idx. A single
+    // `key > $6 OR (key = $6 AND id < $7)` would read the marker key's
+    // already-listed versions again on every page of that key.
+    page = `
+      (${versionsWhere('AND ov.key = $6 AND ov.id < $7', 'ov.id DESC')})
+      UNION ALL
+      (${versionsWhere('AND ov.key > $6', keyOrder)})
+      ORDER BY key ASC, id DESC
+      LIMIT $5
+    `
+  } else if (keyMarker) {
+    values.push(keyMarker)
+    page = versionsWhere('AND ov.key > $6', keyOrder)
+  } else {
+    page = versionsWhere('', keyOrder)
+  }
+
+  const text = `
+    WITH page AS (${page})
+    SELECT
+      p.id,
+      p.key,
+      p.cid,
+      p.md5,
+      COALESCE(m.total_size, 0) AS size,
+      p.created_at AS last_modified,
+      om.deleted_at AS pointer_deleted_at,
+      NOT (${ownershipSQL.notRemovedByOwnerSQL('p.cid')}) AS owner_removed
+    FROM page p
     JOIN "S3".object_mappings om
-      ON om.owner_oauth_provider = ov.owner_oauth_provider
-     AND om.owner_oauth_user_id = ov.owner_oauth_user_id
-     AND om.bucket = ov.bucket
-     AND om.key = ov.key
+      ON om.owner_oauth_provider = $1
+     AND om.owner_oauth_user_id = $2
+     AND om.bucket = $3
+     AND om.key = p.key
     LEFT JOIN LATERAL (
       SELECT (metadata->>'totalSize')::bigint AS total_size
       FROM metadata
-      WHERE head_cid = ov.cid
+      WHERE head_cid = p.cid
       LIMIT 1
     ) m ON true
-    WHERE ${scope}
-    ORDER BY ov.key ASC, ov.id DESC
+    ORDER BY p.key ASC, p.id DESC
   `
 
-  const values: unknown[] = keyMarker
-    ? [
-        ownerOauthProvider,
-        ownerOauthUserId,
-        bucket,
-        `${escapedPrefix}%`,
-        keyLimit,
-        keyMarker,
-      ]
-    : [
-        ownerOauthProvider,
-        ownerOauthUserId,
-        bucket,
-        `${escapedPrefix}%`,
-        keyLimit,
-      ]
-
   const result = await db.query<{
+    id: string
     key: string
     cid: string
     md5: string | null
@@ -429,6 +432,7 @@ const listObjectVersions = async (
   }>({ text, values })
 
   return result.rows.map((row) => ({
+    id: row.id,
     key: row.key,
     cid: row.cid,
     md5: row.md5 ?? null,
