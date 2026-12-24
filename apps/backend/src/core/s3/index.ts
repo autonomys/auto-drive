@@ -1007,7 +1007,7 @@ const objectExists = async (
 //
 // The fallback to updated_at is for a mapping whose CURRENT cid has no version
 // row. The #781 backfill covered every mapping that existed (no WHERE clause),
-// and createMapping — the only writer of object_mappings.cid — appends the
+// and createMapping — the only writer of object_mappings.cid — writes the
 // version row in the same statement, so the only way to reach it is a write
 // served by pre-#781 code after the backfill's snapshot, i.e. an old pod during
 // a rolling deploy. Rare, but not impossible, so no read may depend on the row

@@ -72,7 +72,7 @@ const S3HandlerConfig: S3HandlerConfig = {
   ListBuckets: listBucketsHandler,
   ListObjectsV2: listObjectsV2Handler,
   // Versioning is always on (versionId = CID). GetBucketVersioning reports
-  // Enabled; ListObjectVersions enumerates the append-only history.
+  // Enabled; ListObjectVersions enumerates the version history.
   GetBucketVersioning: getBucketVersioningHandler,
   ListObjectVersions: listObjectVersionsHandler,
   // Object Lock — read-only declarative contract, now an honest COMPLIANCE/WORM

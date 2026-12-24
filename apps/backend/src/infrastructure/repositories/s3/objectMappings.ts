@@ -33,7 +33,7 @@ export interface S3ObjectMetadata {
 }
 
 /**
- * One immutable entry in a key's append-only version history (issue #781).
+ * One version of a key (issue #781): the key's latest write of a CID.
  * versionId is the CID. Delete markers are NOT stored as version rows — the
  * "current key is deleted" state lives on the mapping's deleted_at and the
  * marker is synthesised from it at read time — so every version row is content.
@@ -158,16 +158,18 @@ const createMapping = async (
   // metadata wholesale (metadata = $8), matching S3: a PUT redefines the object's
   // metadata rather than merging into what was there.
   //
-  // The current-pointer upsert and the append to the immutable version history
-  // (versionId = cid) are ONE statement via data-modifying CTEs, so they commit
-  // atomically: a partial failure can never advance the pointer without also
-  // writing the matching version row (which would leave the current object
-  // unlistable by ListObjectVersions and un-fetchable by its own versionId).
-  // PostgreSQL runs every data-modifying WITH clause exactly once, to completion,
-  // whether or not the final SELECT reads it — so every write (PutObject,
-  // CopyObject, CompleteMultipartUpload, and a PUT that resurrects a soft-deleted
-  // key) records exactly one version. `getDatabase()` is a Pool, so two separate
+  // The current-pointer upsert and the version write (versionId = cid) are ONE
+  // statement via data-modifying CTEs, so they commit atomically: a partial
+  // failure can never advance the pointer without also writing the matching
+  // version row (which would leave the current object unlistable by
+  // ListObjectVersions and un-fetchable by its own versionId). PostgreSQL runs
+  // every data-modifying WITH clause exactly once, to completion, whether or not
+  // the final SELECT reads it. `getDatabase()` is a Pool, so two separate
   // queries here could land on different connections and auto-commit apart.
+  //
+  // A key has one version row per CID. Writing a CID the key already has
+  // rewrites that row as this write, with a fresh id so that id order stays
+  // write order: the version becomes the key's newest.
   const metadataJson = metadata ? JSON.stringify(metadata) : null
 
   const result = await db.query<S3KeyMappingDB>({
@@ -185,6 +187,9 @@ const createMapping = async (
         INSERT INTO "S3".object_versions
           (owner_oauth_provider, owner_oauth_user_id, bucket, "key", cid, md5, mtime, metadata, created_at)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, statement_timestamp())
+        ON CONFLICT (owner_oauth_provider, owner_oauth_user_id, bucket, "key", cid)
+          DO UPDATE SET id = DEFAULT, md5 = $6, mtime = $7, metadata = $8,
+            created_at = statement_timestamp()
       )
       SELECT * FROM upserted
     `,
@@ -205,9 +210,8 @@ const createMapping = async (
 
 /**
  * Look up a single version of a key by its CID (GET/HEAD ?versionId=<cid>).
- * Scoped to the caller's namespace. Returns the newest matching row if the same
- * content was written more than once (identical bytes ⇒ identical CID ⇒ the same
- * versionId), or null when the key never had that version.
+ * Scoped to the caller's namespace. Returns null when the key never had that
+ * version.
  */
 const findVersionByCid = async (
   ownerOauthProvider: string,
@@ -231,8 +235,6 @@ const findVersionByCid = async (
       FROM "S3".object_versions
       WHERE owner_oauth_provider = $1 AND owner_oauth_user_id = $2
         AND bucket = $3 AND "key" = $4 AND cid = $5
-      ORDER BY id DESC
-      LIMIT 1
     `,
     values: [ownerOauthProvider, ownerOauthUserId, bucket, s3Key, cid],
   })

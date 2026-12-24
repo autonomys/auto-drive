@@ -145,3 +145,89 @@ describe('S3 object mappings repository — Last-Modified anchoring', () => {
     ).toBeNull()
   })
 })
+
+describe('S3 object mappings repository: version rows', () => {
+  beforeAll(async () => {
+    await dbMigration.up()
+  })
+
+  afterAll(async () => {
+    await dbMigration.down()
+  })
+
+  const OWNER = 'google'
+  const USER = 'version-rows-repo-test-user'
+
+  it('keeps one row per CID, rewritten by the newest write of it', async () => {
+    const bucket = 'versions-one-row'
+    const key = 'k.txt'
+    await s3ObjectMappingsRepository.createMapping(
+      OWNER,
+      USER,
+      bucket,
+      key,
+      'cidX',
+      'md5-first',
+      '1000.5',
+      { contentType: 'text/plain' },
+    )
+    await s3ObjectMappingsRepository.createMapping(
+      OWNER,
+      USER,
+      bucket,
+      key,
+      'cidY',
+    )
+    for (const mtime of ['2000.5', '3000.5']) {
+      await s3ObjectMappingsRepository.createMapping(
+        OWNER,
+        USER,
+        bucket,
+        key,
+        'cidX',
+        'md5-last',
+        mtime,
+        { contentType: 'text/html' },
+      )
+    }
+
+    const db = await getDatabase()
+    const rows = await db.query<{ cid: string }>({
+      text: `
+        SELECT cid FROM "S3".object_versions
+        WHERE owner_oauth_provider = $1 AND owner_oauth_user_id = $2
+          AND bucket = $3 AND "key" = $4
+        ORDER BY id DESC
+      `,
+      values: [OWNER, USER, bucket, key],
+    })
+    expect(rows.rows.map((r) => r.cid)).toEqual(['cidX', 'cidY'])
+
+    const version = await s3ObjectMappingsRepository.findVersionByCid(
+      OWNER,
+      USER,
+      bucket,
+      key,
+      'cidX',
+    )
+    expect(version).toMatchObject({
+      md5: 'md5-last',
+      mtime: '3000.5',
+      metadata: { contentType: 'text/html' },
+    })
+
+    const listed = await s3ObjectMappingsRepository.listObjectVersions(
+      OWNER,
+      USER,
+      bucket,
+      '',
+      null,
+      10,
+    )
+    expect(listed.map((r) => r.cid)).toEqual(['cidX', 'cidY'])
+    expect(listed[0].lastModified.getTime()).toBe(version!.createdAt.getTime())
+    expect(listed[0].lastModified.getTime()).toBeGreaterThanOrEqual(
+      listed[1].lastModified.getTime(),
+    )
+  })
+})
