@@ -1,6 +1,7 @@
--- A key keeps one version row per CID: a write of a CID the key already has
--- now rewrites that row instead of appending another, and the unique index is
--- what createMapping's ON CONFLICT targets.
+-- A key keeps one version row per CID. createMapping rewrites the row of a CID
+-- the key already has; this removes the rows appended before it did so. Apply it
+-- once no host runs older code, whose append of such a CID the unique index
+-- refuses.
 --
 -- Every reader already treated a key's rows of one CID as a single version and
 -- read only the newest of them, so keeping the newest row changes no response.
@@ -22,6 +23,8 @@ WHERE id IN (
   WHERE newest_first > 1
 );
 
-DROP INDEX "S3".object_versions_cid_idx;
-CREATE UNIQUE INDEX object_versions_cid_idx
+-- DROP INDEX blocks reads until commit, so it comes after the build.
+CREATE UNIQUE INDEX object_versions_cid_unique_idx
     ON "S3".object_versions (owner_oauth_provider, owner_oauth_user_id, bucket, "key", cid);
+DROP INDEX "S3".object_versions_cid_idx;
+ALTER INDEX "S3".object_versions_cid_unique_idx RENAME TO object_versions_cid_idx;

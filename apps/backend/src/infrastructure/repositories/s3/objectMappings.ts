@@ -1,6 +1,6 @@
 import { S3ObjectListing } from '@autonomys/file-server'
 import pg from 'pg'
-import { getDatabase } from '../../drivers/pg.js'
+import { getDatabase, withTransaction } from '../../drivers/pg.js'
 import { escapeLikePattern } from '../../../shared/utils/misc.js'
 import { ownershipSQL } from '../objects/ownership.js'
 
@@ -148,8 +148,6 @@ const createMapping = async (
   metadata: S3ObjectMetadata | null = null,
   client?: pg.PoolClient,
 ): Promise<S3KeyMapping> => {
-  const db = client ?? (await getDatabase())
-
   // Plain upsert keyed on (owner, bucket, key): a user can only ever hit their
   // OWN row, so there is no cross-user contention to guard against. ON CONFLICT
   // resets deleted_at to NULL so a PutObject to a previously soft-deleted key
@@ -158,23 +156,31 @@ const createMapping = async (
   // metadata wholesale (metadata = $8), matching S3: a PUT redefines the object's
   // metadata rather than merging into what was there.
   //
-  // The current-pointer upsert and the version write (versionId = cid) are ONE
-  // statement via data-modifying CTEs, so they commit atomically: a partial
-  // failure can never advance the pointer without also writing the matching
-  // version row (which would leave the current object unlistable by
-  // ListObjectVersions and un-fetchable by its own versionId). PostgreSQL runs
-  // every data-modifying WITH clause exactly once, to completion, whether or not
-  // the final SELECT reads it. `getDatabase()` is a Pool, so two separate
-  // queries here could land on different connections and auto-commit apart.
+  // The current-pointer upsert and the version write (versionId = cid) share a
+  // transaction, so a partial failure can never advance the pointer without also
+  // writing the matching version row (which would leave the current object
+  // unlistable by ListObjectVersions and un-fetchable by its own versionId).
   //
   // A key has one version row per CID. Writing a CID the key already has
   // rewrites that row as this write, with a fresh id so that id order stays
-  // write order: the version becomes the key's newest.
+  // write order: the version becomes the key's newest. The upsert's row lock
+  // makes writes of one key take turns, so this needs no unique index and works
+  // before and after the migration that adds it.
   const metadataJson = metadata ? JSON.stringify(metadata) : null
+  const values = [
+    ownerOauthProvider,
+    ownerOauthUserId,
+    bucket,
+    s3Key,
+    cid,
+    md5,
+    mtime,
+    metadataJson,
+  ]
 
-  const result = await db.query<S3KeyMappingDB>({
-    text: `
-      WITH upserted AS (
+  const write = async (db: pg.PoolClient): Promise<S3KeyMapping> => {
+    const result = await db.query<S3KeyMappingDB>({
+      text: `
         INSERT INTO "S3".object_mappings
         (owner_oauth_provider, owner_oauth_user_id, bucket, "key", cid, md5, mtime, metadata)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
@@ -182,36 +188,48 @@ const createMapping = async (
           DO UPDATE SET cid = $5, md5 = $6, mtime = $7, metadata = $8,
             deleted_at = NULL, updated_at = NOW()
         RETURNING *
-      ),
-      versioned AS (
-        INSERT INTO "S3".object_versions
-          (owner_oauth_provider, owner_oauth_user_id, bucket, "key", cid, md5, mtime, metadata, created_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, statement_timestamp())
-        ON CONFLICT (owner_oauth_provider, owner_oauth_user_id, bucket, "key", cid)
-          DO UPDATE SET id = DEFAULT, md5 = $6, mtime = $7, metadata = $8,
-            created_at = statement_timestamp()
-      )
-      SELECT * FROM upserted
-    `,
-    values: [
-      ownerOauthProvider,
-      ownerOauthUserId,
-      bucket,
-      s3Key,
-      cid,
-      md5,
-      mtime,
-      metadataJson,
-    ],
-  })
+      `,
+      values,
+    })
 
-  return result.rows.map(mapDBToDomain)[0]
+    const rewritten = await db.query({
+      text: `
+        UPDATE "S3".object_versions
+        SET id = DEFAULT, md5 = $6, mtime = $7, metadata = $8,
+          created_at = statement_timestamp()
+        WHERE id = (
+          SELECT id
+          FROM "S3".object_versions
+          WHERE owner_oauth_provider = $1 AND owner_oauth_user_id = $2
+            AND bucket = $3 AND "key" = $4 AND cid = $5
+          ORDER BY id DESC
+          LIMIT 1
+        )
+      `,
+      values,
+    })
+    if (rewritten.rowCount === 0) {
+      await db.query({
+        text: `
+          INSERT INTO "S3".object_versions
+            (owner_oauth_provider, owner_oauth_user_id, bucket, "key", cid, md5, mtime, metadata, created_at)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, statement_timestamp())
+        `,
+        values,
+      })
+    }
+
+    return result.rows.map(mapDBToDomain)[0]
+  }
+
+  return client ? write(client) : withTransaction(write)
 }
 
 /**
  * Look up a single version of a key by its CID (GET/HEAD ?versionId=<cid>).
- * Scoped to the caller's namespace. Returns null when the key never had that
- * version.
+ * Scoped to the caller's namespace. Returns the newest matching row if the same
+ * content was written more than once (identical bytes ⇒ identical CID ⇒ the same
+ * versionId), or null when the key never had that version.
  */
 const findVersionByCid = async (
   ownerOauthProvider: string,
@@ -235,6 +253,8 @@ const findVersionByCid = async (
       FROM "S3".object_versions
       WHERE owner_oauth_provider = $1 AND owner_oauth_user_id = $2
         AND bucket = $3 AND "key" = $4 AND cid = $5
+      ORDER BY id DESC
+      LIMIT 1
     `,
     values: [ownerOauthProvider, ownerOauthUserId, bucket, s3Key, cid],
   })
