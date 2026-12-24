@@ -375,7 +375,7 @@ const listObjectVersions = async (
   `
   const keyOrder = 'ov.key ASC, ov.id DESC'
   let page: string
-  if (keyMarker && versionIdMarker !== null) {
+  if (keyMarker !== null && versionIdMarker !== null) {
     values.push(keyMarker, versionIdMarker)
     // Two range reads of object_versions_key_idx. A single
     // `key > $6 OR (key = $6 AND id < $7)` would read the marker key's

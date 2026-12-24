@@ -2731,10 +2731,11 @@ describe('AWS S3 - SDK', () => {
         MaxKeys: number,
         KeyMarker?: string,
         VersionIdMarker?: string,
+        Bucket = VBucket,
       ) =>
         s3Client.send(
           new ListObjectVersionsCommand({
-            Bucket: VBucket,
+            Bucket,
             Prefix,
             MaxKeys,
             KeyMarker,
@@ -2742,8 +2743,14 @@ describe('AWS S3 - SDK', () => {
           }),
         )
 
-      const listAllPages = async (Prefix: string, MaxKeys: number) => {
-        const pages = [await listPage(Prefix, MaxKeys)]
+      const listAllPages = async (
+        Prefix: string,
+        MaxKeys: number,
+        Bucket = VBucket,
+      ) => {
+        const pages = [
+          await listPage(Prefix, MaxKeys, undefined, undefined, Bucket),
+        ]
         while (pages[pages.length - 1].IsTruncated && pages.length < 50) {
           const last = pages[pages.length - 1]
           pages.push(
@@ -2752,6 +2759,7 @@ describe('AWS S3 - SDK', () => {
               MaxKeys,
               last.NextKeyMarker,
               last.NextVersionIdMarker,
+              Bucket,
             ),
           )
         }
@@ -2850,6 +2858,44 @@ describe('AWS S3 - SDK', () => {
             expect(markersOf(pages)).toEqual(whole.DeleteMarkers)
           },
         )
+      })
+
+      it.each([
+        { name: 'an empty key', bucket: 'versions-empty-key', key: '' },
+        {
+          name: 'a key with a carriage return',
+          bucket: 'versions-cr-key',
+          key: 'cr\rkey',
+        },
+      ])('pages past $name', async ({ bucket, key }) => {
+        const first = await putVersion(`${bucket}/${key}`, 'first')
+        const second = await putVersion(`${bucket}/${key}`, 'second')
+        const other = await putVersion(`${bucket}/other`, 'other')
+        const PagedBucket = `${BASE_PATH}/s3/${bucket}`
+
+        const pages = await listAllPages('', 1, PagedBucket)
+        expect(versionsOf(pages).map((v) => [v.Key, v.VersionId])).toEqual([
+          [key, second.VersionId],
+          [key, first.VersionId],
+          ['other', other.VersionId],
+        ])
+
+        const objects = await s3Client.send(
+          new ListObjectsV2Command({ Bucket: PagedBucket }),
+        )
+        expect(objects.Contents?.map((o) => o.Key)).toEqual([key, 'other'])
+      })
+
+      it('lists an empty key when key-marker is empty', async () => {
+        await putVersion('versions-empty-marker/', 'x')
+        const page = await listPage(
+          '',
+          1000,
+          '',
+          undefined,
+          `${BASE_PATH}/s3/versions-empty-marker`,
+        )
+        expect(page.Versions?.map((v) => v.Key)).toEqual([''])
       })
 
       it.each([

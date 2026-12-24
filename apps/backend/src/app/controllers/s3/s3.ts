@@ -1455,7 +1455,9 @@ export const listObjectVersionsHandler = async (
     IsTruncated: result.isTruncated,
   }
   if (plan === 'encode') xmlBody.EncodingType = 'url'
-  if (result.nextKeyMarker) xmlBody.NextKeyMarker = encode(result.nextKeyMarker)
+  if (result.nextKeyMarker !== null) {
+    xmlBody.NextKeyMarker = encode(result.nextKeyMarker)
+  }
   if (result.nextVersionIdMarker) {
     xmlBody.NextVersionIdMarker = result.nextVersionIdMarker
   }

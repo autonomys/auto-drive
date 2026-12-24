@@ -14,9 +14,13 @@ export const sendXML = <T extends object>(
   // sends back, such as a continuation token, and a rewritten one would
   // silently skip keys.
   res.send(
-    js2xmlparser.parse(rootName, json, {
-      replaceInvalidChars: options.replaceInvalidChars ?? rootName === 'Error',
-    }),
+    js2xmlparser
+      .parse(rootName, json, {
+        replaceInvalidChars:
+          options.replaceInvalidChars ?? rootName === 'Error',
+      })
+      // XML parsers read a literal CR as LF.
+      .replace(/\r/g, '&#13;'),
   )
 }
 
