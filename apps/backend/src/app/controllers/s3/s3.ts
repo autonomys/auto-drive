@@ -590,8 +590,8 @@ export const applyVerbatimBodyHeaders = (
  * The versionId (a content CID) names the source version to copy; without one
  * the source key's current version is copied. Because versionId = CID, copying
  * content the destination key has held before mints no new version id: the copy
- * appends a row with the same CID, and ListObjectVersions keeps only the newest
- * row per CID, so that version's history entry moves to the copy's time.
+ * rewrites the key's version row for that CID, so that version's history entry
+ * moves to the copy's time.
  */
 const parseCopySource = (
   req: Request,
