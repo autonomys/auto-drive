@@ -1,7 +1,17 @@
+import { readdirSync } from 'fs';
 import securityHeaders from './securityHeaders.js';
+
+// The route folders that appear in a URL as they are, unlike [cid].
+const routeSegments = readdirSync(new URL('./src/app', import.meta.url), {
+  recursive: true,
+  withFileTypes: true,
+})
+  .filter((entry) => entry.isDirectory() && !entry.name.startsWith('['))
+  .map((entry) => entry.name);
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  env: { ROUTE_SEGMENTS: routeSegments.join(',') },
   async headers() {
     return [
       { source: '/:path*', headers: securityHeaders() },

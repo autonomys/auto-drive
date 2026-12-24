@@ -186,6 +186,19 @@ describe('securityHeaders', () => {
     ).toEqual(expect.arrayContaining(extra));
   });
 
+  it('sends reports to the app itself, in both formats', () => {
+    const endpoint = securityHeaders({}).find(
+      ({ key }) => key === 'Reporting-Endpoints',
+    );
+    const { enforced, reportOnly } = policies({});
+
+    expect(endpoint?.value).toBe('csp="/api/csp-report"');
+    expect(reportOnly['report-to']).toEqual(['csp']);
+    expect(reportOnly['report-uri']).toEqual(['/api/csp-report']);
+    expect(reportOnly['script-src']).toContain(keyword('report-sample'));
+    expect(enforced).not.toHaveProperty('report-uri');
+  });
+
   it('allows eval for the development server only', () => {
     expect(policies({}).reportOnly['script-src']).not.toContain(
       keyword('unsafe-eval'),
