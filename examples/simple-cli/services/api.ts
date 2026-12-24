@@ -14,5 +14,5 @@ if (!url || !apiKey) {
 
 export const api = autoDrive.createAutoDriveApi({
   apiKey,
-  url,
+  apiUrl: url,
 });
