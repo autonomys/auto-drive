@@ -114,6 +114,11 @@
   )
   completedUploadsPruneJob.start()
 
+  const { pendingUploadsExpiryJob } = await import(
+    '../../infrastructure/services/pendingUploadsExpiryJob.js'
+  )
+  pendingUploadsExpiryJob.start()
+
   const shutdown = async () => {
     logger.info('Shutting down frontend worker...')
     // Armed before the first step: Docker allows 10s between SIGTERM and
@@ -160,6 +165,10 @@
       '../../infrastructure/services/completedUploadsPruneJob.js'
     )
     completedUploadsPruneJob.stop()
+    const { pendingUploadsExpiryJob } = await import(
+      '../../infrastructure/services/pendingUploadsExpiryJob.js'
+    )
+    pendingUploadsExpiryJob.stop()
     // Send anything still inside the batching window before the channel closes,
     // so a deploy doesn't swallow the alerts it may itself have caused. Stop
     // consuming first, or failures keep arriving while the final send is awaited

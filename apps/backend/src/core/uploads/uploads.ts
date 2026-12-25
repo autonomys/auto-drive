@@ -13,6 +13,7 @@ import {
   FolderTree,
   FolderTreeFolder,
   InteractionType,
+  isPartnerEndUser,
   UserWithOrganization,
 } from '@auto-drive/models'
 import { filePartsRepository } from '../../infrastructure/repositories/uploads/fileParts.js'
@@ -44,6 +45,7 @@ import {
   HttpError,
   ObjectNotFoundError,
   PaymentRequiredError,
+  TooManyRequestsError,
 } from '../../errors/index.js'
 import { err, ok, Result } from 'neverthrow'
 import {
@@ -156,6 +158,23 @@ const refuseUploadWithNothingLeft = async (user: UserWithOrganization) => {
   await checkUploadLimits(user, account, null)
 }
 
+const refusePendingUploadLimitExceeded = async (
+  user: UserWithOrganization,
+): Promise<void> => {
+  const limit = isPartnerEndUser(user)
+    ? config.uploads.maxPendingPerEndUser
+    : config.uploads.maxPendingPerUser
+  const count = await uploadsRepository.countPendingRootUploadsByUser(
+    user.oauthProvider,
+    user.oauthUserId,
+  )
+  if (count >= limit) {
+    throw new TooManyRequestsError(
+      `Too many pending uploads (${count}/${limit}). Finish or abort (DELETE /uploads/:uploadId) an existing upload first.`,
+    )
+  }
+}
+
 const initFileProcessing = async (
   upload: UploadEntry,
   executor?: Executor,
@@ -226,6 +245,9 @@ const createFileUpload = async (
   relativeId = relativeId ?? null
   customerReference = stampCustomerReference(user, customerReference)
   await refuseUploadWithNothingLeft(user)
+  if (rootId === null) {
+    await refusePendingUploadLimitExceeded(user)
+  }
 
   const upload = await insertFileUpload(
     user,
@@ -250,6 +272,7 @@ export const createFolderUpload = async (
   assertFolderTreeNamesFit(folderTree)
   customerReference = stampCustomerReference(user, customerReference)
   await refuseUploadWithNothingLeft(user)
+  await refusePendingUploadLimitExceeded(user)
   // Checked now and not when the folder completes: its files are charged before
   // that and may use the last credits.
   const credits = await AccountsUseCases.getPendingCreditsByUserAndType(
@@ -1096,6 +1119,43 @@ const abortUpload = async (
   return ok()
 }
 
+// Expires pending root uploads (files and folders, including children, parts,
+// processing state, blockstore entries, and completed-child records) that have
+// had no activity for config.uploads.pendingExpiryMs. Re-checks the predicate
+// under a row lock inside each transaction so a concurrent completion claim or
+// incoming chunk can never race with expiry.
+const expirePendingUploads = async (limit: number): Promise<number> => {
+  const expiryMs = config.uploads.pendingExpiryMs
+  const candidateIds = await uploadsRepository.getExpiredPendingRootUploadIds(
+    expiryMs,
+    limit,
+  )
+
+  let expired = 0
+  for (const rootUploadId of candidateIds) {
+    const removedCount = await withTransaction(async (client) => {
+      const removed = await uploadsRepository.deleteExpiredPendingRootUpload(
+        rootUploadId,
+        expiryMs,
+        client,
+      )
+      if (removed.length > 0) {
+        await completedUploadsRepository.deleteCompletedUploads(
+          removed,
+          client,
+        )
+      }
+      return removed.length
+    })
+    if (removedCount > 0) {
+      expired += 1
+      logger.info('Expired abandoned pending upload (uploadId=%s)', rootUploadId)
+    }
+  }
+
+  return expired
+}
+
 // Runs processMigration one at a time per root CID within this process. The
 // same root can arrive twice at once: a migrate-upload-nodes task can be
 // delivered more than once for the same upload (the recovery sweep re-drives a
@@ -1324,6 +1384,7 @@ export const UploadsUseCases = {
   completeUpload,
   getUploadProgress,
   abortUpload,
+  expirePendingUploads,
   getFileFromFolderUpload,
   getPendingMigrations,
   processMigration,
