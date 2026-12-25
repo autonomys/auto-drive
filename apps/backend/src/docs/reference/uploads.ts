@@ -57,6 +57,9 @@ export const uploads = {
           '400': {
             description: 'Invalid input',
           },
+          '429': {
+            description: `Too many pending uploads (default limit: ${config.uploads.maxPendingPerUser} per user, ${config.uploads.maxPendingPerEndUser} per partner end user). Finish or abort (DELETE /uploads/{uploadId}) an existing pending upload first.`,
+          },
           '500': {
             description: 'Failed to create upload',
           },
@@ -113,6 +116,9 @@ export const uploads = {
           '413': {
             description:
               'The request body is too large. It can hold 300 bytes for each file and sub-folder allowed.',
+          },
+          '429': {
+            description: `Too many pending uploads (default limit: ${config.uploads.maxPendingPerUser} per user, ${config.uploads.maxPendingPerEndUser} per partner end user; files inside a folder upload count as part of their folder). Finish or abort (DELETE /uploads/{uploadId}) an existing pending upload first.`,
           },
           '500': {
             description: 'Failed to create upload',
@@ -309,8 +315,7 @@ export const uploads = {
     '/uploads/{uploadId}': {
       get: {
         summary: 'Uploads - Get the progress of an upload',
-        description:
-          'Use this to resume an interrupted upload. Keep the upload id, send only the parts missing from receivedChunks with the same part size as before, then complete the upload. A resumed upload must send the same bytes as the first attempt: an encrypted upload can only be resumed from the same ciphertext, because encrypting again produces different bytes. For a folder upload, create each file again with the same relativeId, name, MIME type and upload options (the same file upload is returned) and resume it. A completed upload is answered for 30 days after it completed. After that it answers 404 like an unknown upload: if you may have completed it, look for the file in your own files (GET /objects/roots, matching on the name) before uploading it again.',
+        description: `Use this to resume an interrupted upload. Keep the upload id, send only the parts missing from receivedChunks with the same part size as before, then complete the upload. A resumed upload must send the same bytes as the first attempt: an encrypted upload can only be resumed from the same ciphertext, because encrypting again produces different bytes. For a folder upload, create each file again with the same relativeId, name, MIME type and upload options (the same file upload is returned) and resume it. Pending uploads with no activity (creation or part received) for ${Math.round(config.uploads.pendingExpiryMs / (24 * 60 * 60 * 1000))} days are expired and removed. A completed upload is answered for ${Math.round(config.uploads.completedRetentionMs / (24 * 60 * 60 * 1000))} days after it completed. After either period it answers 404 like an unknown upload: if you may have completed it, look for the file in your own files (GET /objects/roots, matching on the name) before uploading it again; otherwise start a new upload.`,
         tags: ['Auto Drive API'],
         servers: autoDriveServers,
         parameters: [
@@ -337,6 +342,38 @@ export const uploads = {
           },
           '500': {
             description: 'Failed to get the upload',
+          },
+        },
+      },
+      delete: {
+        summary: 'Uploads - Abort a pending upload',
+        description:
+          'Removes a pending file or folder upload along with any parts, processing state and blockstore entries stored for it, freeing a slot against the per-user pending upload limit. Removed partner end users may still call this to free their own pending uploads. After an upload is aborted or expired, GET /uploads/{uploadId} and the other upload routes answer 404, telling the client to start a new upload.',
+        tags: ['Auto Drive API'],
+        servers: autoDriveServers,
+        parameters: [
+          {
+            name: 'uploadId',
+            in: 'path',
+            required: true,
+            schema: {
+              type: 'string',
+            },
+          },
+        ],
+        responses: {
+          '204': {
+            description: 'Pending upload aborted',
+          },
+          '403': {
+            description: 'The upload belongs to someone else',
+          },
+          '404': {
+            description:
+              'No such upload, or the upload is already completing, migrating or completed',
+          },
+          '500': {
+            description: 'Failed to abort the upload',
           },
         },
       },
