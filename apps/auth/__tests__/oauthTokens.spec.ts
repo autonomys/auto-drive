@@ -19,24 +19,52 @@ import { dbMigration } from './utils/dbMigrate.js'
 import { createUnonboardedUser } from './utils/mocks.js'
 import { routesOf } from './utils/routes.js'
 
-const PROFILES: Record<string, { url: string; id: string; profile: object }> = {
-  google: {
-    url: 'https://www.googleapis.com/oauth2/v1/userinfo',
-    id: '1001',
-    profile: { id: '1001', email: 'user@example.com', picture: 'picture' },
-  },
-  discord: {
-    url: 'https://discord.com/api/users/@me',
-    id: '1002',
-    profile: { id: '1002', username: 'user', avatar: null },
-  },
-  github: {
-    url: 'https://api.github.com/user',
-    id: '1003',
-    profile: { id: 1003, login: 'user', avatar_url: 'avatar' },
-  },
+type OAuthProvider = keyof typeof config.oauthClients
+
+const CLIENTS = structuredClone(config.oauthClients)
+const GOOGLE_TOKENINFO = 'https://oauth2.googleapis.com/tokeninfo'
+const GOOGLE_USERINFO = 'https://www.googleapis.com/oauth2/v1/userinfo'
+const DISCORD_AUTHORIZATION = 'https://discord.com/api/v10/oauth2/@me'
+const GITHUB_CHECK = `https://api.github.com/applications/${CLIENTS.github.id}/token`
+const DISCORD_USER = { id: '1002', username: 'user', avatar: null }
+const GITHUB_USER = { id: 1003, login: 'user', avatar_url: 'avatar' }
+
+// What the providers answer for a token issued to the web app's client.
+const ANSWERS: Record<string, () => Response> = {
+  [GOOGLE_TOKENINFO]: () => Response.json({ aud: CLIENTS.google.id }),
+  [GOOGLE_USERINFO]: () =>
+    Response.json({ id: '1001', email: 'user@example.com', picture: 'p' }),
+  [DISCORD_AUTHORIZATION]: () =>
+    Response.json({
+      application: { id: CLIENTS.discord.id },
+      user: DISCORD_USER,
+    }),
+  [GITHUB_CHECK]: () =>
+    Response.json({ app: { client_id: CLIENTS.github.id }, user: GITHUB_USER }),
 }
-const PROVIDERS = Object.keys(PROFILES)
+
+// And for a token issued to another client. GitHub only knows its own
+// client's tokens.
+const OTHER_CLIENT_ANSWERS: Record<string, [string, () => Response]> = {
+  google: [GOOGLE_TOKENINFO, () => Response.json({ aud: 'other-client' })],
+  discord: [
+    DISCORD_AUTHORIZATION,
+    () =>
+      Response.json({
+        application: { id: 'other-client' },
+        user: DISCORD_USER,
+      }),
+  ],
+  github: [GITHUB_CHECK, () => new Response(null, { status: 404 })],
+}
+
+// Each provider's user, and the requests a sign-in makes to it.
+const PROFILES: Record<string, { id: string; urls: string[] }> = {
+  google: { id: '1001', urls: [GOOGLE_TOKENINFO, GOOGLE_USERINFO] },
+  discord: { id: '1002', urls: [DISCORD_AUTHORIZATION] },
+  github: { id: '1003', urls: [GITHUB_CHECK] },
+}
+const PROVIDERS = Object.keys(PROFILES) as OAuthProvider[]
 const SECRET = config.sessionExchangeSecret!
 const EXCHANGE = 'POST /users/@me/accessToken'
 
@@ -44,6 +72,9 @@ describe('Google, Discord and GitHub tokens', () => {
   let server: Server
   let baseUrl: string
   let providerCalls: string[]
+  let providerRequests: (RequestInit | undefined)[]
+  // Answers that replace ANSWERS', by URL.
+  let overrides: Record<string, () => Response>
 
   beforeAll(async () => {
     await getDatabase()
@@ -66,21 +97,25 @@ describe('Google, Discord and GitHub tokens', () => {
   // The providers accept every token. Requests to the service go through.
   beforeEach(() => {
     providerCalls = []
+    providerRequests = []
+    overrides = {}
     const realFetch = globalThis.fetch
     jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input)
       if (url.startsWith(baseUrl)) return realFetch(input, init)
 
       providerCalls.push(url)
-      const provider = PROVIDERS.find((name) => PROFILES[name].url === url)
-      if (!provider) throw new Error(`Unexpected request to ${url}`)
-      return Response.json(PROFILES[provider].profile)
+      providerRequests.push(init)
+      const answer = overrides[url] ?? ANSWERS[url]
+      if (!answer) throw new Error(`Unexpected request to ${url}`)
+      return answer()
     })
   })
 
   afterEach(() => {
     jest.restoreAllMocks()
     config.sessionExchangeSecret = SECRET
+    config.oauthClients = structuredClone(CLIENTS)
   })
 
   const send = (
@@ -101,13 +136,14 @@ describe('Google, Discord and GitHub tokens', () => {
     })
   }
 
-  const expectRefused = async (response: Response) => {
+  // `calls`: the requests to the provider before it was refused.
+  const expectRefused = async (response: Response, calls: string[] = []) => {
     expect(response.status).toBe(401)
     expect(response.headers.get('set-cookie')).toBeNull()
     expect(await response.json()).toEqual({
       error: 'Failed to authenticate user',
     })
-    expect(providerCalls).toEqual([])
+    expect(providerCalls).toEqual(calls)
   }
 
   const onboardAdmin = async (
@@ -137,9 +173,101 @@ describe('Google, Discord and GitHub tokens', () => {
         oauthProvider: provider,
         oauthUserId: PROFILES[provider].id,
       })
-      expect(providerCalls).toEqual([PROFILES[provider].url])
+      expect(providerCalls).toEqual(PROFILES[provider].urls)
+      for (const request of providerRequests) {
+        expect(request?.signal).toBeInstanceOf(AbortSignal)
+      }
     },
   )
+
+  it('sends Google the token to check', async () => {
+    await send(EXCHANGE, 'google', { secret: SECRET })
+
+    expect(providerRequests[0]?.method).toBe('POST')
+    expect(String(providerRequests[0]?.body)).toBe('access_token=token')
+  })
+
+  it('checks GitHub tokens with the client ID and secret', async () => {
+    await send(EXCHANGE, 'github', { secret: SECRET })
+
+    const [request] = providerRequests
+    expect(request?.method).toBe('POST')
+    expect(new Headers(request?.headers).get('authorization')).toBe(
+      `Basic ${Buffer.from('test-github-client:test-github-secret').toString('base64')}`,
+    )
+    expect(JSON.parse(String(request?.body))).toEqual({ access_token: 'token' })
+  })
+
+  it.each(PROVIDERS)(
+    'gives no session for a %s token issued to another client',
+    async (provider) => {
+      const [url, answer] = OTHER_CLIENT_ANSWERS[provider]
+      overrides[url] = answer
+
+      await expectRefused(await send(EXCHANGE, provider, { secret: SECRET }), [
+        url,
+      ])
+    },
+  )
+
+  it.each(PROVIDERS)(
+    'gives no session for a %s token when its client is not set',
+    async (provider) => {
+      for (const id of [undefined, '']) {
+        config.oauthClients[provider].id = id
+
+        await expectRefused(await send(EXCHANGE, provider, { secret: SECRET }))
+      }
+    },
+  )
+
+  it('gives no session for a GitHub token when the client secret is not set', async () => {
+    for (const secret of [undefined, '']) {
+      config.oauthClients.github.secret = secret
+
+      await expectRefused(await send(EXCHANGE, 'github', { secret: SECRET }))
+    }
+  })
+
+  it('gives no session unless GitHub answers 200 for the client', async () => {
+    const authorization = {
+      app: { client_id: CLIENTS.github.id },
+      user: GITHUB_USER,
+    }
+    const answers = [
+      ...[201, 401, 404, 422, 500].map(
+        (status) => () => Response.json(authorization, { status }),
+      ),
+      () => Response.json({ ...authorization, app: { client_id: 'other' } }),
+      () => Response.json({ ...authorization, user: null }),
+    ]
+    for (const answer of answers) {
+      providerCalls = []
+      overrides[GITHUB_CHECK] = answer
+
+      await expectRefused(await send(EXCHANGE, 'github', { secret: SECRET }), [
+        GITHUB_CHECK,
+      ])
+    }
+  })
+
+  it('gives no session for a Discord token without the identify scope', async () => {
+    overrides[DISCORD_AUTHORIZATION] = () =>
+      Response.json({ application: { id: CLIENTS.discord.id } })
+
+    await expectRefused(await send(EXCHANGE, 'discord', { secret: SECRET }), [
+      DISCORD_AUTHORIZATION,
+    ])
+  })
+
+  it('gives no session for a token Google does not know', async () => {
+    overrides[GOOGLE_TOKENINFO] = () =>
+      Response.json({ error: 'invalid_token' }, { status: 400 })
+
+    await expectRefused(await send(EXCHANGE, 'google', { secret: SECRET }), [
+      GOOGLE_TOKENINFO,
+    ])
+  })
 
   it.each(PROVIDERS)(
     'gives no session for a %s token without the secret',

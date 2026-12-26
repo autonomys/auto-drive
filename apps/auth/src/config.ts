@@ -16,6 +16,17 @@ export const config = {
   // Shared with the web app's server. Unset, Google, Discord and GitHub
   // sign-ins are refused.
   sessionExchangeSecret: process.env.SESSION_EXCHANGE_SECRET,
+  // The web app's OAuth clients, the same values as in the web app. Sign-in
+  // takes only tokens issued to them. A provider whose client is not set has
+  // its sign-ins refused.
+  oauthClients: {
+    google: { id: process.env.GOOGLE_AUTH_CLIENT_ID },
+    discord: { id: process.env.DISCORD_AUTH_CLIENT_ID },
+    github: {
+      id: process.env.GITHUB_AUTH_CLIENT_ID,
+      secret: process.env.GITHUB_AUTH_CLIENT_SECRET,
+    },
+  },
   revokeTokenEmittedBeforeInSeconds: Number(
     env('REVOKE_TOKEN_EMITTED_BEFORE_IN_SECONDS', '0'),
   ),

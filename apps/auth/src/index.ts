@@ -46,6 +46,19 @@ if (!config.sessionExchangeSecret) {
     'SESSION_EXCHANGE_SECRET is not set: Google, Discord and GitHub sign-ins are refused',
   )
 }
+const { google, discord, github } = config.oauthClients
+const unsetOAuthClients = [
+  !google.id && 'GOOGLE_AUTH_CLIENT_ID',
+  !discord.id && 'DISCORD_AUTH_CLIENT_ID',
+  !github.id && 'GITHUB_AUTH_CLIENT_ID',
+  !github.secret && 'GITHUB_AUTH_CLIENT_SECRET',
+].filter(Boolean)
+if (unsetOAuthClients.length > 0) {
+  logger.warn(
+    '%s not set: sign-ins with those providers are refused',
+    unsetOAuthClients.join(', '),
+  )
+}
 
 app.listen(config.port, () => {
   logger.info('Server is running on port %d', config.port)
