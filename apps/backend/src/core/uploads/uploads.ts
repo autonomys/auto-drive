@@ -160,13 +160,20 @@ const refuseUploadWithNothingLeft = async (user: UserWithOrganization) => {
 
 const refusePendingUploadLimitExceeded = async (
   user: UserWithOrganization,
+  executor: Executor,
 ): Promise<void> => {
+  await uploadsRepository.lockUserPendingUploads(
+    user.oauthProvider,
+    user.oauthUserId,
+    executor,
+  )
   const limit = isPartnerEndUser(user)
     ? config.uploads.maxPendingPerEndUser
     : config.uploads.maxPendingPerUser
   const count = await uploadsRepository.countPendingRootUploadsByUser(
     user.oauthProvider,
     user.oauthUserId,
+    executor,
   )
   if (count >= limit) {
     throw new TooManyRequestsError(
@@ -245,19 +252,30 @@ const createFileUpload = async (
   relativeId = relativeId ?? null
   customerReference = stampCustomerReference(user, customerReference)
   await refuseUploadWithNothingLeft(user)
-  if (rootId === null) {
-    await refusePendingUploadLimitExceeded(user)
-  }
-
-  const upload = await insertFileUpload(
-    user,
-    name,
-    mimeType,
-    uploadOptions,
-    rootId,
-    relativeId,
-    customerReference,
-  )
+  const upload =
+    rootId === null
+      ? await withTransaction(async (client) => {
+          await refusePendingUploadLimitExceeded(user, client)
+          return insertFileUpload(
+            user,
+            name,
+            mimeType,
+            uploadOptions,
+            null,
+            relativeId,
+            customerReference,
+            client,
+          )
+        })
+      : await insertFileUpload(
+          user,
+          name,
+          mimeType,
+          uploadOptions,
+          rootId,
+          relativeId,
+          customerReference,
+        )
 
   return mapTableToModel(upload) as FileUpload
 }
@@ -272,7 +290,6 @@ export const createFolderUpload = async (
   assertFolderTreeNamesFit(folderTree)
   customerReference = stampCustomerReference(user, customerReference)
   await refuseUploadWithNothingLeft(user)
-  await refusePendingUploadLimitExceeded(user)
   // Checked now and not when the folder completes: its files are charged before
   // that and may use the last credits.
   const credits = await AccountsUseCases.getPendingCreditsByUserAndType(
@@ -284,20 +301,24 @@ export const createFolderUpload = async (
   }
 
   const uploadId = v4()
-  const result = await uploadsRepository.createUploadEntry(
-    uploadId,
-    UploadType.FOLDER,
-    UploadStatus.PENDING,
-    name,
-    withUniqueSubFolderIds(folderTree),
-    null,
-    uploadId,
-    null,
-    user.oauthProvider,
-    user.oauthUserId,
-    uploadOptions,
-    customerReference,
-  )
+  const result = await withTransaction(async (client) => {
+    await refusePendingUploadLimitExceeded(user, client)
+    return uploadsRepository.createUploadEntry(
+      uploadId,
+      UploadType.FOLDER,
+      UploadStatus.PENDING,
+      name,
+      withUniqueSubFolderIds(folderTree),
+      null,
+      uploadId,
+      null,
+      user.oauthProvider,
+      user.oauthUserId,
+      uploadOptions,
+      customerReference,
+      client,
+    )
+  })
 
   return { ...mapTableToModel(result), fileTree: folderTree } as FolderUpload
 }
@@ -1050,7 +1071,9 @@ const scheduleCachePopulation = async (cid: string): Promise<void> => {
 const abortUpload = async (
   user: UserWithOrganization,
   uploadId: string,
-): Promise<Result<void, ObjectNotFoundError | ForbiddenError>> => {
+): Promise<
+  Result<void, ObjectNotFoundError | ForbiddenError | BadRequestError>
+> => {
   const upload = await uploadsRepository.getUploadEntryById(uploadId)
   if (!upload) {
     return err(new ObjectNotFoundError('Upload not found'))
@@ -1063,6 +1086,16 @@ const abortUpload = async (
   ) {
     return err(
       new ForbiddenError('User does not have permission to abort this upload'),
+    )
+  }
+
+  // Only root uploads (standalone files or folder uploads) can be aborted;
+  // deleting by root_upload_id for a child file ID would match zero rows.
+  if (upload.id !== upload.root_upload_id) {
+    return err(
+      new BadRequestError(
+        `Upload ${uploadId} is part of a folder upload; abort the folder upload instead`,
+      ),
     )
   }
 

@@ -365,6 +365,10 @@ export const uploads = {
           '204': {
             description: 'Pending upload aborted',
           },
+          '400': {
+            description:
+              'The upload is a file inside a folder upload; abort the folder upload instead',
+          },
           '403': {
             description: 'The upload belongs to someone else',
           },

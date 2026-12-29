@@ -22,6 +22,7 @@ import * as pg from '../../../src/infrastructure/drivers/pg.js'
 import { pendingUploadsExpiryJob } from '../../../src/infrastructure/services/pendingUploadsExpiryJob.js'
 import { config } from '../../../src/config.js'
 import {
+  BadRequestError,
   ForbiddenError,
   ObjectNotFoundError,
   TooManyRequestsError,
@@ -49,8 +50,16 @@ const endUser = {
 } as unknown as UserWithOrganization
 
 describe('pending upload limits', () => {
+  const fakeClient = {} as never
+
   beforeEach(() => {
     jest.clearAllMocks()
+    jest
+      .spyOn(pg, 'withTransaction')
+      .mockImplementation(async (fn) => fn(fakeClient))
+    jest
+      .spyOn(uploadsRepository, 'lockUserPendingUploads')
+      .mockResolvedValue(undefined)
     jest.spyOn(AccountsUseCases, 'getOrCreateAccount').mockResolvedValue({
       id: 'acc-1',
       organizationId: 'org-1',
@@ -71,6 +80,9 @@ describe('pending upload limits', () => {
   })
 
   it('refuses creating a standalone file upload past the per-user limit with 429', async () => {
+    const lockSpy = jest
+      .spyOn(uploadsRepository, 'lockUserPendingUploads')
+      .mockResolvedValue(undefined)
     jest
       .spyOn(uploadsRepository, 'countPendingRootUploadsByUser')
       .mockResolvedValue(config.uploads.maxPendingPerUser)
@@ -82,6 +94,11 @@ describe('pending upload limits', () => {
     await expect(
       UploadsUseCases.createFileUpload(regularUser, 'a.txt', 'text/plain', null),
     ).rejects.toThrow('DELETE /uploads/:uploadId')
+    expect(lockSpy).toHaveBeenCalledWith(
+      regularUser.oauthProvider,
+      regularUser.oauthUserId,
+      fakeClient,
+    )
     expect(createSpy).not.toHaveBeenCalled()
   })
 
@@ -267,6 +284,33 @@ describe('UploadsUseCases.abortUpload error paths', () => {
 
     const forbidden = await UploadsUseCases.abortUpload(regularUser, 'u-1')
     expect(forbidden).toEqual(err(expect.any(ForbiddenError)))
+  })
+
+  it('rejects aborting a child file inside a folder upload with 400', async () => {
+    jest.spyOn(uploadsRepository, 'getUploadEntryById').mockResolvedValue({
+      id: 'child-1',
+      root_upload_id: 'folder-1',
+      relative_id: 'rel-1',
+      type: UploadType.FILE,
+      status: UploadStatus.PENDING,
+      name: 'a.txt',
+      file_tree: null,
+      mime_type: null,
+      oauth_provider: regularUser.oauthProvider,
+      oauth_user_id: regularUser.oauthUserId,
+      upload_options: null,
+      customer_reference: null,
+      charged_at: null,
+      updated_at: new Date(),
+    })
+    const deleteSpy = jest.spyOn(
+      uploadsRepository,
+      'deleteEntriesByRootUploadId',
+    )
+
+    const result = await UploadsUseCases.abortUpload(regularUser, 'child-1')
+    expect(result).toEqual(err(expect.any(BadRequestError)))
+    expect(deleteSpy).not.toHaveBeenCalled()
   })
 
   it('returns 204-ready ok() after removing a pending upload', async () => {
