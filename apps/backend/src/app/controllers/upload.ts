@@ -14,7 +14,10 @@ import {
 import { z } from 'zod'
 import { createLogger } from '../../infrastructure/drivers/logger.js'
 import { asyncSafeHandler } from '../../shared/utils/express.js'
-import { handleInternalError } from '../../shared/utils/neverthrow.js'
+import {
+  handleInternalError,
+  handleInternalErrorResult,
+} from '../../shared/utils/neverthrow.js'
 import { BadRequestError, handleError } from '../../errors/index.js'
 import { config } from '../../config.js'
 import { parseCustomerReference } from '../../core/uploads/customerReference.js'
@@ -459,6 +462,30 @@ uploadController.get(
     }
 
     res.status(200).json(progressResult.value)
+  }),
+)
+
+// Aborts a pending file or folder upload and removes everything it stored.
+// Removed partner end users keep access since it only frees their own space.
+uploadController.delete(
+  '/:uploadId',
+  allowPartnerEndUsers({ removed: true }),
+  asyncSafeHandler(async (req: Request, res: Response) => {
+    const user = await handleAuth(req, res)
+    if (!user) {
+      return
+    }
+
+    const abortResult = await handleInternalErrorResult(
+      UploadsUseCases.abortUpload(user, req.params.uploadId),
+      'Failed to abort upload',
+    )
+    if (abortResult.isErr()) {
+      handleError(abortResult.error, res)
+      return
+    }
+
+    res.status(204).send()
   }),
 )
 

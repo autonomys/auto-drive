@@ -409,6 +409,142 @@ const markMigrationRecoveryAttempt = async (ids: string[]): Promise<void> => {
   )
 }
 
+// Transaction-scoped advisory lock serialising concurrent root upload creation
+// for the same user so the per-user pending upload limit cannot be raced.
+const lockUserPendingUploads = async (
+  oauthProvider: string,
+  oauthUserId: string,
+  executor: Executor,
+): Promise<void> => {
+  await executor.query(
+    'SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))',
+    [oauthProvider, oauthUserId],
+  )
+}
+
+// Counts root uploads (standalone files and folder uploads; files inside a
+// folder share the folder's root_upload_id) currently pending for a user.
+const countPendingRootUploadsByUser = async (
+  oauthProvider: string,
+  oauthUserId: string,
+  executor?: Executor,
+): Promise<number> => {
+  const db = executor ?? (await getDatabase())
+
+  const result = await db.query<{ count: number }>(
+    `SELECT COUNT(*)::int AS count
+       FROM uploads.uploads
+      WHERE oauth_provider = $1
+        AND oauth_user_id = $2
+        AND id = root_upload_id
+        AND status = $3`,
+    [oauthProvider, oauthUserId, UploadStatus.PENDING],
+  )
+
+  return result.rows[0]?.count ?? 0
+}
+
+// Root pending uploads with no activity (creation, status update, or received
+// file part across the root and all its children) for longer than expiryMs,
+// excluding any upload whose root is not PENDING or that has a child currently
+// COMPLETING. A completed file inside a still-pending folder stays MIGRATING
+// until the folder itself completes, so MIGRATING children do not block an
+// abandoned folder from expiring once their activity ages past expiryMs.
+// All age comparisons happen in SQL so DB/process timezone skew cannot affect
+// the cutoff (see getUploadAgeMs).
+const getExpiredPendingRootUploadIds = async (
+  expiryMs: number,
+  limit: number,
+): Promise<string[]> => {
+  const db = await getDatabase()
+
+  const result = await db.query<{ id: string }>(
+    `SELECT u.id
+       FROM uploads.uploads u
+      WHERE u.id = u.root_upload_id
+        AND u.status = $1
+        AND GREATEST(u.created_at, u.updated_at) < NOW() - ($2::bigint * INTERVAL '1 millisecond')
+        AND NOT EXISTS (
+          SELECT 1
+            FROM uploads.uploads c
+           WHERE c.root_upload_id = u.id
+             AND (
+               c.status = $3
+               OR GREATEST(c.created_at, c.updated_at) >= NOW() - ($2::bigint * INTERVAL '1 millisecond')
+             )
+        )
+        AND NOT EXISTS (
+          SELECT 1
+            FROM uploads.uploads c
+            JOIN uploads.file_parts fp ON fp.upload_id = c.id
+           WHERE c.root_upload_id = u.id
+             AND fp.created_at >= NOW() - ($2::bigint * INTERVAL '1 millisecond')
+        )
+      ORDER BY u.updated_at ASC
+      LIMIT $4`,
+    [UploadStatus.PENDING, expiryMs, UploadStatus.COMPLETING, limit],
+  )
+
+  return result.rows.map((row) => row.id)
+}
+
+// Locks the entire upload tree (root and all children) with FOR UPDATE before
+// re-checking expiry and deleting. FOR UPDATE blocks concurrent file_parts
+// inserts (which take FOR KEY SHARE on uploads.uploads), createFileInFolder
+// (which locks the folder root), and claimUploadForCompletion on both root and
+// children. Returns the deleted upload IDs, or [] if a concurrent request
+// changed state or added activity since selection.
+const deleteExpiredPendingRootUpload = async (
+  rootUploadId: string,
+  expiryMs: number,
+  executor: Executor,
+): Promise<string[]> => {
+  const lockedTree = await executor.query<{ id: string }>(
+    `SELECT id
+       FROM uploads.uploads
+      WHERE root_upload_id = $1
+      ORDER BY id
+        FOR UPDATE`,
+    [rootUploadId],
+  )
+
+  if (lockedTree.rowCount === 0) {
+    return []
+  }
+
+  const eligible = await executor.query<{ id: string }>(
+    `SELECT u.id
+       FROM uploads.uploads u
+      WHERE u.id = $1
+        AND u.id = u.root_upload_id
+        AND u.status = $2
+        AND GREATEST(u.created_at, u.updated_at) < NOW() - ($3::bigint * INTERVAL '1 millisecond')
+        AND NOT EXISTS (
+          SELECT 1
+            FROM uploads.uploads c
+           WHERE c.root_upload_id = u.id
+             AND (
+               c.status = $4
+               OR GREATEST(c.created_at, c.updated_at) >= NOW() - ($3::bigint * INTERVAL '1 millisecond')
+             )
+        )
+        AND NOT EXISTS (
+          SELECT 1
+            FROM uploads.uploads c
+            JOIN uploads.file_parts fp ON fp.upload_id = c.id
+           WHERE c.root_upload_id = u.id
+             AND fp.created_at >= NOW() - ($3::bigint * INTERVAL '1 millisecond')
+        )`,
+    [rootUploadId, UploadStatus.PENDING, expiryMs, UploadStatus.COMPLETING],
+  )
+
+  if (eligible.rowCount !== 1) {
+    return []
+  }
+
+  return deleteEntriesByRootUploadId(rootUploadId, executor)
+}
+
 export const uploadsRepository = {
   createUploadEntry,
   getUploadEntryById,
@@ -429,4 +565,8 @@ export const uploadsRepository = {
   deleteEntriesByRootUploadId,
   getStuckRootMigrations,
   markMigrationRecoveryAttempt,
+  lockUserPendingUploads,
+  countPendingRootUploadsByUser,
+  getExpiredPendingRootUploadIds,
+  deleteExpiredPendingRootUpload,
 }

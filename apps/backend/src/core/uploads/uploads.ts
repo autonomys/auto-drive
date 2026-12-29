@@ -13,6 +13,7 @@ import {
   FolderTree,
   FolderTreeFolder,
   InteractionType,
+  isPartnerEndUser,
   UserWithOrganization,
 } from '@auto-drive/models'
 import { filePartsRepository } from '../../infrastructure/repositories/uploads/fileParts.js'
@@ -44,6 +45,7 @@ import {
   HttpError,
   ObjectNotFoundError,
   PaymentRequiredError,
+  TooManyRequestsError,
 } from '../../errors/index.js'
 import { err, ok, Result } from 'neverthrow'
 import {
@@ -156,6 +158,30 @@ const refuseUploadWithNothingLeft = async (user: UserWithOrganization) => {
   await checkUploadLimits(user, account, null)
 }
 
+const refusePendingUploadLimitExceeded = async (
+  user: UserWithOrganization,
+  executor: Executor,
+): Promise<void> => {
+  await uploadsRepository.lockUserPendingUploads(
+    user.oauthProvider,
+    user.oauthUserId,
+    executor,
+  )
+  const limit = isPartnerEndUser(user)
+    ? config.uploads.maxPendingPerEndUser
+    : config.uploads.maxPendingPerUser
+  const count = await uploadsRepository.countPendingRootUploadsByUser(
+    user.oauthProvider,
+    user.oauthUserId,
+    executor,
+  )
+  if (count >= limit) {
+    throw new TooManyRequestsError(
+      `Too many pending uploads (${count}/${limit}). Finish or abort (DELETE /uploads/:uploadId) an existing upload first.`,
+    )
+  }
+}
+
 const initFileProcessing = async (
   upload: UploadEntry,
   executor?: Executor,
@@ -226,16 +252,30 @@ const createFileUpload = async (
   relativeId = relativeId ?? null
   customerReference = stampCustomerReference(user, customerReference)
   await refuseUploadWithNothingLeft(user)
-
-  const upload = await insertFileUpload(
-    user,
-    name,
-    mimeType,
-    uploadOptions,
-    rootId,
-    relativeId,
-    customerReference,
-  )
+  const upload =
+    rootId === null
+      ? await withTransaction(async (client) => {
+          await refusePendingUploadLimitExceeded(user, client)
+          return insertFileUpload(
+            user,
+            name,
+            mimeType,
+            uploadOptions,
+            null,
+            relativeId,
+            customerReference,
+            client,
+          )
+        })
+      : await insertFileUpload(
+          user,
+          name,
+          mimeType,
+          uploadOptions,
+          rootId,
+          relativeId,
+          customerReference,
+        )
 
   return mapTableToModel(upload) as FileUpload
 }
@@ -261,20 +301,24 @@ export const createFolderUpload = async (
   }
 
   const uploadId = v4()
-  const result = await uploadsRepository.createUploadEntry(
-    uploadId,
-    UploadType.FOLDER,
-    UploadStatus.PENDING,
-    name,
-    withUniqueSubFolderIds(folderTree),
-    null,
-    uploadId,
-    null,
-    user.oauthProvider,
-    user.oauthUserId,
-    uploadOptions,
-    customerReference,
-  )
+  const result = await withTransaction(async (client) => {
+    await refusePendingUploadLimitExceeded(user, client)
+    return uploadsRepository.createUploadEntry(
+      uploadId,
+      UploadType.FOLDER,
+      UploadStatus.PENDING,
+      name,
+      withUniqueSubFolderIds(folderTree),
+      null,
+      uploadId,
+      null,
+      user.oauthProvider,
+      user.oauthUserId,
+      uploadOptions,
+      customerReference,
+      client,
+    )
+  })
 
   return { ...mapTableToModel(result), fileTree: folderTree } as FolderUpload
 }
@@ -1027,7 +1071,9 @@ const scheduleCachePopulation = async (cid: string): Promise<void> => {
 const abortUpload = async (
   user: UserWithOrganization,
   uploadId: string,
-): Promise<Result<void, ObjectNotFoundError | ForbiddenError>> => {
+): Promise<
+  Result<void, ObjectNotFoundError | ForbiddenError | BadRequestError>
+> => {
   const upload = await uploadsRepository.getUploadEntryById(uploadId)
   if (!upload) {
     return err(new ObjectNotFoundError('Upload not found'))
@@ -1040,6 +1086,16 @@ const abortUpload = async (
   ) {
     return err(
       new ForbiddenError('User does not have permission to abort this upload'),
+    )
+  }
+
+  // Only root uploads (standalone files or folder uploads) can be aborted;
+  // deleting by root_upload_id for a child file ID would match zero rows.
+  if (upload.id !== upload.root_upload_id) {
+    return err(
+      new BadRequestError(
+        `Upload ${uploadId} is part of a folder upload; abort the folder upload instead`,
+      ),
     )
   }
 
@@ -1094,6 +1150,43 @@ const abortUpload = async (
   })
   logger.info('Aborted multipart upload (uploadId=%s)', uploadId)
   return ok()
+}
+
+// Expires pending root uploads (files and folders, including children, parts,
+// processing state, blockstore entries, and completed-child records) that have
+// had no activity for config.uploads.pendingExpiryMs. Re-checks the predicate
+// under a row lock inside each transaction so a concurrent completion claim or
+// incoming chunk can never race with expiry.
+const expirePendingUploads = async (limit: number): Promise<number> => {
+  const expiryMs = config.uploads.pendingExpiryMs
+  const candidateIds = await uploadsRepository.getExpiredPendingRootUploadIds(
+    expiryMs,
+    limit,
+  )
+
+  let expired = 0
+  for (const rootUploadId of candidateIds) {
+    const removedCount = await withTransaction(async (client) => {
+      const removed = await uploadsRepository.deleteExpiredPendingRootUpload(
+        rootUploadId,
+        expiryMs,
+        client,
+      )
+      if (removed.length > 0) {
+        await completedUploadsRepository.deleteCompletedUploads(
+          removed,
+          client,
+        )
+      }
+      return removed.length
+    })
+    if (removedCount > 0) {
+      expired += 1
+      logger.info('Expired abandoned pending upload (uploadId=%s)', rootUploadId)
+    }
+  }
+
+  return expired
 }
 
 // Runs processMigration one at a time per root CID within this process. The
@@ -1324,6 +1417,7 @@ export const UploadsUseCases = {
   completeUpload,
   getUploadProgress,
   abortUpload,
+  expirePendingUploads,
   getFileFromFolderUpload,
   getPendingMigrations,
   processMigration,

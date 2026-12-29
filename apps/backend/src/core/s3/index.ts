@@ -950,12 +950,22 @@ const abortMultipartUpload = async (
   uploadId: string,
 ): Promise<Result<void, ObjectNotFoundError | ForbiddenError>> => {
   const result = await UploadsUseCases.abortUpload(user, uploadId)
+  if (result.isErr()) {
+    // S3 multipart uploads are always root file uploads; a folder child ID
+    // is not a valid S3 multipart upload (NoSuchUpload).
+    if (result.error instanceof ForbiddenError) {
+      return err(result.error)
+    }
+    return err(
+      result.error instanceof ObjectNotFoundError
+        ? result.error
+        : new ObjectNotFoundError('Upload not found'),
+    )
+  }
   // Clear any stashed metadata for this upload once it's genuinely aborted (only
   // on success, so a forbidden/unknown abort doesn't drop another upload's row).
-  if (result.isOk()) {
-    await s3ObjectMappingsRepository.deleteMultipartMeta(uploadId)
-  }
-  return result
+  await s3ObjectMappingsRepository.deleteMultipartMeta(uploadId)
+  return ok()
 }
 
 const listBuckets = async (

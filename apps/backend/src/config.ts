@@ -349,6 +349,24 @@ export const config = {
     completedPruneIntervalMs: Number(
       env('UPLOAD_COMPLETED_PRUNE_INTERVAL_MS', '3600000'),
     ), // 1 hour
+    // How long a pending upload with no activity (upload creation or part
+    // received) is kept before pendingUploadsExpiryJob deletes it with all
+    // parts, processing state and blockstore entries. Matches
+    // completedRetentionMs so clients offline for weeks can still resume.
+    pendingExpiryMs: Number(
+      env('UPLOAD_PENDING_EXPIRY_MS', String(30 * 24 * 60 * 60 * 1000)),
+    ), // 30 days
+    pendingExpiryIntervalMs: Number(
+      env('UPLOAD_PENDING_EXPIRY_INTERVAL_MS', '3600000'),
+    ), // 1 hour
+    // Maximum number of concurrent pending root uploads (files inside a folder
+    // upload count as part of their folder) per user.
+    maxPendingPerUser: positiveIntEnv('UPLOAD_MAX_PENDING_PER_USER', 100),
+    // Lower default for partner end users.
+    maxPendingPerEndUser: positiveIntEnv(
+      'UPLOAD_MAX_PENDING_PER_END_USER',
+      10,
+    ),
   },
   filesGateway: {
     url: env('FILES_GATEWAY_URL'),
