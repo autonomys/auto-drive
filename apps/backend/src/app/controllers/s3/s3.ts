@@ -41,6 +41,14 @@ import {
   EncryptionAlgorithm,
 } from '@autonomys/auto-dag-data'
 import { S3ObjectMetadata } from '../../../infrastructure/repositories/s3/objectMappings.js'
+import {
+  evaluateReadPreconditions,
+  hasWritePreconditions,
+  parseEntityTagHeader,
+  parseHttpDate,
+  type ReadPreconditions,
+  type WritePreconditions,
+} from '../../../infrastructure/repositories/s3/preconditions.js'
 import { parseCustomerReference } from '../../../core/uploads/customerReference.js'
 
 const logger = createLogger('s3:controllers')
@@ -276,6 +284,7 @@ const S3_ERROR_CODE_BY_STATUS: Record<number, string> = {
   406: 'InvalidRequest',
   409: 'OperationAborted',
   410: 'NoSuchKey',
+  412: 'PreconditionFailed',
   413: 'EntityTooLarge',
   415: 'InvalidRequest',
   416: 'InvalidRange',
@@ -391,6 +400,60 @@ export const rangeParams = (
   return spec.kind === 'offset'
     ? { Range: [spec.start, spec.end] }
     : { SuffixLength: spec.length }
+}
+
+/**
+ * The write preconditions a PUT or DELETE carries. `undefined` when the request
+ * names none, so the write path does no extra work for the common case.
+ *
+ * `If-Match` is parsed strong-only: a weak tag never satisfies it (RFC 7232
+ * §2.3.2). `If-Modified-Since` is a read-only header and is ignored here.
+ */
+const writePreconditionsFrom = (
+  req: Request,
+): WritePreconditions | undefined => {
+  const preconditions: WritePreconditions = {
+    ifMatch: parseEntityTagHeader(req.headers['if-match'], { strongOnly: true }),
+    ifNoneMatch: parseEntityTagHeader(req.headers['if-none-match']),
+    ifUnmodifiedSince: parseHttpDate(req.headers['if-unmodified-since']),
+  }
+  return hasWritePreconditions(preconditions) ? preconditions : undefined
+}
+
+/** The read preconditions a GET or HEAD carries. */
+const readPreconditionsFrom = (req: Request): ReadPreconditions => ({
+  ifMatch: parseEntityTagHeader(req.headers['if-match'], { strongOnly: true }),
+  ifNoneMatch: parseEntityTagHeader(req.headers['if-none-match']),
+  ifUnmodifiedSince: parseHttpDate(req.headers['if-unmodified-since']),
+  ifModifiedSince: parseHttpDate(req.headers['if-modified-since']),
+})
+
+/**
+ * Answer a read whose preconditions say the caller already has the object.
+ * 304 carries the validators and no body; 412 carries the S3 error document.
+ * Returns true when a response was sent, so the caller can stop.
+ */
+const answerReadPrecondition = (
+  req: Request,
+  res: Response,
+  current: { entityTag: string | undefined; lastModified: Date },
+): boolean => {
+  const outcome = evaluateReadPreconditions(readPreconditionsFrom(req), current)
+  if (outcome.kind === 'proceed') return false
+
+  if (current.entityTag !== undefined) res.set('ETag', `"${current.entityTag}"`)
+  res.set('Last-Modified', current.lastModified.toUTCString())
+
+  if (outcome.kind === 'not-modified') {
+    res.status(304).end()
+    return true
+  }
+
+  sendXML(res.status(412), 'Error', {
+    Code: 'PreconditionFailed',
+    Message: 'At least one of the preconditions you specified did not hold',
+  })
+  return true
 }
 
 const sendRangeNotSatisfiable = (
@@ -763,6 +826,19 @@ export const getObjectHandler = async (req: Request, res: Response) => {
 
   if (rejectIfRangeNotSatisfiable(req, res, params.Range, metadata.size)) return
 
+  // Conditional read, answered before any body work: 304 when the caller's copy
+  // is still current, 412 when If-Match or If-Unmodified-Since does not hold.
+  // The entity tag is the stored MD5, or the CID for a legacy object (the same
+  // tag CopyObject reports and GET/HEAD expose as x-amz-meta-cid).
+  if (
+    answerReadPrecondition(req, res, {
+      entityTag: (etag ?? cid).replace(/^"|"$/g, ''),
+      lastModified,
+    })
+  ) {
+    return
+  }
+
   // Start the download BEFORE any response header is staged. composeNodes...
   // resolves the first batch of chunks eagerly, so an object that cannot be
   // served fails here — while a real status code and an S3 error body are still
@@ -871,6 +947,19 @@ export const headObjectHandler = async (req: Request, res: Response) => {
   } = downloadResult.value
 
   if (rejectIfRangeNotSatisfiable(req, res, params.Range, metadata.size)) return
+
+  // Conditional read, answered before any body work: 304 when the caller's copy
+  // is still current, 412 when If-Match or If-Unmodified-Since does not hold.
+  // The entity tag is the stored MD5, or the CID for a legacy object (the same
+  // tag CopyObject reports and GET/HEAD expose as x-amz-meta-cid).
+  if (
+    answerReadPrecondition(req, res, {
+      entityTag: (etag ?? cid).replace(/^"|"$/g, ''),
+      lastModified,
+    })
+  ) {
+    return
+  }
 
   // The helper's shouldDecompressBody is deliberately unused: it asks the caller
   // to inflate an internally-compressed body, which is right for the
@@ -1485,6 +1574,9 @@ export const putObjectHandler = async (req: Request, res: Response) => {
     Mtime: getMtime(req),
     Metadata: metadata,
     CustomerReference: customerReference,
+    // If-Match / If-None-Match / If-Unmodified-Since: decided inside the write
+    // itself, so two clients holding the same ETag cannot both succeed.
+    Preconditions: writePreconditionsFrom(req),
   })
 
   if (result.isErr()) {
