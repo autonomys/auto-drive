@@ -103,6 +103,7 @@ describe('S3 conditional request headers', () => {
       cid: 'cid-new',
       md5: '22222222222222222222222222222222',
     } as any)
+    jest.spyOn(s3ObjectMappingsRepository, 'findVersionByCid').mockResolvedValue(null)
     jest.spyOn(ownershipRepository, 'restoreIfDeleted').mockResolvedValue(false)
     jest
       .spyOn(UploadsUseCases, 'createFileUpload')
