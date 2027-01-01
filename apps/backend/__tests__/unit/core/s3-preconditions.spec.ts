@@ -20,6 +20,10 @@ describe('S3 precondition parsing', () => {
     expect(parseEntityTagHeader('W/"aaa", "bbb"', { strongOnly: true })).toEqual(['bbb'])
   })
 
+  it('keeps a weak-only If-Match as a present, unsatisfiable condition', () => {
+    expect(parseEntityTagHeader('W/"aaa"', { strongOnly: true })).toEqual([])
+  })
+
   it('ignores an empty or unusable header', () => {
     expect(parseEntityTagHeader('')).toBeUndefined()
     expect(parseEntityTagHeader(' , ')).toBeUndefined()
@@ -36,15 +40,42 @@ describe('S3 write precondition clause', () => {
     expect(buildWritePreconditionClause({}, 9).sql).toBeUndefined()
   })
 
-  it('rejects every update for If-None-Match: *', () => {
+  it('allows the write for If-None-Match: * only when the row is a tombstone', () => {
     const clause = buildWritePreconditionClause({ ifNoneMatch: '*' }, 9)
-    expect(clause.sql).toBe('FALSE')
+    expect(clause.sql).toBe('object_mappings.deleted_at IS NOT NULL')
     expect(clause.values).toEqual([])
+  })
+
+  it('refuses every update for an If-Match with no usable tag', () => {
+    const clause = buildWritePreconditionClause({ ifMatch: [] }, 9)
+    expect(clause.sql).toBe('FALSE')
+  })
+
+  it('compares If-Match against a live row only', () => {
+    const clause = buildWritePreconditionClause({ ifMatch: ['aaa'] }, 9)
+    expect(clause.sql).toContain('object_mappings.deleted_at IS NULL AND')
+  })
+
+  it('lets If-None-Match through for a tombstone', () => {
+    const clause = buildWritePreconditionClause({ ifNoneMatch: ['aaa'] }, 9)
+    expect(clause.sql).toContain('object_mappings.deleted_at IS NOT NULL OR NOT (')
+  })
+
+  it('compares If-Unmodified-Since against the published Last-Modified at second resolution', () => {
+    const clause = buildWritePreconditionClause(
+      { ifUnmodifiedSince: new Date('2026-01-01T00:00:00Z') },
+      9,
+    )
+    expect(clause.sql).toContain("date_trunc('second',")
+    expect(clause.sql).toContain('FROM "S3".object_versions')
+    expect(clause.values).toEqual(['2026-01-01T00:00:00.000Z'])
   })
 
   it('compares the current entity tag for a list of tags', () => {
     const clause = buildWritePreconditionClause({ ifMatch: ['aaa'] }, 9)
-    expect(clause.sql).toBe('COALESCE(object_mappings.md5, object_mappings.cid) = ANY($9::text[])')
+    expect(clause.sql).toBe(
+      '(object_mappings.deleted_at IS NULL AND COALESCE(object_mappings.md5, object_mappings.cid) = ANY($9::text[]))',
+    )
     expect(clause.values).toEqual([['aaa']])
   })
 
@@ -53,14 +84,15 @@ describe('S3 write precondition clause', () => {
       { ifMatch: ['aaa'], ifNoneMatch: ['bbb'] },
       9,
     )
-    expect(clause.sql).toBe(
-      'COALESCE(object_mappings.md5, object_mappings.cid) = ANY($9::text[]) AND NOT (COALESCE(object_mappings.md5, object_mappings.cid) = ANY($10::text[]))',
-    )
+    expect(clause.sql).toContain('ANY($9::text[])')
+    expect(clause.sql).toContain('ANY($10::text[])')
     expect(clause.values).toEqual([['aaa'], ['bbb']])
   })
 
-  it('treats If-Match: * as "the row exists", which the conflict target guarantees', () => {
-    expect(buildWritePreconditionClause({ ifMatch: '*' }, 9).sql).toBe('TRUE')
+  it('treats If-Match: * as "a live row exists"', () => {
+    expect(buildWritePreconditionClause({ ifMatch: '*' }, 9).sql).toBe(
+      'object_mappings.deleted_at IS NULL',
+    )
   })
 
   it('ignores If-Unmodified-Since when If-Match is present', () => {
@@ -93,6 +125,13 @@ describe('S3 write precondition evaluation before the upload', () => {
   it('refuses If-Match against a key that does not exist, including If-Match: *', () => {
     expect(evaluateWritePreconditions({ ifMatch: ['aaa'] }, null)).toBe('failed')
     expect(evaluateWritePreconditions({ ifMatch: '*' }, null)).toBe('failed')
+  })
+
+  it('refuses an If-Match that names no strong tag', () => {
+    expect(evaluateWritePreconditions({ ifMatch: [] }, current)).toBe('failed')
+    expect(evaluateReadPreconditions({ ifMatch: [] }, current)).toEqual({
+      kind: 'precondition-failed',
+    })
   })
 
   it('refuses a stale If-Match and accepts a matching one', () => {
