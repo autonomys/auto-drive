@@ -783,6 +783,21 @@ const putObject = async (
     params.Preconditions,
   )
   if (mapping === null) {
+    // The statement rejected the write, so the bytes just uploaded have no key
+    // pointing at them. Abort the upload rather than leaving content the caller
+    // never asked to store: the early check catches this before the upload in
+    // the common case, and this covers the window where the row changed under
+    // us. Best effort — the answer is 412 either way, and a failure to abort
+    // must not turn a refused write into a 500.
+    try {
+      await UploadsUseCases.abortUpload(user, upload.id)
+    } catch (error) {
+      logger.warn(
+        'Could not abort the upload of a precondition-rejected write (uploadId=%s): %s',
+        upload.id,
+        error instanceof Error ? error.message : String(error),
+      )
+    }
     return err(new PreconditionFailedError('At least one precondition failed'))
   }
   logger.debug(
