@@ -10,10 +10,12 @@ import {
   DeleteMarkerVersionError,
   ForbiddenError,
   IllegalContentError,
+  InternalError,
   InvalidVersionIdError,
   NotAcceptableError,
   ObjectNotFoundError,
   PaymentRequiredError,
+  PreconditionFailedError,
   RangeNotSatisfiableError,
   VersionNotFoundError,
 } from '../../errors/index.js'
@@ -82,6 +84,8 @@ type PutObjectParams = PutObjectCommandParams & {
   Mtime?: string | null
   Metadata?: S3ObjectMetadata | null
   CustomerReference?: string | null
+  /** `If-Match` / `If-None-Match` / `If-Unmodified-Since` for a conditional PUT. */
+  Preconditions?: WritePreconditions
 }
 
 /** CreateMultipartUpload params extended with the client mtime and object
@@ -130,6 +134,10 @@ import {
   S3KeyMapping,
   S3ObjectMetadata,
 } from '../../infrastructure/repositories/s3/objectMappings.js'
+import {
+  evaluateWritePreconditions,
+  WritePreconditions,
+} from '../../infrastructure/repositories/s3/preconditions.js'
 
 const logger = createLogger('useCases:s3')
 
@@ -159,7 +167,8 @@ const writeMapping = (
   md5: string | null,
   mtime: string | null,
   metadata: S3ObjectMetadata | null,
-): Promise<S3KeyMapping> =>
+  preconditions?: WritePreconditions,
+): Promise<S3KeyMapping | null> =>
   s3ObjectMappingsRepository.withContentLock(
     user.oauthProvider,
     user.oauthUserId,
@@ -176,7 +185,13 @@ const writeMapping = (
         mtime,
         metadata,
         client,
+        preconditions,
       )
+      if (mapping === null) {
+        // The conflict predicate rejected the write: nothing to restore, and the
+        // caller turns this into 412 Precondition Failed.
+        return null
+      }
       const restored = await ownershipRepository.restoreIfDeleted(
         user.oauthProvider,
         user.oauthUserId,
@@ -666,6 +681,11 @@ const completeMultipartUpload = async (
     mtime,
     metadata,
   )
+  if (mapping === null) {
+    // Unreachable: this call passes no preconditions, so the conflict predicate
+    // that produces a null mapping cannot reject it.
+    throw new InternalError('Conditional mapping write without preconditions')
+  }
   await s3ObjectMappingsRepository.deleteMultipartMeta(params.UploadId)
   logger.debug(
     'Created mapping: bucket=(%s) key=(%s) -> cid=(%s) etag=(%s)',
@@ -686,8 +706,34 @@ const completeMultipartUpload = async (
 const putObject = async (
   user: UserWithOrganization,
   params: PutObjectParams,
-): Promise<Result<PutObjectResult, ObjectNotFoundError>> => {
+): Promise<Result<PutObjectResult, ObjectNotFoundError | PreconditionFailedError>> => {
   const name = dagNameForKey(params.Key)
+
+  // Refuse a doomed conditional write before the body is uploaded, so a client
+  // that sends `If-None-Match: *` for a key that already exists does not pay for
+  // a DSN upload it will never see. The authoritative decision is still the one
+  // inside the mapping write (see createMapping), which is what makes two
+  // concurrent clients correct; this only keeps the common refusal cheap.
+  if (params.Preconditions !== undefined) {
+    const existing = await s3ObjectMappingsRepository.findByKey(
+      user.oauthProvider,
+      user.oauthUserId,
+      params.Bucket,
+      params.Key,
+    )
+    const verdict = evaluateWritePreconditions(
+      params.Preconditions,
+      existing === null
+        ? null
+        : {
+            entityTag: existing.md5 ?? existing.cid,
+            lastModified: existing.updatedAt,
+          },
+    )
+    if (verdict === 'failed') {
+      return err(new PreconditionFailedError('At least one precondition failed'))
+    }
+  }
 
   // Compute MD5 before upload so we have it ready for storage.
   const md5 = md5Hex(params.Body)
@@ -720,7 +766,11 @@ const putObject = async (
     md5,
     params.Mtime ?? null,
     params.Metadata ?? null,
+    params.Preconditions,
   )
+  if (mapping === null) {
+    return err(new PreconditionFailedError('At least one precondition failed'))
+  }
   logger.debug(
     'Created mapping: bucket=(%s) key=(%s) -> cid=(%s) etag=(%s)',
     mapping.bucket,
@@ -926,6 +976,11 @@ const copyObject = async (
     mtime,
     metadata,
   )
+  if (mapping === null) {
+    // Unreachable: this call passes no preconditions, so the conflict predicate
+    // that produces a null mapping cannot reject it.
+    throw new InternalError('Conditional mapping write without preconditions')
+  }
 
   logger.debug(
     'Copied S3 mapping: %s/%s (versionId=%s) -> %s/%s (cid=%s)',
