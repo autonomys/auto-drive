@@ -54,14 +54,21 @@ export const parseEntityTagHeader = (
     .map((part) => part.trim())
     .filter((part) => part.length > 0)
 
-  const tags = parts
-    // `If-Match` uses strong comparison (RFC 7232 §2.3.2), so a weak tag can
-    // never satisfy it: drop those rather than let them match by accident.
-    .filter((part) => !(strongOnly && /^W\//i.test(part)))
+  // A header that names nothing at all is malformed and ignored (RFC 7232),
+  // which is different from one whose tags no strong comparison can use.
+  if (parts.length === 0) return undefined
+
+  const strongParts = parts.filter((part) => !(strongOnly && /^W\//i.test(part)))
+  const tags = strongParts
     .map((part) => part.replace(/^W\//i, '').replace(/^"(.*)"$/, '$1'))
     .filter((part) => part.length > 0)
 
-  return tags.length > 0 ? tags : undefined
+  if (tags.length > 0) return tags
+  // A header that named tags but no tag a strong comparison can use (`If-Match`
+  // made only of weak tags) is PRESENT and unsatisfiable, not absent: returning
+  // undefined here would make the request unconditional, which is the opposite
+  // of what the client asked for (RFC 7232 §2.3.2). An empty list carries that.
+  return []
 }
 
 /**
@@ -117,28 +124,50 @@ export const buildWritePreconditionClause = (
     return `$${nextParam++}`
   }
 
-  const currentEntityTag = 'COALESCE(object_mappings.md5, object_mappings.cid)'
+  // A soft-deleted row is a tombstone: the key does not exist (that is how
+  // findByKey and every read treat it), so the predicate must not see its ETag,
+  // and a create-only write must be allowed to replace it.
+  const rowIsDeleted = 'object_mappings.deleted_at IS NOT NULL'
+  const rowIsLive = 'object_mappings.deleted_at IS NULL'
+  const storedEntityTag =
+    'COALESCE(object_mappings.md5, object_mappings.cid)'
 
   if (preconditions.ifMatch !== undefined) {
     if (preconditions.ifMatch === '*') {
-      // The conflict target guarantees a row exists, so "the object exists" holds.
-      clauses.push('TRUE')
+      clauses.push(rowIsLive)
+    } else if (preconditions.ifMatch.length === 0) {
+      // Present, but no tag can satisfy a strong comparison.
+      clauses.push('FALSE')
     } else {
       const param = addParam(preconditions.ifMatch)
-      clauses.push(`${currentEntityTag} = ANY(${param}::text[])`)
+      clauses.push(`(${rowIsLive} AND ${storedEntityTag} = ANY(${param}::text[]))`)
     }
   } else if (preconditions.ifUnmodifiedSince !== undefined) {
     const param = addParam(preconditions.ifUnmodifiedSince.toISOString())
-    clauses.push(`object_mappings.updated_at <= ${param}::timestamptz`)
+    // Compared against the time the read publishes as Last-Modified (the
+    // current version's created_at, falling back to the mapping's), and at
+    // HTTP-date resolution: an object written in the same second as the header
+    // must not look modified.
+    clauses.push(
+      'date_trunc(\'second\', COALESCE((SELECT version.created_at FROM "S3".object_versions version' +
+        ' WHERE version.owner_oauth_provider = object_mappings.owner_oauth_provider' +
+        ' AND version.owner_oauth_user_id = object_mappings.owner_oauth_user_id' +
+        ' AND version.bucket = object_mappings.bucket' +
+        ' AND version."key" = object_mappings."key"' +
+        ' AND version.cid = object_mappings.cid' +
+        ` ORDER BY version.created_at DESC LIMIT 1), object_mappings.updated_at)) <= ${param}::timestamptz`,
+    )
   }
 
   if (preconditions.ifNoneMatch !== undefined) {
     if (preconditions.ifNoneMatch === '*') {
-      // "Create only if absent": the row is there, so the write must not happen.
-      clauses.push('FALSE')
+      // "Create only if absent": a tombstone is absent, so it may be replaced.
+      clauses.push(rowIsDeleted)
+    } else if (preconditions.ifNoneMatch.length === 0) {
+      clauses.push('TRUE')
     } else {
       const param = addParam(preconditions.ifNoneMatch)
-      clauses.push(`NOT (${currentEntityTag} = ANY(${param}::text[]))`)
+      clauses.push(`(${rowIsDeleted} OR NOT (${storedEntityTag} = ANY(${param}::text[])))`)
     }
   }
 
@@ -171,7 +200,12 @@ export const evaluateWritePreconditions = (
     if (current === null) return 'failed'
     if (preconditions.ifMatch !== '*') {
       const tag = current.entityTag
-      if (tag === undefined || !preconditions.ifMatch.includes(tag)) {
+      // An empty list is a present-but-unsatisfiable condition (weak-only tags).
+      if (
+        preconditions.ifMatch.length === 0 ||
+        tag === undefined ||
+        !preconditions.ifMatch.includes(tag)
+      ) {
         return 'failed'
       }
     }
@@ -184,7 +218,7 @@ export const evaluateWritePreconditions = (
   if (preconditions.ifNoneMatch !== undefined) {
     if (preconditions.ifNoneMatch === '*') {
       if (current !== null) return 'failed'
-    } else {
+    } else if (preconditions.ifNoneMatch.length > 0) {
       const tag = current?.entityTag
       if (tag !== undefined && preconditions.ifNoneMatch.includes(tag)) {
         return 'failed'
