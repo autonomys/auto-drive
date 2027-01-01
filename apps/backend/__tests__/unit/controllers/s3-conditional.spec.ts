@@ -110,6 +110,7 @@ describe('S3 conditional request headers', () => {
       .mockResolvedValue({ id: 'upload-1' } as any)
     jest.spyOn(UploadsUseCases, 'uploadChunk').mockResolvedValue(ok({}) as any)
     jest.spyOn(UploadsUseCases, 'completeUpload').mockResolvedValue('cid-new')
+    jest.spyOn(UploadsUseCases, 'abortUpload').mockResolvedValue(undefined as any)
   })
 
   afterEach(() => {
@@ -163,15 +164,18 @@ describe('S3 conditional request headers', () => {
     expect(response.status).toBe(200)
   })
 
-  it('answers 412 when the mapping write rejects the precondition', async () => {
+  it('answers 412 when the mapping write rejects the precondition, and aborts the upload', async () => {
     // The early check passes (no row yet) and the row appears before the write:
     // the statement's own predicate is what has to catch this.
     jest.spyOn(s3ObjectMappingsRepository, 'findByKey').mockResolvedValue(null)
     jest.spyOn(s3ObjectMappingsRepository, 'createMapping').mockResolvedValue(null as any)
+    const abortSpy = jest.spyOn(UploadsUseCases, 'abortUpload')
 
     const response = await put({ 'If-None-Match': '*' })
 
     expect(response.status).toBe(412)
+    // The bytes that were uploaded must not be left behind with no key.
+    expect(abortSpy).toHaveBeenCalledWith(expect.anything(), 'upload-1')
   })
 
   it('answers 304 to a GET whose If-None-Match matches the current ETag', async () => {
