@@ -98,6 +98,17 @@ export class RangeNotSatisfiableError extends HttpError {
   }
 }
 
+// A conditional request (`If-Match`, `If-None-Match`, `If-Unmodified-Since`) whose
+// precondition does not hold. S3 answers 412 and the client must not assume the
+// write happened, so this is its own error rather than a BadRequest.
+export class PreconditionFailedError extends HttpError {
+  static readonly statusCode = 412
+  constructor(message: string) {
+    super(PreconditionFailedError.statusCode, message)
+    this.name = 'PreconditionFailedError'
+  }
+}
+
 export class InternalError extends HttpError {
   static readonly statusCode = 500
   constructor(message: string) {

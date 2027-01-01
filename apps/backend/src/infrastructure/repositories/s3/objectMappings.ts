@@ -3,6 +3,10 @@ import pg from 'pg'
 import { getDatabase } from '../../drivers/pg.js'
 import { escapeLikePattern } from '../../../shared/utils/misc.js'
 import { ownershipSQL } from '../objects/ownership.js'
+import {
+  buildWritePreconditionClause,
+  type WritePreconditions,
+} from './preconditions.js'
 
 export type { S3ObjectListing }
 
@@ -147,7 +151,8 @@ const createMapping = async (
   mtime: string | null = null,
   metadata: S3ObjectMetadata | null = null,
   client?: pg.PoolClient,
-): Promise<S3KeyMapping> => {
+  preconditions?: WritePreconditions,
+): Promise<S3KeyMapping | null> => {
   const db = client ?? (await getDatabase())
 
   // Plain upsert keyed on (owner, bucket, key): a user can only ever hit their
@@ -170,6 +175,28 @@ const createMapping = async (
   // queries here could land on different connections and auto-commit apart.
   const metadataJson = metadata ? JSON.stringify(metadata) : null
 
+  // A conditional write is decided by the same statement that writes: the
+  // predicate below runs against the row the conflict target matched, so two
+  // clients that both hold the same ETag cannot both succeed. `undefined` when
+  // the request carried no precondition.
+  const precondition =
+    preconditions === undefined
+      ? undefined
+      : buildWritePreconditionClause(preconditions, 9)
+  const preconditionSql =
+    precondition?.sql === undefined ? '' : `\n          WHERE ${precondition.sql}`
+  const values = [
+    ownerOauthProvider,
+    ownerOauthUserId,
+    bucket,
+    s3Key,
+    cid,
+    md5,
+    mtime,
+    metadataJson,
+    ...(precondition?.values ?? []),
+  ]
+
   const result = await db.query<S3KeyMappingDB>({
     text: `
       WITH upserted AS (
@@ -178,29 +205,24 @@ const createMapping = async (
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
         ON CONFLICT (owner_oauth_provider, owner_oauth_user_id, bucket, "key")
           DO UPDATE SET cid = $5, md5 = $6, mtime = $7, metadata = $8,
-            deleted_at = NULL, updated_at = NOW()
+            deleted_at = NULL, updated_at = NOW()${preconditionSql}
         RETURNING *
       ),
       versioned AS (
         INSERT INTO "S3".object_versions
           (owner_oauth_provider, owner_oauth_user_id, bucket, "key", cid, md5, mtime, metadata, created_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, statement_timestamp())
+        SELECT $1, $2, $3, $4, $5, $6, $7, $8, statement_timestamp()
+        FROM upserted
       )
       SELECT * FROM upserted
     `,
-    values: [
-      ownerOauthProvider,
-      ownerOauthUserId,
-      bucket,
-      s3Key,
-      cid,
-      md5,
-      mtime,
-      metadataJson,
-    ],
+    values,
   })
 
-  return result.rows.map(mapDBToDomain)[0]
+  // No row means the conflict predicate rejected the write: the row is there and
+  // the client's precondition does not hold. The version row above inserts FROM
+  // `upserted`, so a rejected write records no version either.
+  return result.rows.length > 0 ? mapDBToDomain(result.rows[0]) : null
 }
 
 /**
