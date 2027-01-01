@@ -721,13 +721,27 @@ const putObject = async (
       params.Bucket,
       params.Key,
     )
+    // The time compared here must be the one a read publishes as Last-Modified:
+    // the current version's created_at, with the mapping's updated_at as the
+    // fallback for a current cid that has no version row. Using updated_at
+    // alone would reject a client that echoes back the header it was given.
+    const currentVersion =
+      existing === null
+        ? null
+        : await s3ObjectMappingsRepository.findVersionByCid(
+            user.oauthProvider,
+            user.oauthUserId,
+            params.Bucket,
+            params.Key,
+            existing.cid,
+          )
     const verdict = evaluateWritePreconditions(
       params.Preconditions,
       existing === null
         ? null
         : {
             entityTag: existing.md5 ?? existing.cid,
-            lastModified: existing.updatedAt,
+            lastModified: currentVersion?.createdAt ?? existing.updatedAt,
           },
     )
     if (verdict === 'failed') {
